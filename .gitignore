@@ -36,5 +36,8 @@ data/
 .DS_Store
 Thumbs.db
 
-# Local tooling
-.claude/
+# Local tooling (.claude/ stays local except shared team config + hooks)
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+.claude/settings.local.json
