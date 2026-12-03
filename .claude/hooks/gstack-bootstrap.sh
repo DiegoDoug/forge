@@ -3,7 +3,7 @@
 #
 # Cloud containers start from a fresh home directory, so the global gstack
 # install that team mode expects (~/.claude/skills/gstack) is missing there.
-# This hook installs it once per container. Local machines are left alone:
+# This hook installs it (core + design packs) once per container. Local machines are left alone:
 # developers install gstack themselves (see the gstack section in CLAUDE.md),
 # and team mode's own SessionStart hook keeps that install up to date.
 #
@@ -20,7 +20,7 @@ GSTACK_DIR="$HOME/.claude/skills/gstack"
   echo "gstack-bootstrap: installing gstack into $GSTACK_DIR"
   mkdir -p "$HOME/.claude/skills"
   if git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git "$GSTACK_DIR"; then
-    (cd "$GSTACK_DIR" && ./setup --team --no-plan-tune-hooks </dev/null) \
+    (cd "$GSTACK_DIR" && ./setup --team --no-plan-tune-hooks --pack core,design </dev/null) \
       || echo "gstack-bootstrap: setup failed; run: cd $GSTACK_DIR && ./setup --team"
   else
     echo "gstack-bootstrap: clone failed; gstack skills unavailable this session"
