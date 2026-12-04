@@ -19,6 +19,9 @@ tools/__pycache__/
 tools/**/__pycache__/
 tools/.pytest_cache/
 
+# Repo-level tests (Claude hook tests)
+tests/**/__pycache__/
+
 # Frontend
 frontend/node_modules/
 frontend/.next/
