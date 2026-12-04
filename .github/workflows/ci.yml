@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend, FDK and hook tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # Matches backend/Dockerfile.
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          # The hook tests run .claude/hooks/check-gstack.cjs with Node.js.
+          node-version: "22"
+      - name: Install system packages
+        # ffmpeg: audio transcription used by the Ingest tests (as in backend/Dockerfile).
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+      - name: Backend tests
+        working-directory: backend
+        run: python -m pytest
+      - name: FDK verification framework tests
+        run: python -m pytest tools/tests -q
+      - name: Claude hook tests
+        run: python -m pytest tests/claude_hooks -q
+
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # Matches frontend/Dockerfile.
+          node-version: "22"
+      - name: Install dependencies
+        # Not `npm ci`: the lockfile was generated on Windows and lacks the
+        # linux/x64 native bindings (see frontend/Dockerfile).
+        run: npm install --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
