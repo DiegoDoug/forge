@@ -8,7 +8,8 @@
 #   fails_when=gate false-blocks a valid non-default install (#2500 regression);
 #   why_new=only checked by hand before; seam=none; no_claim=other host dirs beyond the 3 sampled.
 # Value: protects=SessionStart bootstrap no-op / install / fail-open branches;
-#   fails_when=bootstrap runs locally, reinstalls, drops setup flags, or exits non-zero on failure;
+#   fails_when=bootstrap runs locally, reinstalls, drops setup flags, exits non-zero on failure,
+#   or leaves a half install (clone with bin/, setup failed) that the gate accepts;
 #   why_new=only checked by hand before; seam=none (fake git/setup on PATH, HOME=tmp_path);
 #   no_claim=the real gstack clone or setup succeeds over the network.
 # Value: protects=settings.json hook registration (matcher, onFailure block, gate command, SessionStart path+timeout);
@@ -83,12 +84,13 @@ FAKE_GIT = """#!/usr/bin/env bash
 echo "$@" >> "{log}"
 [ "{mode}" = "clone_fail" ] && exit 128
 dest="${{@: -1}}"
-mkdir -p "$dest"
+# Upstream gstack tracks bin/ in git, so a real clone creates it before setup runs.
+mkdir -p "$dest/bin"
 cat > "$dest/setup" <<'EOF'
 #!/usr/bin/env bash
 echo "$@" >> "{log}.setup"
 [ "{mode}" = "setup_fail" ] && exit 1
-mkdir -p bin
+touch .setup-ran
 exit 0
 EOF
 chmod +x "$dest/setup"
@@ -131,10 +133,16 @@ def test_bootstrap_branches(tmp_path, case):
         return
     assert setup_log.read_text().split() == ["--team", "--no-plan-tune-hooks", "--pack", "core,design"]
     if case == "install":
-        assert (gstack / "bin").is_dir()
+        assert (gstack / ".setup-ran").is_file()
         assert "failed" not in res.stderr
     else:
         assert "setup failed" in res.stderr
+        # The partial clone is removed so the gate keeps denying and the next
+        # session retries (a clone alone already contains bin/).
+        assert not gstack.exists()
+        if shutil.which("node"):
+            gate = _run_gate(_clean_env(home))
+            assert gate.returncode == 2
 
 
 @needs_node

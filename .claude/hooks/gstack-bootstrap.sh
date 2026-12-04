@@ -20,8 +20,14 @@ GSTACK_DIR="$HOME/.claude/skills/gstack"
   echo "gstack-bootstrap: installing gstack into $GSTACK_DIR"
   mkdir -p "$HOME/.claude/skills"
   if git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git "$GSTACK_DIR"; then
-    (cd "$GSTACK_DIR" && ./setup --team --no-plan-tune-hooks --pack core,design </dev/null) \
-      || echo "gstack-bootstrap: setup failed; run: cd $GSTACK_DIR && ./setup --team"
+    # The clone already contains bin/, which the skip check above and the Skill
+    # gate both read as "installed". If setup fails, or would outlive the hook's
+    # 300s limit, remove the clone so the gate keeps blocking and the next
+    # session retries instead of running with no skills registered.
+    if ! (cd "$GSTACK_DIR" && timeout 270 ./setup --team --no-plan-tune-hooks --pack core,design </dev/null); then
+      rm -rf "$GSTACK_DIR"
+      echo "gstack-bootstrap: setup failed; removed the partial install, the next session retries"
+    fi
   else
     echo "gstack-bootstrap: clone failed; gstack skills unavailable this session"
   fi
