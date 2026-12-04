@@ -92,7 +92,7 @@ in team mode (see `CLAUDE.md`). `.claude/settings.json` registers two hooks:
   also blocks when Node.js is missing. Install gstack once per machine:
   ```bash
   git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
-  cd ~/.claude/skills/gstack && ./setup --team --pack core,design
+  cd ~/.claude/skills/gstack && ./setup --team --pack core,design,browser
   ```
 - **Cloud bootstrap** (`.claude/hooks/gstack-bootstrap.sh`): installs gstack
   automatically in Claude Code cloud sessions only; it does nothing locally.
