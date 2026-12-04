@@ -14,7 +14,9 @@ from typing import Any
 from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import (
+    MCPServerError,
     ResourceError,
+    ResourceNotFoundError,
     ToolError,
     UnexpectedResourceError,
     UnexpectedToolError,
@@ -23,7 +25,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
 from app.core.config import get_settings
-from app.core.errors import AppError
+from app.core.errors import AppError, NotFoundError
 from app.core.version import VERSION
 from app.mcp import resources as resources_module
 from app.mcp.auth import McpBearerAuthMiddleware
@@ -53,12 +55,19 @@ _INSTRUCTIONS = (
 
 
 def _app_error_cause(exc: BaseException) -> AppError | None:
-    """The AppError a masked SDK error was raised from, if any (nested tool or
-    resource calls add one wrapper per level, so walk the __cause__ chain)."""
+    """The AppError a masked SDK error was raised from, if any.
+
+    Nested tool or resource calls add one SDK wrapper per level, so the walk
+    follows the __cause__ chain - but only through the SDK's own errors. An
+    AppError under any other exception (``raise RuntimeError(...) from err``)
+    is part of a real crash: it stays masked and logged, as REST returns a 500.
+    """
     seen: BaseException | None = exc.__cause__
     while seen is not None:
         if isinstance(seen, AppError):
             return seen
+        if not isinstance(seen, MCPServerError):
+            return None
         seen = seen.__cause__
     return None
 
@@ -91,7 +100,10 @@ class ForgeMCPServer(MCPServer):
             cause = _app_error_cause(exc)
             if cause is None:
                 raise
-            raise ResourceError(f"Error reading resource {uri}: {cause.message}") from cause
+            # NotFoundError -> ResourceNotFoundError so the client gets -32602
+            # (invalid params), as for any unknown URI, not -32603.
+            error = ResourceNotFoundError if isinstance(cause, NotFoundError) else ResourceError
+            raise error(f"Error reading resource {uri}: {cause.message}") from cause
 
 
 def build_mcp_server() -> MCPServer:

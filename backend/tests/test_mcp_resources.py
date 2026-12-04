@@ -136,10 +136,12 @@ def test_forge_project_resource_returns_one_project_detail(env):
 
 def test_forge_project_resource_unknown_id_errors(env):
     token, sid = _connect(env, ["forge:read", "forge:write"])
-    # Value: protects=template-resource NotFoundError message reaching the client over JSON-RPC; fails_when=ForgeMCPServer.read_resource mapping is removed/bypassed and the SDK masks it as a bare "Error creating resource from template"; why_new=unit tests use a static resource and never cross the HTTP/JSON-RPC layer; seam=none; no_claim=error code value
+    # Value: protects=template-resource NotFoundError message reaching the client over JSON-RPC; fails_when=ForgeMCPServer.read_resource mapping is removed/bypassed and the SDK masks it as a bare "Error creating resource from template"; why_new=unit tests use a static resource and never cross the HTTP/JSON-RPC layer; seam=none; no_claim=none beyond protects (also pins the -32602 not-found code)
     body = _read_resource_error(env, sid, token, "forge://projects/does-not-exist", 2)
     assert "error" in body
     assert "Project not found" in body["error"]["message"], body
+    # Unknown instance -> invalid params, like any unknown URI; not an internal error.
+    assert body["error"]["code"] == -32602, body
 
 
 def test_forge_project_resource_requires_forge_read_scope(env):

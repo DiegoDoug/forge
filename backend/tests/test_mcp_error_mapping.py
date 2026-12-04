@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 from mcp.server.mcpserver.exceptions import (
     ResourceError,
+    ResourceNotFoundError,
     ToolError,
     UnexpectedResourceError,
     UnexpectedToolError,
@@ -36,10 +37,24 @@ def _server() -> ForgeMCPServer:
 
     @server.tool(name="wrapped_app_error")
     async def wrapped_app_error() -> str:
+        # A nested resource read that bypassed the mapping: the SDK stacks its
+        # outer UnexpectedToolError on the inner UnexpectedResourceError, which
+        # carries the AppError (mcp tools/base.py, nested-call branch).
         try:
             raise NotFoundError("Note not found")
         except NotFoundError as exc:
-            raise RuntimeError("lookup failed") from exc
+            raise UnexpectedResourceError("Error reading resource forge://notes/x") from exc
+
+    @server.tool(name="crash_from_app_error")
+    async def crash_from_app_error() -> str:
+        try:
+            raise NotFoundError("Note not found")
+        except NotFoundError as exc:
+            raise RuntimeError("secret internal detail: lookup failed") from exc
+
+    @server.resource("forge://forbidden")
+    async def forbidden() -> str:
+        raise ForbiddenError("MCP token lacks required scope: forge:read")
 
     @server.tool(name="crashes")
     async def crashes() -> str:
@@ -85,16 +100,35 @@ async def test_resource_app_error_keeps_its_message():
     assert str(info.value) == "Error reading resource forge://missing: Project not found"
 
 
+# Value: protects=resource AppError -> SDK error type, which picks the JSON-RPC code (NotFound -> -32602, others -> -32603); fails_when=NotFoundError maps to plain ResourceError or every AppError maps to not-found; why_new=message tests pass with either type; seam=none; no_claim=wire code (SDK maps type to code)
+@pytest.mark.parametrize(
+    ("uri", "not_found"),
+    [("forge://missing", True), ("forge://forbidden", False)],
+)
+async def test_resource_app_error_type_sets_the_error_code(uri, not_found):
+    with pytest.raises(ResourceError) as info:
+        await _server().read_resource(uri)
+    assert not isinstance(info.value, UnexpectedResourceError)
+    assert isinstance(info.value, ResourceNotFoundError) is not_found
+
+
 async def test_resource_crash_stays_masked():
     with pytest.raises(UnexpectedResourceError) as info:
         await _server().read_resource("forge://broken")
     assert "secret" not in str(info.value)
 
 
-# Value: protects=_app_error_cause walking past the first __cause__ link to an AppError deeper in the chain; fails_when=the loop is reduced to a single isinstance(exc.__cause__, AppError) check, re-masking AppErrors wrapped by intermediate exceptions; why_new=existing cases only put the AppError directly under the SDK wrapper; seam=none; no_claim=which wrapper types the SDK itself inserts
-async def test_app_error_deeper_in_the_cause_chain_is_still_reported():
+# Value: protects=_app_error_cause walking past an SDK error level (nested resource/tool call) to the AppError; fails_when=the loop is reduced to a single isinstance(exc.__cause__, AppError) check, re-masking nested-call AppErrors; why_new=existing cases only put the AppError directly under the SDK wrapper; seam=none; no_claim=which wrapper types the SDK itself inserts
+async def test_app_error_under_a_nested_sdk_error_is_still_reported():
     with pytest.raises(ToolError) as info:
         await _server().call_tool("wrapped_app_error", {})
     assert not isinstance(info.value, UnexpectedToolError)
     assert str(info.value) == "Error executing tool wrapped_app_error: Note not found"
-    assert "lookup failed" not in str(info.value)
+
+
+# Value: protects=a real crash raised from an AppError staying masked (as REST returns a 500); fails_when=_app_error_cause walks through non-SDK exceptions and reports the AppError text; why_new=crash test has no AppError in its chain; seam=none; no_claim=SDK crash logging
+async def test_crash_raised_from_an_app_error_stays_masked():
+    with pytest.raises(UnexpectedToolError) as info:
+        await _server().call_tool("crash_from_app_error", {})
+    assert str(info.value) == "Error executing tool crash_from_app_error"
+    assert "Note not found" not in str(info.value)
