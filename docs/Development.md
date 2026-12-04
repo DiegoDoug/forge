@@ -81,3 +81,21 @@ feature (backend service + schema + route, frontend `api.ts` + page).
 There's no dev-mode Docker Compose profile — run `uvicorn --reload` and
 `npm run dev` directly, side by side. Docker Compose is for the production
 build only (see [Deployment.md](Deployment.md)).
+
+## AI-assisted work (gstack)
+
+Claude Code sessions in this repo use [gstack](https://github.com/garrytan/gstack)
+in team mode (see `CLAUDE.md`). `.claude/settings.json` registers two hooks:
+
+- **Skill gate** (`.claude/hooks/check-gstack.cjs`): blocks *every* skill call,
+  not only gstack's, until gstack is installed globally. It runs on Node.js and
+  also blocks when Node.js is missing. Install gstack once per machine:
+  ```bash
+  git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
+  cd ~/.claude/skills/gstack && ./setup --team --pack core,design
+  ```
+- **Cloud bootstrap** (`.claude/hooks/gstack-bootstrap.sh`): installs gstack
+  automatically in Claude Code cloud sessions only; it does nothing locally.
+
+Hook tests: `backend/.venv/bin/python -m pytest tests/claude_hooks -q` from the
+repo root (the bootstrap tests skip without `flock`/`timeout`, e.g. on macOS).
