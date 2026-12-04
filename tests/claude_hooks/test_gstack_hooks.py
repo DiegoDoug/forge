@@ -162,7 +162,7 @@ def test_bootstrap_branches(tmp_path, case):
         assert "clone failed" in res.stderr
         assert not setup_log.exists()
         return
-    assert setup_log.read_text().split() == ["--team", "--no-plan-tune-hooks", "--pack", "core,design"]
+    assert setup_log.read_text().split() == ["--team", "--no-plan-tune-hooks", "--pack", "core,design,browser"]
     if case in ("install", "stale_dir"):
         assert (gstack / ".setup-ran").is_file()
         assert "failed" not in res.stderr

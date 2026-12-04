@@ -34,6 +34,11 @@ Converters/Utilities):
 
 ## Before submitting
 
+- CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes
+  to `master`: the backend suite (`python -m pytest` in `backend/`), the FDK
+  framework tests (`pytest tools/tests`), the Claude hook tests
+  (`pytest tests/claude_hooks`), and `npm run lint` + `npm run build` in
+  `frontend/`. Run the ones your change touches locally first.
 - `npm run build` in `frontend/` must pass (it runs `tsc` as part of the
   Next.js build) — **don't** run this at the same time as `npm run dev`,
   they corrupt each other's `.next/` cache.
