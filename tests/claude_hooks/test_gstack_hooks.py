@@ -9,7 +9,8 @@
 #   why_new=only checked by hand before; seam=none; no_claim=other host dirs beyond the 3 sampled.
 # Value: protects=SessionStart bootstrap no-op / install / fail-open branches;
 #   fails_when=bootstrap runs locally, reinstalls, drops setup flags, exits non-zero on failure,
-#   or leaves a half install (clone with bin/, setup failed) that the gate accepts;
+#   or leaves a half install (clone with bin/; setup failed, timed out or was terminated)
+#   that the gate accepts, or a stale partial dir that blocks every later clone;
 #   why_new=only checked by hand before; seam=none (fake git/setup on PATH, HOME=tmp_path);
 #   no_claim=the real gstack clone or setup succeeds over the network.
 # Value: protects=settings.json hook registration (matcher, onFailure block, gate command, SessionStart path+timeout);
@@ -21,7 +22,9 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -84,12 +87,16 @@ FAKE_GIT = """#!/usr/bin/env bash
 echo "$@" >> "{log}"
 [ "{mode}" = "clone_fail" ] && exit 128
 dest="${{@: -1}}"
+# Like real git, refuse to clone into a non-empty directory.
+[ -n "$(ls -A "$dest" 2>/dev/null)" ] && exit 128
 # Upstream gstack tracks bin/ in git, so a real clone creates it before setup runs.
 mkdir -p "$dest/bin"
 cat > "$dest/setup" <<'EOF'
 #!/usr/bin/env bash
 echo "$@" >> "{log}.setup"
 [ "{mode}" = "setup_fail" ] && exit 1
+[ "{mode}" = "killed" ] && sleep 30
+[ "{mode}" = "slow" ] && sleep 1
 touch .setup-ran
 exit 0
 EOF
@@ -97,7 +104,8 @@ chmod +x "$dest/setup"
 """
 
 
-@pytest.mark.parametrize("case", ["local", "already_installed", "install", "clone_fail", "setup_fail"])
+@pytest.mark.parametrize("case", ["local", "already_installed", "install", "clone_fail", "setup_fail",
+                                  "stale_dir", "killed"])
 def test_bootstrap_branches(tmp_path, case):
     home = tmp_path / "home"
     home.mkdir()
@@ -110,10 +118,27 @@ def test_bootstrap_branches(tmp_path, case):
     gstack = home / ".claude" / "skills" / "gstack"
     if case == "already_installed":
         (gstack / "bin").mkdir(parents=True)
+    if case == "stale_dir":
+        # A hook killed mid-clone leaves a directory with no bin/.
+        (gstack / ".git").mkdir(parents=True)
 
     env = _clean_env(home, PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
     if case != "local":
         env["CLAUDE_CODE_REMOTE"] = "true"
+    if case == "killed":
+        # Claude Code terminating the hook mid-setup: SIGTERM to its process group.
+        proc = subprocess.Popen(["bash", str(BOOTSTRAP)], env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        deadline = time.monotonic() + 10
+        while not (gstack / "setup").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        os.killpg(proc.pid, signal.SIGTERM)
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, err
+        assert out == ""
+        assert not gstack.exists(), "terminated hook must remove the partial clone"
+        return
     res = subprocess.run(["bash", str(BOOTSTRAP)], env=env, capture_output=True, text=True, timeout=60)
 
     assert res.returncode == 0, res.stderr  # fail-open in every branch
@@ -132,7 +157,7 @@ def test_bootstrap_branches(tmp_path, case):
         assert not setup_log.exists()
         return
     assert setup_log.read_text().split() == ["--team", "--no-plan-tune-hooks", "--pack", "core,design"]
-    if case == "install":
+    if case in ("install", "stale_dir"):
         assert (gstack / ".setup-ran").is_file()
         assert "failed" not in res.stderr
     else:
@@ -187,3 +212,33 @@ def test_gitignore_shares_team_config_only():
     assert not ignored(".claude/hooks/check-gstack.cjs")
     assert ignored(".claude/settings.local.json")
     assert ignored(".claude/foo")
+
+
+def test_bootstrap_second_session_waits_for_running_install(tmp_path):
+    # The clone creates bin/ before setup finishes; a second SessionStart in the
+    # same container must wait for the first install, not trust the half-made clone.
+    home = tmp_path / "home"
+    home.mkdir()
+    stub_dir = tmp_path / "stubbin"
+    stub_dir.mkdir()
+    log = tmp_path / "git.log"
+    git = stub_dir / "git"
+    git.write_text(FAKE_GIT.format(log=log, mode="slow"))
+    git.chmod(0o755)
+    gstack = home / ".claude" / "skills" / "gstack"
+    env = _clean_env(home, PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}", CLAUDE_CODE_REMOTE="true")
+
+    first = subprocess.Popen(["bash", str(BOOTSTRAP)], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 10
+    while not (gstack / "bin").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (gstack / "bin").exists() and not (gstack / ".setup-ran").exists()
+    second = subprocess.run(["bash", str(BOOTSTRAP)], env=env, capture_output=True, text=True, timeout=60)
+    # Checked before reaping the first install: the second session must not have
+    # returned while setup was still running.
+    assert (gstack / ".setup-ran").is_file(), "second session returned before setup finished"
+    first.communicate(timeout=60)
+
+    assert second.returncode == 0 and first.returncode == 0
+    assert log.read_text().count("clone") == 1
