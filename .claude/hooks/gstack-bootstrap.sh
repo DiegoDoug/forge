@@ -53,6 +53,13 @@ on_term() {
 }
 trap on_term TERM INT HUP
 
+# timeout 0 would mean "no limit", so never start with too little time left
+# (a session can spend most of the deadline waiting for the lock).
+if [ $((DEADLINE - SECONDS)) -lt 60 ]; then
+  echo "gstack-bootstrap: not enough time left to install; the next session retries" >&2
+  exit 0
+fi
+
 {
   echo "gstack-bootstrap: installing gstack into $GSTACK_DIR"
   # A hook killed mid-clone can leave a directory without bin/; git refuses
