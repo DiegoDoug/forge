@@ -34,8 +34,8 @@ If GSTACK_MISSING: STOP. Do not proceed. Tell the user:
 
 Do not skip skills, ignore gstack errors, or work around missing gstack.
 
-Using gstack skills: After install, skills like /qa, /ship, /review
-and /browse are available. Use /browse for all web browsing (Aside first, the bundled gstack browser as fallback).
+Using gstack skills: After install, skills like /office-hours, /qa, /review
+and /gstack-ship are available (core + design packs; /browse is not installed).
 Use the resolved install path above for gstack file paths
 (default: ~/.claude/skills/gstack).
 

@@ -35,6 +35,11 @@ BOOTSTRAP = REPO / ".claude" / "hooks" / "gstack-bootstrap.sh"
 SETTINGS = REPO / ".claude" / "settings.json"
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+# The bootstrap only runs in Linux cloud containers and uses util-linux flock
+# and GNU timeout, which macOS and Windows dev machines lack.
+needs_linux_tools = pytest.mark.skipif(
+    not all(shutil.which(t) for t in ("bash", "flock", "timeout")),
+    reason="bootstrap needs bash, flock and timeout (Linux cloud sessions only)")
 
 
 def _clean_env(home: Path, **extra) -> dict:
@@ -104,6 +109,7 @@ chmod +x "$dest/setup"
 """
 
 
+@needs_linux_tools
 @pytest.mark.parametrize("case", ["local", "already_installed", "install", "clone_fail", "setup_fail",
                                   "stale_dir", "killed"])
 def test_bootstrap_branches(tmp_path, case):
@@ -214,6 +220,7 @@ def test_gitignore_shares_team_config_only():
     assert ignored(".claude/foo")
 
 
+@needs_linux_tools
 def test_bootstrap_second_session_waits_for_running_install(tmp_path):
     # The clone creates bin/ before setup finishes; a second SessionStart in the
     # same container must wait for the first install, not trust the half-made clone.

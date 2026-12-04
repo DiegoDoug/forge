@@ -41,12 +41,17 @@ cleanup() { [ "$installing" = 1 ] && rm -rf "$GSTACK_DIR"; }
 # timeout(1) runs in its own process group, so a signal to this hook's group
 # never reaches it. Bounded commands run in the background and the trap stops
 # them itself: bash runs a trap during `wait`, not during a foreground command.
+# Children never get the lock fd (9>&-): a descendant that outlived the hook
+# would otherwise hold the lock and stall every later session.
 bounded() {
-  local secs=$1; shift
-  timeout -k 5 "$secs" "$@" </dev/null & child=$!
-  wait "$child"
+  local secs=$1 rc; shift
+  timeout -k 5 "$secs" "$@" </dev/null 9>&- & child=$!
+  wait "$child"; rc=$?
+  child=""
+  return "$rc"
 }
 on_term() {
+  trap '' TERM INT HUP
   [ -n "$child" ] && kill -TERM "$child" 2>/dev/null && wait "$child" 2>/dev/null
   cleanup
   exit 0
