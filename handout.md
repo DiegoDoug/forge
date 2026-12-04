@@ -111,7 +111,7 @@ docker compose up --build
 ```
 There is **no dev-mode Docker Compose profile** — Compose is for the production-shaped build only; local development runs `uvicorn --reload` and `npm run dev` side by side (`docs/Development.md`).
 
-**No CI configuration exists in this repository** (`.github/workflows/` and equivalents are absent) — validation is currently run manually, locally, per the commands above.
+**CI**: `.github/workflows/ci.yml` runs on every pull request and on pushes to `master` — the backend suite, the FDK framework tests (`tools/tests`), the Claude hook tests (`tests/claude_hooks`), and frontend `npm run lint` + `npm run build`. It runs the same commands as above; run them locally before pushing.
 
 ## 6. Configuration
 
@@ -148,7 +148,7 @@ Smallest-to-largest, adapted to what actually exists:
 5. **Manual exercise**: for any frontend change, there is no automated substitute — actually click through the affected page(s). For any backend change, exercise the endpoint directly (curl, or the interactive docs at `/docs`) rather than trusting the UI alone (`docs/Contributing.md`'s explicit advice).
 6. **FDK framework tests** (`pytest tools/tests`) only matter if you touched `tools/fdk_verification/` itself — unrelated to application correctness.
 
-What does **not** exist: any frontend test runner, any CI pipeline, any automated end-to-end/browser test suite. Coverage claims should be scoped to "the backend service layer has pytest coverage" — nothing broader is currently true.
+What does **not** exist: any frontend test runner, any automated end-to-end/browser test suite. CI (§5) automates only the checks listed above. Coverage claims should be scoped to "the backend service layer has pytest coverage" — nothing broader is currently true.
 
 ## 9. Common Change Paths
 
@@ -185,13 +185,13 @@ What does **not** exist: any frontend test runner, any CI pipeline, any automate
 - **Treat as authoritative**: `backend/app/models/` (schema truth), `backend/app/core/config.py` (what env vars actually exist), `frontend/lib/nav-registry.ts` (what's actually reachable in the UI), `.env.example` (what config actually exists — not `docs/Deployment.md`'s prose, which can drift).
 - **Treat as primary implementation code**: `backend/app/services/**`, `backend/app/api/routes/**`, `frontend/features/**`. Treat `backend/app/schemas/**` and `frontend/app/**` (pages) as thinner, derivative layers.
 - **Do not modify casually**: everything in §10. If a task seems to require touching `security.py`, the Secrets/Crypto boundary, or `AuthDep`, stop and confirm scope before proceeding — these are exactly the areas this repo's own process (`forge-docs/09_CLAUDE_CODE_RULES.md`) requires asking about first.
-- **Validate with the real commands in §5/§8**, not assumed ones — there is no `npm test`, no CI, and no `typecheck` script; `npm run build` is the type-check step.
+- **Validate with the real commands in §5/§8**, not assumed ones — there is no `npm test` and no `typecheck` script; `npm run build` is the type-check step.
 - **Avoid unnecessary architectural changes**: this repo enforces feature isolation (frontend features never import each other; backend routers stay thin) by convention and manual review, not tooling — a change that reaches across a feature boundary "just this once" is a real regression here, not a style nit. If genuinely touching `backend/app/mcp/`, read `forge-docs/implementation/Phase-11-Claude-MCP/CURRENT_STATE.md` first — it records exactly what's built, what isn't, and what's been explicitly deferred, so as not to re-derive (or contradict) recent, reviewed decisions.
 - **This repo has its own planning/verification methodology** (`forge-docs/`) distinct from ad hoc changes — for anything larger than a small fix, check whether it belongs in that process (an active phase's task list, a new ADR) rather than as a standalone edit.
 
 ## 12. Known Gaps / Uncertainty
 
-- **No CI/CD pipeline exists.** All validation described in §8 is manual. If automated CI is expected, it has not been set up in this repository as of this writing.
+- **CI only, no CD.** `.github/workflows/ci.yml` runs the backend, FDK and hook tests plus frontend lint and build (§5); there is no deployment pipeline, and the manual exercise steps in §8 remain manual.
 - **No frontend test framework.** Confirmed both by the absence of any test script/files and by `forge-docs/07_CODING_STANDARDS.md` line 38, which flags it as an open TODO: *"confirm current test tooling/coverage expectations (none observed in the current stack table)... a testing library has not yet been added for the frontend."* Not something to silently "fix" by inventing a framework choice unasked.
 - **`docs/FolderStructure.md` is somewhat stale** — it predates several newer backend service subpackages (`knowledge`, `projects`, `model_playground`, `prompt_studio`, `mcp`) and frontend features that exist in the current tree. This handout's §3 reflects the current, verified structure; treat `FolderStructure.md` as directionally correct but not exhaustive.
 - **`forge-docs/` vs `docs/` boundary**: `docs/` is the shipped-app reference (how Forge works); `forge-docs/` is this project's own development methodology and phase-by-phase history (why/how it was built, in what order, under what process). Both are real and current, but they answer different questions — check `docs/` first for "how does X work," `forge-docs/` for "what's the plan/status for Y" or "why was Z decided this way."
