@@ -136,8 +136,10 @@ def test_forge_project_resource_returns_one_project_detail(env):
 
 def test_forge_project_resource_unknown_id_errors(env):
     token, sid = _connect(env, ["forge:read", "forge:write"])
+    # Value: protects=template-resource NotFoundError message reaching the client over JSON-RPC; fails_when=ForgeMCPServer.read_resource mapping is removed/bypassed and the SDK masks it as a bare "Error creating resource from template"; why_new=unit tests use a static resource and never cross the HTTP/JSON-RPC layer; seam=none; no_claim=error code value
     body = _read_resource_error(env, sid, token, "forge://projects/does-not-exist", 2)
     assert "error" in body
+    assert "Project not found" in body["error"]["message"], body
 
 
 def test_forge_project_resource_requires_forge_read_scope(env):
@@ -148,8 +150,10 @@ def test_forge_project_resource_requires_forge_read_scope(env):
     token, sid = _connect(env, ["forge:write"])
     project = _call_tool(env, sid, token, "forge_create_project", {"name": "Scope Check Project"}, 2)
 
+    # Value: protects=scope-denial reason (ForbiddenError) reaching the resource client; fails_when=AppError mapping for resources regresses and the reason is masked; why_new=existing assertion only checked that some error came back, which a masked crash also satisfies; seam=none; no_claim=exact scope wording
     body = _read_resource_error(env, sid, token, f"forge://projects/{project['id']}", 3)
     assert "error" in body
+    assert "scope" in body["error"]["message"].lower(), body
 
 
 def test_forge_projects_resource_appears_in_resources_list_for_auto_discovery(env):

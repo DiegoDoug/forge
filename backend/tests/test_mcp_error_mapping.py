@@ -34,6 +34,13 @@ def _server() -> ForgeMCPServer:
     async def raises_forbidden() -> str:
         raise ForbiddenError("MCP token lacks required scope: forge:write")
 
+    @server.tool(name="wrapped_app_error")
+    async def wrapped_app_error() -> str:
+        try:
+            raise NotFoundError("Note not found")
+        except NotFoundError as exc:
+            raise RuntimeError("lookup failed") from exc
+
     @server.tool(name="crashes")
     async def crashes() -> str:
         raise RuntimeError("secret internal detail: SELECT * FROM notes")
@@ -82,3 +89,12 @@ async def test_resource_crash_stays_masked():
     with pytest.raises(UnexpectedResourceError) as info:
         await _server().read_resource("forge://broken")
     assert "secret" not in str(info.value)
+
+
+# Value: protects=_app_error_cause walking past the first __cause__ link to an AppError deeper in the chain; fails_when=the loop is reduced to a single isinstance(exc.__cause__, AppError) check, re-masking AppErrors wrapped by intermediate exceptions; why_new=existing cases only put the AppError directly under the SDK wrapper; seam=none; no_claim=which wrapper types the SDK itself inserts
+async def test_app_error_deeper_in_the_cause_chain_is_still_reported():
+    with pytest.raises(ToolError) as info:
+        await _server().call_tool("wrapped_app_error", {})
+    assert not isinstance(info.value, UnexpectedToolError)
+    assert str(info.value) == "Error executing tool wrapped_app_error: Note not found"
+    assert "lookup failed" not in str(info.value)
