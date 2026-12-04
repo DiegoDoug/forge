@@ -11,6 +11,8 @@
 
 ---
 
+> **Revamp override (2026-12):** During the gstack-led Forge revamp this contract is **frozen**. gstack's workflow (`/office-hours` → `/autoplan` → build → `/review` → `/qa` → `/gstack-ship`) is the process of record, and the design docs and plans it produces count as the spec for the documentation-first rule in §2. Phase read order, phase gates and `CURRENT_STATE.md` updates do not apply to revamp work. This document and the rest of `forge-docs/` remain reference for how the current system works. See the "Revamp process" section in the repo's `CLAUDE.md`.
+
 ## 1. Read order for a new session
 
 1. This document.

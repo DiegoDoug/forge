@@ -34,8 +34,9 @@ If GSTACK_MISSING: STOP. Do not proceed. Tell the user:
 
 Do not skip skills, ignore gstack errors, or work around missing gstack.
 
-Using gstack skills: After install, skills like /office-hours, /qa, /review
-and /gstack-ship are available (core + design packs; /browse is not installed).
+Using gstack skills: After install, skills like /office-hours, /qa, /review,
+/gstack-ship and /browse are available (core, design and browser packs).
+Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__* tools.
 Use the resolved install path above for gstack file paths
 (default: ~/.claude/skills/gstack).
 
@@ -44,3 +45,13 @@ Node.js and blocks when it cannot run. If a skill is blocked with "node: not
 found", tell the user to install Node.js (https://nodejs.org); if it is blocked
 with "Cannot find module ... check-gstack.cjs", the hook file is missing from
 this checkout. Do not work around either block.
+
+## Revamp process (gstack leads)
+
+For the Forge revamp, gstack's workflow is the process of record:
+/office-hours → /autoplan (or the individual plan reviews) → build → /review → /qa → /gstack-ship.
+The design docs and plans those skills produce are the spec for revamp work.
+The phase-gated process in forge-docs/ (phases, FDK verification gates,
+documentation-first updates) is frozen during the revamp: do not advance phases
+or require forge-docs updates before code. forge-docs/ stays as reference for
+how the current system works; read it for context, but it no longer gates changes.
