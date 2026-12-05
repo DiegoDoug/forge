@@ -110,7 +110,8 @@ forge_http_call(secret_id, method: "POST",
 Forge attaches the key itself and redacts it from the response. A grant
 covers one method on one host (any path) for the time the user picked; if
 the user clicks "Deny & end session", calls fail with `[agent_paused]` until
-they resume the agent. Errors start with a `[code]`. Rules and limits:
+they resume the agent. Error messages carry a `[code]` (for example
+`[grant_expired]`) so Claude can branch on it. Rules and limits:
 [Security.md](Security.md#agent-sessions-agents-using-a-secret-without-seeing-it).
 
 ## What Claude cannot reach through this server

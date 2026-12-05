@@ -176,7 +176,7 @@ def register(server: MCPServer) -> None:
             "Redirects are not followed (a 3xx comes back as-is). Returns status, headers and body "
             "(text, or base64 when binary - see body_encoding); the key is redacted from the response "
             "as [REDACTED:<secret id>], Set-Cookie/Authorization are removed, and bodies over 1 MiB "
-            "are cut (truncated: true). Errors start with a code: grant_required, grant_denied, "
+            "are cut (truncated: true). Error messages carry a [code]: grant_required, grant_denied, "
             "grant_expired, host_not_allowed, destination_blocked, upstream_timeout (30s), "
             "response_too_large (10 MiB), unsupported_encoding, upstream_error. Needs forge:secrets."
         ),
@@ -187,7 +187,11 @@ def register(server: MCPServer) -> None:
         method: str,
         url: str,
         headers: dict[str, str] | None = None,
-        body: str | None = None,
+        # Exactly `str`, not `str | None`: the MCP SDK JSON-parses string
+        # arguments for any other annotation, which turned a JSON request
+        # body ('{"name": "x"}') into a dict and failed validation (found by
+        # the T10 end-to-end test). An empty string sends no body.
+        body: str = "",
     ) -> dict:
         # Resolve the token in a short session and close it: the broker opens
         # its own short sessions around the outbound call, so none is held
@@ -203,7 +207,7 @@ def register(server: MCPServer) -> None:
             method=method,
             url=url,
             headers=headers,
-            body=body,
+            body=body or None,
         )
         return {
             "status": result.status_code,
