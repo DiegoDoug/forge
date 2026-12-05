@@ -147,7 +147,28 @@ Secrets and prompts are always addressed **by id**; names are display-only (they
 ### UI (v1)
 
 - **Agent Sessions page** (new nav entry in `frontend/lib/nav-registry.ts`): a list of live and recent sessions; the detail view is the live timeline + an "Active grants" card (with Revoke) + a "Project context" card.
+- **Older timeline events (design review 7B):** the newest 50 events load first. A "Load 50 older" button at the bottom pages backwards with a cursor on (created_at, id), while live events keep arriving at the top.
+- **Liveness and timeline rows (design review 4B):** liveness is a static dot plus text, "Live · last activity 12s ago" (no pulsing). Each timeline row is a log line: time in Geist Mono with tabular numerals (`.data-meta`), an event label as `StatusBadge` text + 14px lucide icon, a one-line summary (`.data-primary`), and secrets as a 🔒 chip in mono. New rows appear with a 150ms ease-out fade, or no animation under `prefers-reduced-motion`. No letter-in-circle icon tiles.
+- **Project context (design review 4A):** no card. One muted line under the session title: "<project> · N grantable secrets · N memories · N prompts", each count a link to its filtered list. The right rail holds only Active grants.
+- **Agent Sessions page structure (design review 1C):** at ≥1024px, two panes: the left list shows live sessions pinned on top, then recent ones; the right pane shows the selected session's timeline with the grants rail. Each session has its own URL, `/agent-sessions/[id]`. Below 1024px, the list page pushes to a full-width detail page.
+
+```
+≥1024px                                                   <1024px
+┌ Agent Sessions ─────────────────────────────────────┐   ┌ Agent Sessions ┐   ┌ ← Claude Code · forge ┐
+│ LIVE                │ Claude Code · forge · Live    │   │ LIVE           │──▶│ timeline           │
+│ ▸ Claude Code·forge │ [End session] [Revoke token]  │   │ ▸ Claude·forge │   │ grants (below)     │
+│ RECENT              │ timeline (newest first) │grants│   │ RECENT         │   └────────────────────┘
+│   Cursor · notes    │                         │      │   └────────────────┘
+└─────────────────────┴─────────────────────────┴──────┘
+```
+- **Approval request form factor (design review 1A):** a non-modal card docked bottom-right on every page. It never takes focus when it arrives; Ctrl/⌘+Shift+A moves focus into it; no button is a default, so Enter does nothing until a button is focused. Hierarchy inside the card, top to bottom: (1) who and what: client, project, secret name; (2) the scope being granted: method checkboxes + host + "any path"; (3) the agent's reason, visibly marked agent-supplied; (4) past-use count; (5) duration; (6) Deny & end session · Deny only · Allow (3A).
+- **Stopping a suspicious agent from the card (design review 3A, user's choice):** the card's negative action is **"Deny & end session"**, which denies this request and every other pending request from that session and ends the session (D16 semantics; the token stays valid). A secondary **"Deny only"** (smaller, next to it) refuses just this request. Allow stays the separate primary action. Revoke token remains on the session page.
+- **Approval card on phones (design review 6A):** below 768px it becomes a full-width bottom panel, collapsible to a one-line bar ("1 approval waiting"). Buttons stack full-width at 48px tall; Allow sits at the bottom, separated by 16px from Deny & end session / Deny only. From 768px up it is the docked card.
+- **Accessibility (design review 6B):** the card is a labelled region (`role="region"`, aria-label "Agent approval request"). On arrival, screen readers get one polite announcement ("Approval needed: Claude Code wants GITHUB_TOKEN for api.github.com"), not an assertive one. Ctrl/⌘+Shift+A focuses the card. Tab order: method checkboxes → duration → Deny only → Deny & end session → Allow. Esc collapses the card and never denies or approves. The focus ring comes from the theme. The countdown is announced once, at 1 minute left. The timeline is an `<ol>` with `<time datetime>`; new rows are announced politely, batched to at most once per 5 seconds. All text meets WCAG 2.1 AA, and state is never shown by color alone.
+- **Browser notifications (design review 7A):** never requested on page load. After the first project-bound token is created, an inline prompt asks "Get a browser notification when an agent asks for a key?" with Enable / Not now. A matching toggle lives in Settings.
+- **Several pending requests (design review 1B):** the card shows one request at a time, oldest first, with "1 of 3" and previous/next controls; deciding one reveals the next. The same pending count appears as a badge on the Agent Sessions nav item.
 - **Approval request**: a real-time overlay anywhere in the app, plus an optional browser notification so the request is seen when Forge isn't the active tab. It shows client, project, secret name, method + host, the agent's reason (marked as agent-supplied), past-use count, a duration choice (5 min / 15 min / 1 hour), Deny / Allow.
+- **Where Agent access lives (design review 7C):** its own "Agent access" section in the secret detail sheet (`frontend/features/secrets/secret-detail-sheet.tsx`), not in the create/edit dialog. The section holds a Switch (off by default), allowed hosts, auth style (plus header name, or basic role and username), the key-minting warning, and a "Recent agent use" list. It is disabled, with the reason shown, when the secret has no project or is under 16 characters.
 - **Secrets page**: per-secret "Agent access" settings — allowed hosts, auth style (and header name / basic role) — off by default, only for secrets that belong to a project.
 - **MCP token creation**: choose a project (recommended) to make a project-bound token; `forge:secrets` only offered for project-bound tokens.
 - **Session controls**: "End session" and "Revoke token" as separate, clearly labeled actions.
@@ -155,6 +176,42 @@ Secrets and prompts are always addressed **by id**; names are display-only (they
 - Wireframe: `~/.gstack/projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-sketch-20261205-031951.png` (gstack state directory, not the repository) (rough layout; visual design to come from /plan-design-review).
 
 States to design: no sessions yet (show the MCP setup snippet), agent disconnected, grant expired mid-task, denied request, secret not agent-enabled, approval waiting while the user is away.
+
+Components and tokens (design review 5A; no DESIGN.md, so this aligns to forge-docs/05_DESIGN_SYSTEM.md and the `--forge-*` tokens in `frontend/app/globals.css`):
+
+| Element | Existing component / token |
+|---|---|
+| Sessions list rows | `DataList` / `DataListRow` (40px desktop, 48px touch) |
+| Grant states (pending/approved/denied/expired/revoked) | `StatusBadge`, text + icon, never color only |
+| Empty / error | `EmptyState`, `ErrorState` |
+| Revoke token, End session (session page) | `ConfirmDialog`; "Deny & end session" on the card stays one click (safety brake) |
+| Success / failure notices | `ui/sonner` toasts |
+| Method checkboxes, duration | `ui/checkbox`, segmented control built from `ui/tabs` |
+| Identifiers (secret names, hosts, URLs) | Geist Mono, `.data-meta`; `CopyButton` for the setup command |
+| Page header | `PageHeader`, `SectionHeading` |
+| Colors | Allow = `--primary` (`--forge-accent-500`); Deny & end session = destructive semantic role; Deny only = ghost; no new colors |
+| Approval card | **new** `ApprovalRequestCard` in `frontend/features/agent-sessions/`, `--elevation-3`, `--radius-lg` |
+
+Interaction states (design review 2A):
+
+```
+FEATURE           | LOADING                  | EMPTY                                   | ERROR                               | SUCCESS                              | PARTIAL
+------------------|--------------------------|-----------------------------------------|-------------------------------------|--------------------------------------|---------------------------------
+Sessions list     | 3 skeleton rows (40px)   | "No agents connected yet." + 3-step     | ErrorState "Couldn't load sessions" | live sessions pinned, recent below   | SSE down: "Reconnecting… updates
+                  |                          | setup: create project-bound token →     | + Retry                             |                                      | every 5s" line under the header
+                  |                          | copy `claude mcp add` command (Copy) →  |                                     |                                      |
+                  |                          | enable agent access on a secret         |                                     |                                      |
+Timeline          | 6 skeleton rows          | "Waiting for the agent's first action." | inline row "Couldn't load older     | new rows appear at top (no motion    | gap marker "Some events may be
+                  |                          |                                         | events · Retry"                     | if reduced-motion)                   | missing (Forge restarted)"
+Approval card     | n/a (appears with data)  | hidden when nothing pending             | Allow/Deny fails: card stays, inline| toast "Granted GITHUB_TOKEN · POST · | request expired while open:
+                  |                          |                                         | "Couldn't save · Retry"             | 15 min"; card advances to next       | card shows "Expired" + Dismiss
+Active grants     | 2 skeleton rows          | "No active grants."                     | inline error + Retry                | rows with live countdown (minutes,   | revoke failed: row stays, inline
+                  |                          |                                         |                                     | seconds under 1 min)                 | error
+Secrets "Agent    | n/a                      | toggle off: "Agents can't use this key" | field errors inline (zod): host     | "Agents can request this key for     | secret <16 chars or no project:
+access" form      |                          |                                         | format, header name                 | api.github.com" summary line         | toggle disabled + reason
+Token creation    | n/a                      | project select defaults to none +       | inline errors                       | token shown once with Copy + the     | n/a
+                  |                          | hint "bind to a project for agent keys" |                                     | `claude mcp add` command prefilled   |
+```
 
 ### Reuses
 
@@ -1232,17 +1289,117 @@ None in this review.
 
 Suppressed findings (confidence 3-4): none.
 
+---
+
+# Design Review — /plan-design-review (2026-12-05)
+
+Target: this design doc (Agent Sessions v1 UI: approval card, Agent Sessions page, Secrets agent access, token creation). System audit: no DESIGN.md; calibrated against forge-docs/05_DESIGN_SYSTEM.md, forge-docs/04_UI_GUIDELINES.md and `--forge-*` tokens. Mockups: designer present but no image API key (`No image API key found (OpenAI or Gemini)`), 0 generated; text-only review per the skill. Outside design voices: declined by user. Step 0 rating 4/10; focus: all 7 dimensions.
+
+| Pass | Before | After | Decisions | Remaining gap |
+|---|---|---|---|---|
+| 1 Information architecture | 5 | 8 | 1A docked non-modal card, no default button; 1B one card + counter; 1C list + detail panes, `/agent-sessions/[id]` | none beyond Pass 4 rail content (resolved by 4A) |
+| 2 Interaction states | 3 | 9 | 2A full state table incl. setup-guide empty state | timeline row format (resolved by 4B) |
+| 3 Journey | 5 | 9 | storyboard; 3A "Deny & end session" primary negative action, "Deny only" secondary (user's choice) | none |
+| 4 AI slop (OPERATE) | 6 | 9 | 4A drop Project context card → linked header line; 4B log-style rows, static "Live · last activity" status | none |
+| 5 Design system | 3 | 8 | 5A component/token mapping; one new component `ApprovalRequestCard` | no DESIGN.md (TODO) |
+| 6 Responsive & a11y | 2 | 9 | 6A bottom panel <768px, 48px stacked buttons; 6B region, polite announcement, tab order, Esc collapses only, batched timeline announcements | tablet range not mocked up |
+| 7 Unresolved decisions | — | — | 7A notification permission after first token; 7B "Load 50 older"; 7C Agent access section in the secret detail sheet | 0 deferred |
+
+Journey storyboard (accepted):
+
+```
+STEP | USER DOES                                    | USER FEELS                 | PLAN SPECIFIES?
+-----|----------------------------------------------|----------------------------|------------------------------------------
+1    | Opens Agent Sessions for the first time      | curious                    | empty state = 3-step setup (2A)
+2    | Creates a project-bound token, copies command| "this is real"             | token once + prefilled `claude mcp add` (2A); notification prompt (7A)
+3    | Enables agent access on GITHUB_TOKEN         | careful                    | detail-sheet section (7C), hosts/auth/≥16/minting warning
+4    | Works in a note; docked card appears         | interrupted, in control    | non-modal, no focus theft (1A); polite announcement (6B)
+5    | Reads who/what/scope/reason, ticks methods,  | deliberate                 | card hierarchy (1A), multi-method (D24)
+     | Allow 15 min                                 |                            |
+6    | Sees toast; timeline fills in                | reassured, "whoa"          | success toast (2A), log rows (4B)
+7    | A request looks wrong                        | alarmed                    | "Deny & end session" one click (3A)
+8    | Ends session / revokes token later           | relieved                   | ConfirmDialog on the session page (5A)
+```
+
+AI-slop litmus (OPERATE): brand n/a (app shell) · one anchor YES (timeline) · scannable YES · one job per section YES · cards necessary YES after 4A (only Active grants rail + the interactive approval card) · motion specified (150ms ease-out fade, reduced-motion off) · premium without shadows YES. Hard rejections: none.
+
+## Design NOT in scope
+- Visual mockups — no image API key in this environment; run `/design-shotgun` once a key is configured.
+- A DESIGN.md — TODO (P3).
+- Tablet-specific layout (768–1023px) beyond 1C/6A rules.
+- Sound or OS-level alerts beyond browser notifications.
+- Theming beyond existing light/dark tokens.
+
+## Design: what already exists
+`DataList`/`DataListRow`, `StatusBadge`, `EmptyState`, `ErrorState`, `ConfirmDialog`, `CopyButton`, `PageHeader`, `SectionHeading` (frontend/components/); `ui/sheet`, `ui/dialog`, `ui/sonner`, `ui/checkbox`, `ui/tabs`, `ui/switch` (frontend/components/ui/); the secret detail sheet (frontend/features/secrets/secret-detail-sheet.tsx); MCP token UI (frontend/features/mcp-tokens/); typography utilities `.data-primary` / `.data-meta`; `--elevation-*`, `--radius-*`, `--forge-accent-*` tokens; nav registry (frontend/lib/nav-registry.ts).
+
+## Design Implementation Tasks
+Synthesized from this review's findings; they refine eng task T9. Effort ratio assumed: features ~30x.
+
+- [ ] **DT1 (P1, human: ~1d / CC: ~30min)** — frontend — Build `ApprovalRequestCard`: docked non-modal card, hierarchy, no default button, ⌘/Ctrl+Shift+A, one-at-a-time queue with counter and nav badge, Deny & end session / Deny only / Allow, phone bottom panel
+  - Surfaced by: Pass 1 (1A, 1B), Pass 3 (3A), Pass 6 (6A)
+  - Files: frontend/features/agent-sessions/approval-request-card.tsx, frontend/components/app-shell/, frontend/lib/nav-registry.ts
+  - Verify: browser E2E — card appears without stealing focus; Enter does nothing; queue advances; 375px layout
+- [ ] **DT2 (P1, human: ~1d / CC: ~30min)** — frontend — Agent Sessions page: list + detail panes / push on mobile, header line with linked counts, log-style rows, static live status, Load 50 older
+  - Surfaced by: Pass 1 (1C), Pass 4 (4A, 4B), Pass 7 (7B)
+  - Files: frontend/app/(app)/agent-sessions/, frontend/features/agent-sessions/
+  - Verify: manual QA at 375 / 768 / 1440px; keyboard walk-through
+- [ ] **DT3 (P1, human: ~4h / CC: ~20min)** — frontend — Implement the 2A state table (setup-guide empty state, skeletons, inline retry errors, reconnecting line, expired card, success toast)
+  - Surfaced by: Pass 2 (2A)
+  - Files: frontend/features/agent-sessions/, frontend/features/secrets/, frontend/features/mcp-tokens/
+  - Verify: force each state (network off, empty DB, expired grant) in manual QA
+- [ ] **DT4 (P1, human: ~4h / CC: ~20min)** — frontend — Agent access section in the secret detail sheet (switch, hosts, auth style, minting warning, recent use, disabled-with-reason)
+  - Surfaced by: Pass 7 (7C); D9; D21
+  - Files: frontend/features/secrets/secret-detail-sheet.tsx, frontend/features/secrets/api.ts
+  - Verify: toggle disabled for <16 chars / no project; zod errors inline
+- [ ] **DT5 (P2, human: ~2h / CC: ~10min)** — frontend — Token creation: project select + hint, token-once view with prefilled `claude mcp add`, notification prompt after first bound token
+  - Surfaced by: Pass 2 (2A), Pass 7 (7A)
+  - Files: frontend/features/mcp-tokens/, frontend/features/settings/
+  - Verify: no permission prompt on page load; prompt appears once after first bound token
+- [ ] **DT6 (P1, human: ~3h / CC: ~15min)** — frontend — Accessibility per 6B (region + label, polite announcement, tab order, Esc collapses only, countdown at 1 min, `<ol>`/`<time>`, batched announcements) and component mapping per 5A
+  - Surfaced by: Pass 5 (5A), Pass 6 (6B)
+  - Files: frontend/features/agent-sessions/
+  - Verify: keyboard-only and screen-reader pass; axe check in the browser E2E
+
+## Design Review Completion Summary
+
+```
+  +====================================================================+
+  |         DESIGN PLAN REVIEW — COMPLETION SUMMARY                    |
+  +====================================================================+
+  | System Audit         | no DESIGN.md; forge-docs system; UI: 4 surfaces |
+  | Step 0               | 4/10; all 7 dimensions                      |
+  | Pass 1  (Info Arch)  | 5/10 → 8/10 after fixes                     |
+  | Pass 2  (States)     | 3/10 → 9/10 after fixes                     |
+  | Pass 3  (Journey)    | 5/10 → 9/10 after fixes                     |
+  | Pass 4  (AI Slop)    | 6/10 → 9/10 after fixes                     |
+  | Pass 5  (Design Sys) | 3/10 → 8/10 after fixes                     |
+  | Pass 6  (Responsive) | 2/10 → 9/10 after fixes                     |
+  | Pass 7  (Decisions)  | 3 resolved, 0 deferred                      |
+  +--------------------------------------------------------------------+
+  | NOT in scope         | written (5 items)                           |
+  | What already exists  | written                                     |
+  | TODOS.md updates     | 1 item proposed (added)                     |
+  | Approved Mockups     | 0 generated, 0 approved (no image API key)  |
+  | Decisions made       | 13 added to plan                            |
+  | Decisions deferred   | 0                                           |
+  | Overall design score | 2/10 → 8/10                                 |
+  +====================================================================+
+```
+
+Unresolved design decisions: none.
+
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
 |--------|---------|-----|------|--------|----------|
 | CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | — | — |
-| Outside Review | native Claude subagent (codex not installed), via `/plan-eng-review` | Independent 2nd opinion | 1 | unavailable (native fallback completed) | 11 findings, all accepted (D12–D21, D24) |
-| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN (all mapped to approved tasks) | 47 issues, 0 critical gaps |
-| Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
+| Outside Review | native Claude subagent (codex not installed), via `/plan-eng-review` | Independent 2nd opinion | 1 | unavailable (native fallback completed) | 11 findings, all accepted |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN (mapped to approved tasks) | 47 issues, 0 critical gaps |
+| Design Review | `/plan-design-review` | UI/UX gaps | 1 | CLEAR | score: 2/10 → 8/10, 13 decisions |
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
-- **OUTSIDE COVERAGE:** provider codex — not installed (`CODEX_MODE: not_installed`); phase plan-review; external coverage unavailable. Native Claude Plan-agent fallback completed within 5 minutes with VERDICT: FINDINGS (11). Native fallback does not count as outside coverage.
-- **VERDICT:** no reviews CLEAR — Eng Review has open (mapped, approved) issues; eng review required before /gstack-ship clears. Design Review recommended (new UI: approval overlay, timeline).
+- **OUTSIDE COVERAGE:** plan-review phase — codex not installed; native Claude subagent completed (11 findings), not counted as outside coverage. Design phase — outside design voices declined by the user (skipped).
+- **VERDICT:** DESIGN CLEARED; Eng Review has open (mapped, approved) issues — eng review required.
 
 NO UNRESOLVED DECISIONS

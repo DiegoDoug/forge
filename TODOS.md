@@ -26,4 +26,18 @@
 **Priority:** P3
 **Depends on:** Agent Sessions v1 shipped
 
+## Design
+
+### Write DESIGN.md (via /design-consultation)
+
+**What:** One DESIGN.md capturing Forge's palette, type scale, spacing, motion durations/easings, icon sizes and component rules.
+
+**Why:** The Agent Sessions design review (5A) had to rebuild the component/token mapping by hand; future reviews and agents should calibrate against one file.
+
+**Context:** Start from `forge-docs/05_DESIGN_SYSTEM.md` (open TODOs: color table, icon sizing, motion table), `forge-docs/04_UI_GUIDELINES.md`, the `--forge-*` tokens in `frontend/app/globals.css`, and the Phase 09 layout invariants.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
