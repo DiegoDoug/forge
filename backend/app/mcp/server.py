@@ -156,7 +156,9 @@ def _context_headers(context: Any) -> Mapping[str, str] | None:
 
 
 def _tool_error(name: str, cause: AppError) -> ToolError:
-    return ToolError(f"Error executing tool {name}: {cause.message}")
+    # "[code] " lets an agent branch on the error (grant_expired, agent_paused,
+    # destination_blocked, ...) without parsing prose (eng review D18).
+    return ToolError(f"Error executing tool {name}: [{cause.code}] {cause.message}")
 
 
 def _resource_error(uri: Any, cause: AppError) -> ResourceError:

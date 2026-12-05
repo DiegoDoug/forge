@@ -138,6 +138,7 @@ def _assert_error(text: str, code: str, fragment: str) -> None:
     """``code`` is the AppError code the refusal carries; ``fragment`` is
     part of its message."""
     assert fragment in text, text
+    assert f"[{code}] " in text, text
 
 
 def _resource(client, conn, uri, request_id=3):

@@ -74,8 +74,8 @@ def _server() -> ForgeMCPServer:
 @pytest.mark.parametrize(
     ("tool", "message"),
     [
-        ("raises_app_error", "query must be 1-200 characters"),
-        ("raises_forbidden", "MCP token lacks required scope: forge:write"),
+        ("raises_app_error", "[validation_error] query must be 1-200 characters"),
+        ("raises_forbidden", "[forbidden] MCP token lacks required scope: forge:write"),
     ],
 )
 async def test_app_errors_reach_the_client_as_tool_errors(tool, message):
@@ -123,7 +123,7 @@ async def test_app_error_under_a_nested_sdk_error_is_still_reported():
     with pytest.raises(ToolError) as info:
         await _server().call_tool("wrapped_app_error", {})
     assert not isinstance(info.value, UnexpectedToolError)
-    assert str(info.value) == "Error executing tool wrapped_app_error: Note not found"
+    assert str(info.value) == "Error executing tool wrapped_app_error: [not_found] Note not found"
 
 
 # Value: protects=a real crash raised from an AppError staying masked (as REST returns a 500); fails_when=_app_error_cause walks through non-SDK exceptions and reports the AppError text; why_new=crash test has no AppError in its chain; seam=none; no_claim=SDK crash logging
@@ -132,3 +132,16 @@ async def test_crash_raised_from_an_app_error_stays_masked():
         await _server().call_tool("crash_from_app_error", {})
     assert str(info.value) == "Error executing tool crash_from_app_error"
     assert "Note not found" not in str(info.value)
+
+
+# Value: protects=the "[code] " prefix agents branch on (eng review D18), for codes the broker raises; fails_when=_tool_error drops cause.code or the prefix moves; why_new=the cases above use generic codes only; seam=none; no_claim=resource errors (unprefixed by design)
+async def test_tool_errors_carry_the_app_error_code_for_agents():
+    server = ForgeMCPServer(name="forge-test")
+
+    @server.tool()
+    def raises_grant_expired() -> str:
+        raise AppError("This grant has expired", status_code=403, code="grant_expired")
+
+    with pytest.raises(ToolError) as info:
+        await server.call_tool("raises_grant_expired", {})
+    assert str(info.value) == "Error executing tool raises_grant_expired: [grant_expired] This grant has expired"

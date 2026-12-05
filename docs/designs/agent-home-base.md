@@ -1255,10 +1255,11 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Surfaced by: Invariant 1; D11; D15
   - Files: backend/app/services/agent_sessions/_scrub.py
   - Verify: echo-twin tests per encoding and header
-- [ ] **T7 (P1, human: ~1d / CC: ~30min)** — mcp — New tools, allowlist in call_tool override, forge://projects in read_resource/list_resources overrides, `[code]` error prefix, prompt tools
+- [x] **T7 (P1, human: ~1d / CC: ~30min)** — mcp — New tools, allowlist in call_tool override, forge://projects in read_resource/list_resources overrides, `[code]` error prefix, prompt tools
   - Surfaced by: D2, O6 (D17), O7 (D18), C1
   - Files: backend/app/mcp/server.py, backend/app/mcp/tools/agent.py, backend/app/mcp/tools/prompts.py, existing tool modules (filters)
   - Verify: iterate-every-tool test; one row per allowed tool; existing MCP suites unchanged + D18 regression test
+  - Done: allowlist `BOUND_TOKEN_TOOLS` checked once in `ForgeMCPServer.call_tool`; every allowed bound-token call goes through `ensure_session` first, so a paused token gets `[agent_paused]` on any call; `forge://projects` refused in `read_resource` and hidden from resources/list; project scoping and AgentEvents on the existing allowed tools; new tools in `mcp/tools/agent.py` and `mcp/tools/prompts.py`; `tokens.issue(project_id=)` refuses `forge:secrets` without a project and `POST /api/mcp/tokens` accepts `project_id`. Deviations: the list filters override the SDK's `_handle_list_tools`/`_handle_list_resources` (this SDK's `list_resources()` gets no request context, unlike D17 assumed); unbound tokens' tools/list hides the six new tools (calling one gives `[bound_token_required]`), keeping their tool list unchanged (D10). D18 vs D10: the `[code]` prefix changed the expected text of 3 exact-message assertions in `test_mcp_error_mapping.py`; the user chose to apply the prefix to every tool error and update those 3 (resource errors stay unprefixed). `forge_http_call` is not registered yet: it lands with T5+T6 and must be added to `BOUND_TOKEN_TOOLS`, `AGENT_SESSION_TOOLS` and `_SCOPING_ROWS` in `tests/test_mcp_bound_tokens.py`. Tests: `tests/test_mcp_bound_tokens.py` (44) + 1 prefix regression test.
 - [ ] **T8 (P1, human: ~4h / CC: ~20min)** — api/infra — Approval + session REST routes (AuthDep), SSE route (FastAPI ≥0.135, X-Accel-Buffering, heartbeat), nginx location
   - Surfaced by: D1, F2, design UI
   - Files: backend/app/api/routes/agent_sessions.py, backend/app/api/router.py, docker/nginx.conf, backend/requirements.txt
