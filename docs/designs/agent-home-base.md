@@ -20,14 +20,14 @@ Audience: the builder uses it daily; it is intended to become open source / a po
 
 Agent secret brokers and agent memory servers both already exist, as separate tools (see Landscape). A broker knows your keys but nothing about your project; a memory server knows your project but holds no keys.
 
-Forge already joins both on one database: `secrets`, `notes`, `documents`, `prompts` all carry `project_id`, and MCP tokens are already scoped. So **the project becomes the trust boundary**: an agent session working in `payments-svc` sees that project's memory, prompts and *grantable* keys, and nothing else. That enables an approval request no single-pillar tool can phrase:
+Forge already joins both on one database: `secrets`, `notes`, `documents`, `prompts` all carry `project_id`, and MCP tokens are already scoped. So **the project becomes the trust boundary**: an agent session working in `forge` sees that project's memory, prompts and *grantable* keys, and nothing else. That enables an approval request no single-pillar tool can phrase:
 
-> **Claude Code in `payments-svc` wants `STRIPE_TEST_KEY`**
-> POST requests to `api.stripe.com`, any path · used in 3 past sessions
-> Agent's reason (agent-supplied): "create a webhook endpoint for tests"
+> **Claude Code in `forge` wants `GITHUB_TOKEN`**
+> POST requests to `api.github.com`, any path · used in 3 past sessions
+> Agent's reason (agent-supplied): "open an issue for the failing test"
 > [5 min] [15 min] [1 hour] — Deny / Allow
 
-…and one live **session timeline** (the "flight recorder") that shows, in order, every secret use, memory write and prompt fetch the agent made. The 60-second demo: agent asks → popup → Allow → Stripe call succeeds → the key's value appears nowhere in the agent transcript → the lesson it learned is in memory for next week's session.
+…and one live **session timeline** (the "flight recorder") that shows, in order, every secret use, memory write and prompt fetch the agent made. The 60-second demo: agent asks → popup → Allow → GitHub call succeeds → the key's value appears nowhere in the agent transcript → the lesson it learned is in memory for next week's session.
 
 ## Landscape
 
@@ -82,9 +82,9 @@ A `.forge.toml` in each repo names its Forge project and needed secrets; a Claud
 - **SecretGrant** — permission for one session to *use* one secret, time-limited.
   Fields: `id`, `session_id`, `secret_id`, `status` (pending / approved / denied / expired / revoked), `requested_at`, `decided_at`, `expires_at`, `method`, `host`, `reason` (agent-supplied, shown to the user, untrusted).
   **Pending requests expire:** a grant still `pending` after 5 minutes becomes `expired`. A session may have at most 3 pending requests; a request with the same secret + method + host as an existing pending one returns that grant instead of creating a new one (no duplicate popups).
-  **A grant's scope is exactly: this session + this secret + this HTTP method + this host, any path on that host.** A `POST api.stripe.com` grant does not permit `GET` or `DELETE`; the agent requests a separate grant for each method. The approval popup states the scope in those words ("POST requests to api.stripe.com, any path, for 15 min").
+  **A grant's scope is exactly: this session + this secret + this HTTP method + this host, any path on that host.** A `POST api.github.com` grant does not permit `GET` or `DELETE`; the agent requests a separate grant for each method. One approval can cover several methods (eng review D24): the popup shows the requested method checked plus boxes for the others (and any `methods` list the agent passed); Allow creates one grant per checked method, each with the same session, secret, host and duration; unchecked methods stay refused. The approval popup states the scope in those words ("POST requests to api.github.com, any path, for 15 min").
 - **Secret agent-access config** — new per-secret settings, all set by the user in the Secrets UI, never by the agent:
-  - `agent_allowed_hosts` (e.g. `api.stripe.com`). Empty = the secret is **not grantable to agents at all**. Opt-in per secret.
+  - `agent_allowed_hosts` (e.g. `api.github.com`). Empty = the secret is **not grantable to agents at all**. Opt-in per secret.
   - `agent_auth_style`, one of:
     - `bearer` → header `Authorization: Bearer <value>`
     - `header` → header `<agent_auth_header>: <value>`, with the header name (e.g. `X-Api-Key`) also set by the user
@@ -96,11 +96,11 @@ A `.forge.toml` in each repo names its Forge project and needed secrets; a Claud
 
 ### Invariants (each one gets a test)
 
-1. **Forge itself never emits the secret value.** No MCP tool result built from Forge data, no error message, log line or AgentEvent contains it. The outbound HTTP client's request logging is disabled, and recorded URLs drop the query string.
+1. **Forge itself never emits the secret value.** No MCP tool result built from Forge data, no error message, log line or AgentEvent contains it. The outbound HTTP client's request logging is disabled, and recorded URLs drop the query string. The built auth header is validated against the HTTP header-value grammar when agent access is enabled and before each call, and every transport exception is caught in `_http.py` and re-raised as a generic `AppError` `from None` (eng review D14), so library error text that quotes header values never reaches logs or results.
    **Remote responses are scrubbed best-effort, not guaranteed.** Before returning a response to the agent, Forge drops credential-bearing response headers (`Set-Cookie`, `Authorization`, `Proxy-Authorization`, any header named like the secret's auth header) and hop-by-hop headers, decompresses the body (gzip/deflate/br), and in the remaining header values and the body replaces these forms of the value with `[REDACTED:<secret id>]`: raw; base64 (standard and URL-safe); URL-encoded; hex; and, for `basic`, the base64 of the exact `user:pass` string Forge sent. An allowed host that reflects or stores and later returns the key in another form (partial, split, re-encoded) can defeat scrubbing. That is an **accepted residual risk**, recorded in the threat model (T14+), and the reason hosts are allow-listed per secret. After decompression and redaction, `Content-Encoding` is removed and `Content-Length` is recomputed for the body actually returned. Size limits (eng review D11): the response is streamed; the call fails with `response_too_large` if the raw or decompressed body exceeds 10 MiB; scrubbing runs on the full body, then at most 1 MiB is returned to the agent, marked truncated.
 2. **A secret is only attached to requests whose host is in that secret's `agent_allowed_hosts`** (exact host match, HTTPS only, no redirects followed to other hosts). This is what stops a prompt-injected agent from sending the key to an attacker's server. URL rules (eng review D8): one parser; userinfo, non-`https` schemes, IP-literal hosts and ports other than 443 are rejected; the host is normalized (lowercase, one trailing dot stripped, IDNA-encoded) and compared to the equally normalized `agent_allowed_hosts`; a table-driven test covers known bypass URLs.
-3. **No private-network destinations.** Call-through refuses hosts that resolve to loopback, link-local, RFC1918 or the Forge host itself (SSRF guard), checked after DNS resolution. The outbound connection is pinned to the IP that passed the check (custom resolver/transport, with TLS still verified against the hostname), so a second DNS lookup cannot rebind it. Redirects are never followed in v1; a 3xx response is returned to the agent as-is. Outbound timeouts (eng review D6): connect 10s, total 30s per call; on timeout the tool returns `upstream_timeout` and the timeline records an `http_call` event with status `timeout`.
-4. **A project-bound token only reaches its own project — enforced, not defaulted.** A `project_id` argument naming another project is rejected with an error; items in other projects **and unscoped items (`project_id` NULL)** behave as not found, for read, write, search and grants. **Project-bound tokens use a fail-closed allowlist (eng review D2):** one check, run before any tool handler, refuses every tool not on the list below; a tool added later is refused for bound tokens until it is added to the list with its project filter and a test.
+3. **No private-network destinations.** Call-through allows only public addresses (eng review D19): every address the host resolves to must satisfy `ipaddress.ip_address(a).is_global` (IPv4-mapped IPv6 unwrapped first), and the call is refused with `destination_blocked` if any address fails. This covers loopback, link-local, RFC1918, CGNAT 100.64.0.0/10, IPv6 ULA, 0.0.0.0/8, NAT64 and multicast without a hand-kept list. The client uses `trust_env=False` so no system proxy can bypass pinning. The outbound connection is pinned to the IP that passed the check (custom resolver/transport, with TLS still verified against the hostname), so a second DNS lookup cannot rebind it. Redirects are never followed in v1; a 3xx response is returned to the agent as-is. Outbound timeouts (eng review D6): connect 10s, total 30s per call; on timeout the tool returns `upstream_timeout` and the timeline records an `http_call` event with status `timeout`.
+4. **A project-bound token only reaches its own project — enforced, not defaulted.** A `project_id` argument naming another project is rejected with an error; items in other projects **and unscoped items (`project_id` NULL)** behave as not found, for read, write, search and grants. **Project-bound tokens use a fail-closed allowlist (eng review D2):** one check in the existing `ForgeMCPServer.call_tool` override (`backend/app/mcp/server.py:87`, eng review D17) refuses every tool not on the list below; a tool added later is refused for bound tokens until it is added to the list with its project filter and a test.
 
    | Allowed tool / resource (project-bound tokens) | Behavior |
    |---|---|
@@ -110,24 +110,25 @@ A `.forge.toml` in each repo names its Forge project and needed secrets; a Claud
    | `forge_get_note`, `forge_get_document` | Not found unless the item is in the token's project |
    | `forge_get_project`, `forge://projects/{id}` resource | Only the token's project (these handlers receive the token context) |
    | Every other tool (`forge_create/update/delete_note`, `forge_create/update/delete_document`, `forge_link_items`, `forge_unlink_items`, `forge_list_projects`, `forge_create_project`, `forge_update_project`) | Refused for project-bound tokens in v1 (deferred) |
-   | `forge://projects` static resource | Refused for project-bound tokens by `McpBearerAuthMiddleware`, which sees the token (its handler cannot receive a Context in the current MCP SDK, so it cannot filter). The middleware buffers the POST body, parses the JSON-RPC message (including batches), answers a `resources/read` of `forge://projects` with a JSON-RPC error for that message, and replays the body unchanged to the MCP app otherwise. `resources/list` hides `forge://projects` for project-bound tokens |
+   | `forge://projects` static resource | Refused for project-bound tokens in the `ForgeMCPServer.read_resource` override (the token context is available there) and hidden by a `list_resources` override; `McpBearerAuthMiddleware` is unchanged (eng review D17) |
 
    Unbound tokens: unchanged from today.
-5. **Grants expire and can be revoked instantly.** A call in flight when a grant expires completes; the next call is refused. The UI offers two distinct actions:
+5. **Grants expire and can be revoked instantly.** Expiry is driven by a lifespan-started asyncio sweeper (every 5s) that marks due grants expired, writes `grant_expired` events and publishes on the bus; status is also evaluated on every read, so correctness never depends on the sweeper. One live session per token is enforced by a partial unique index (`agent_sessions(mcp_token_id) WHERE ended_at IS NULL`) with retry on conflict; the pending limit and coalescing run in one `BEGIN IMMEDIATE` transaction (eng review D20). A call in flight when a grant expires completes; the next call is refused. The UI offers two distinct actions:
    - **End session**: ends the session and revokes its grants. The same token may start a new session, which starts with no grants and must ask again.
    - **Revoke token**: revokes the MCP token itself (existing `revoked_at`); every session on it ends and the agent cannot reconnect until the user creates a new token.
+5a. **The boundary holds over time, not just at setup** (eng review D16). Deleting a project revokes its project-bound tokens and ends their sessions and grants in the same transaction, and clears agent-access config on the secrets it unscopes; `McpToken` is never added to the project service's `_CHILD_MODELS` (which would silently unbind a token). Every `forge_request_secret` and `forge_http_call` re-checks that the secret is in the session's project, the host allow-list and the ≥16-character rule. Moving a secret to another project, or changing its value to fewer than 16 characters, clears its agent access and revokes its live grants.
 6. **Approval needs a logged-in browser session** (`AuthDep`). The MCP bearer token can request, never approve.
 6a. **No database session is open during the outbound call** (eng review D5). `forge_http_call` runs in three phases: a short read session (grant check, agent-access config, `decrypt_for_broker`) that is closed before the network call; the outbound call with no session; then a new short write session (AgentEvent, `last_seen_at`). A test asserts no session is open during phase 2.
 7. **Isolation is enforced by an import test across the whole backend, not only `app/mcp/`.**
    - The broker lives in `backend/app/services/agent_sessions/` (eng review D3): `service.py` is the only public API (sessions, grants, call-through, events) and returns no secret values; `_http.py` (pinned-IP transport), `_scrub.py` and `_events.py` (SSE bus) are private, and an import of them from outside the package fails the isolation test.
    - A new function `decrypt_for_broker(session, secret_id) -> str` in `services/secrets/service.py` is the only decrypt path the broker uses.
-   - The rewritten `backend/tests/test_mcp_tools_static_checks.py` checks (AST-based import scan) that: files under `app/mcp/` import `agent_sessions` only by its public API and still never import `services.secrets`, `services.crypto` or `services.settings`; across `app/`, only `app/services/agent_sessions/` imports `decrypt_for_broker`; `agent_sessions` imports nothing else from `services.secrets` (no `get_secret`, no `decrypt_version_value`) and never imports `services.crypto`; every module transitively imported from `app/mcp/` other than `agent_sessions` imports neither `services.secrets` nor `services.crypto` (today `services/search/service.py` imports `services.secrets`, so that import is moved out or the MCP search path is split); and `agent_sessions`'s public functions are tested to return no secret values.
+   - The rewritten `backend/tests/test_mcp_tools_static_checks.py` checks (AST-based import scan) that: files under `app/mcp/` import `agent_sessions` only by its public API and still never import `services.secrets`, `services.crypto` or `services.settings`; across `app/`, only `app/services/agent_sessions/` imports `decrypt_for_broker`; `agent_sessions` imports nothing else from `services.secrets` (no `get_secret`, no `decrypt_version_value`) and never imports `services.crypto`; every module transitively imported from `app/mcp/` other than `agent_sessions` imports neither `services.secrets` nor `services.crypto` (MCP does not import `services.search` today; no change to it — eng review D13); and `agent_sessions`'s public functions are tested to return no secret values. **Amended by eng review D12 (outside voice O1):** `services.crypto` is the user toolkit and does not touch the vault key; the scan instead forbids the vault primitives `get_vault_crypto` / `VaultCrypto` (`app.core.security`) and `services.model_playground.credentials` anywhere in app/mcp's transitive import closure (allowed only inside `services/secrets`), and the existing path `services.projects` → `services.model_playground.runs` → `credentials` is broken (lazy import or moving `run_project_prompt`).
 
 ### Required documentation changes (committed work, done before the broker ships)
 
 - `docs/Security.md` "Outbound network calls": replace "never sent, regardless of feature: … any Secrets/Vault value" with the narrower rule: a vault value leaves the process only through the agent broker, only to that secret's `agent_allowed_hosts`, only under an approved, unexpired grant.
 - `docs/Security.md` bullet "Structurally excluded from the MCP surface: Secrets/Vault …": restate as the broker-only rule (MCP reaches the vault only through `agent_sessions`, enforced by the rewritten import test).
-- `docs/threat-model.md`: update trust boundary 2 ("The vault is excluded from the MCP surface") and T8 to the same rule; add T14+ for prompt-injected misuse within allowed hosts, approval fatigue, SSRF/DNS rebinding, and key reflection by allowed hosts (residual risk).
+- `docs/threat-model.md`: update trust boundary 2 ("The vault is excluded from the MCP surface") and T8 to the same rule; add T14+ for prompt-injected misuse within allowed hosts, approval fatigue, SSRF/DNS rebinding, key reflection by allowed hosts (residual risk), and credential minting: an agent can use a granted key to create a new key that comes back unredacted (accepted residual risk, eng review D21). The Secrets "Agent access" form warns that an agent can do anything the key can, including creating new keys, and the README does not claim the agent never receives any credential.
 
 ### MCP surface (v1)
 
@@ -138,9 +139,9 @@ Secrets and prompts are always addressed **by id**; names are display-only (they
 - `forge_list_grantable_secrets()` → id, name, allowed hosts, auth style. **Never values, and never the secret's encrypted metadata** (username / url / notes). `forge:secrets`.
 - `forge_request_secret(secret_id, method, host, reason)` → grant id + status (`approved` immediately if a live grant with the same scope exists). `forge:secrets`.
 - `forge_grant_status(grant_id, wait_seconds?)` → pending / approved (with expiry) / denied / expired. With `wait_seconds` (capped at 20), waits on the in-process event bus with no DB session held and returns as soon as the grant is decided (eng review D4). `forge:secrets`.
-- `forge_http_call(secret_id, method, url, headers?, body?)` → status, headers, body (scrubbed per Invariant 1). Forge attaches the credential using the secret's user-configured `agent_auth_style`; agent-supplied headers that collide with the auth header are refused. Requires an approved, unexpired grant matching session + secret + method + host. `forge:secrets`.
+- `forge_http_call(secret_id, method, url, headers?, body?)` → status, headers, body (scrubbed per Invariant 1). Forge attaches the credential using the secret's user-configured `agent_auth_style`; agent-supplied headers that collide with the auth header are refused. Forge sets `Host` (the allowed host) and `Accept-Encoding: gzip, deflate, br` itself and refuses agent-supplied `Host`, `Accept-Encoding`, hop-by-hop headers, `Transfer-Encoding`, `Content-Length`, `X-Forwarded-*` and `Forwarded`; a response with an unknown or stacked `Content-Encoding` fails the call (eng review D15). Requires an approved, unexpired grant matching session + secret + method + host. `forge:secrets`.
 - `forge_list_prompts()` and `forge_get_prompt(prompt_id)` → Prompt Studio prompts in the token's project (new).
-- **Tool errors** (eng review C1, necessary implementation of Invariant 1 and D6): the broker raises `AppError` subclasses mapped by the existing `_app_error_cause` path (`backend/app/mcp/server.py:57`) with codes `grant_required`, `grant_denied`, `grant_expired`, `host_not_allowed`, `destination_blocked`, `upstream_timeout`, `response_too_large`. Messages never include query strings, header values or the secret.
+- **Tool errors** (eng review C1, necessary implementation of Invariant 1 and D6): the broker raises `AppError` subclasses mapped by the existing `_app_error_cause` path (`backend/app/mcp/server.py:57`) with codes `grant_required`, `grant_denied`, `grant_expired`, `host_not_allowed`, `destination_blocked`, `upstream_timeout`, `response_too_large`. Messages never include query strings, header values or the secret. The agent sees the code: `ForgeMCPServer.call_tool` prefixes every mapped `AppError` message with `[<code>]` (eng review D18).
 - For project-bound tokens, existing tools record AgentEvents and follow the enforced scoping table in Invariant 4. Unbound tokens record no AgentEvents; they keep only today's `activity_log` rows.
 
 ### UI (v1)
@@ -174,14 +175,14 @@ States to design: no sessions yet (show the MCP setup snippet), agent disconnect
 
 ## Success Criteria
 
-- An agent in a fresh repo completes a real Stripe test-mode call through `forge_http_call` after one approval click.
-- In the Stripe demo flow, `grep` for the secret value across the agent transcript, Forge logs, and the `agent_events`/activity tables returns **0 hits**. (This checks the demo flow only; it does not prove the general guarantee, which is limited by the residual risk in Invariant 1.)
+- Automated: the full flow passes against a local HTTPS twin (API-agnostic). Demo (eng review D23): an agent in a fresh repo uses the GitHub REST API (`api.github.com`, fine-grained token, bearer) through `forge_http_call` to read a scratch repo and create and close an issue, after one approval click.
+- In the GitHub demo flow, `grep` for the secret value across the agent transcript, Forge logs, and the `agent_events`/activity tables returns **0 hits**. (This checks the demo flow only; it does not prove the general guarantee, which is limited by the residual risk in Invariant 1.)
 - A call to a host not in `agent_allowed_hosts`, with a method the grant doesn't cover, to `127.0.0.1`/`169.254.169.254`/an RFC1918 address, or for a secret in another project or with no project is refused, each with an automated test.
 - A project-bound token cannot read, write or search another project's or unscoped items through any allowed tool, and every non-allowlisted tool is refused (automated test per row of the Invariant 4 table, plus one test that iterates every registered tool).
 - An unbound token cannot call any agent-secret tool.
 - Within 1 second of **End session** in the UI, the next `forge_http_call` fails with "no approved grant" (it runs in a fresh session with no grants). Within 1 second of **Revoke token**, the next call of any tool fails with 401.
 - The timeline shows the session's grant, call, memory write and prompt fetch in order.
-- Existing MCP suites pass with unchanged assertions, plus 4 regression tests (eng review D10): unbound-token pass-through and behavior; migration keeps old tokens' scopes and leaves them unbound; the rewritten static test still fails on planted direct and transitive vault imports; search results identical after the secrets-import move.
+- Existing MCP suites pass with unchanged assertions, plus 4 regression tests (eng review D10): unbound tokens: every existing tool and resource behaves as before (D17: middleware unchanged); migration keeps old tokens' scopes and leaves them unbound; the rewritten static test still fails on planted direct and transitive vault imports (search-results test dropped by eng review D13).
 
 ## Distribution Plan
 
@@ -194,16 +195,16 @@ Unchanged: Docker Compose (`docker compose up --build`), existing CI. Additions:
 3. Backend: models + migration (`McpToken.project_id`, AgentSession, SecretGrant, AgentEvent, secret agent-access config: `agent_allowed_hosts`, `agent_auth_style`, `agent_auth_header`, `agent_basic_role`, `agent_basic_username`), `decrypt_for_broker`, the `agent_sessions` package (grant lifecycle, method + host binding, SSRF guard, scrubbing), new MCP tools, the fail-closed tool allowlist for project-bound tokens (D2) with project filtering on each allowed existing tool.
 4. Frontend: Agent Sessions page + timeline, approval overlay over SSE, Secrets "Agent access" setting.
 5. Event recording on existing memory/search tools; prompt list/get tools.
-6. End-to-end run with Claude Code against Stripe test mode; record the demo.
+6. End-to-end run with Claude Code against the GitHub REST API in a scratch repo; record the demo.
 7. Then `/review` → `/qa` → `/gstack-ship`.
 
 ## The Assignment
 
-Build the v1 vertical slice — project-bound session, `forge_http_call` with a host-bound grant, the approval popup, prompt fetch, and the timeline — and record the 60-second Stripe test-mode demo by **2027-01-31**.
+Build the v1 vertical slice — project-bound session, `forge_http_call` with a host-bound grant, the approval popup, prompt fetch, and the timeline — and record the 60-second GitHub API demo (scratch repo) by **2027-01-31**.
 
 ## Success Line
 
-**SUCCESS by 2027-01-31:** the demo recording exists, and a grep for the Stripe test key's value across the agent transcript, Forge logs and Forge's event tables returns 0 matches, while the timeline shows the approved grant, the HTTP call, the prompt fetch and the saved memory.
+**SUCCESS by 2027-01-31:** the demo recording exists, and a grep for the GitHub token's value across the agent transcript, Forge logs and Forge's event tables returns 0 matches, while the timeline shows the approved grant, the HTTP call, the prompt fetch and the saved memory.
 
 ## What I noticed about how you think
 
@@ -706,3 +707,542 @@ Accepted scope: Stream; fail with `response_too_large` above 10 MiB raw or decom
 History: none
 
 Performance dispositions: P1 accepted (D11-A); P2 proposed as a TODO (see TODOS decisions).
+
+## Outside voice (Claude subagent, native fallback)
+
+Provider: codex not installed (CODEX_MODE: not_installed); native Plan-agent fallback completed within the 5-minute limit. VERDICT: FINDINGS, 11 findings (O1–O11). Verified by the parent reviewer: crypto/service.py:1-4; projects/service.py:21 → model_playground/credentials.py:7 (`get_vault_crypto`); search not reachable from MCP (mcp/tools/search.py:3, api/routes/search.py:6); server.py:96 drops the error code; projects/service.py:24,130-133 nulls project_id with foreign_keys=ON (database/session.py:19); no scheduler in main.py:33-52.
+
+### R9: Isolation guard targets the real vault path (O1)
+Finding: O1, High (CRITICAL), 9/10 verified, backend/app/services/projects/service.py:21 → backend/app/services/model_playground/credentials.py:7; backend/app/core/security.py:60; reviewer: outside voice (Claude subagent)
+Plan baseline: Invariant 7 as amended by D3 and D10-A test (3): AST scan forbidding `services.secrets`/`services.crypto`/`services.settings` in app/mcp and transitively, only agent_sessions imports `decrypt_for_broker`.
+Runtime evidence: `services.crypto` is the user toolkit and does not touch the master key (crypto/service.py:1-4); the vault primitive is `app.core.security.get_vault_crypto`; MCP already reaches it transitively via `_common.py:18` → projects → model_playground.runs → credentials.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R9 guard target | approved Invariant 7 / D10-A(3) as written | Forbid `app.core.security` vault symbols (`get_vault_crypto`, `VaultCrypto`) and `services.model_playground.credentials` across the transitive closure of `app/mcp`, except inside `services/secrets`; break `projects → model_playground.runs` (lazy import or move `run_project_prompt`); D10 test (3) plants these imports | Keep Invariant 7 as written | Investigate: map the full transitive import closure of app/mcp (≤1h), then decide; R9 stays pending | Defer this change only; R9 unresolved |
+| Other rows | D1–D11 approved | unchanged | unchanged | unchanged | unchanged |
+Question D12:
+D12 — Fix the vault isolation guard so it watches the real decrypt path? Project: Forge Agent Sessions v1 (Invariant 7; outside voice O1, verified: backend/app/services/projects/service.py:21 imports model_playground.runs, whose credentials.py:7 imports get_vault_crypto from backend/app/core/security.py:60). ELI10: the planned test blocks the wrong module. The real vault key helper lives in core/security.py, and MCP tools can already reach it through a chain of imports, so the test would pass while the guard is broken. Stakes: false assurance on the one rule that keeps the vault away from agents. Recommendation: A, because it points the guard at the actual key path and removes the existing transitive path. Completeness: A=10/10, B=4/10, C=7/10, D=3/10. Pros / cons: ✅ A: guard matches reality; existing leak path closed ❌ A: touches projects/model_playground imports. ✅ B: no extra work ❌ B: green test, broken guarantee. ✅ C: full map first ❌ C: delays a known fix. ✅ D: nothing now ❌ D: ships a false guard. Net: point the test at the key, not the toolkit.
+Header: D12 Vault guard
+Options:
+A) Apply this change (recommended)
+Forbid `get_vault_crypto`/`VaultCrypto` (app.core.security) and `services.model_playground.credentials` across app/mcp's transitive import closure (except services/secrets); break the projects → model_playground.runs import; D10 test (3) plants these. Human ~4h / CC ~20min.
+B) Keep this row's current value
+Keep Invariant 7 and D10 test (3) as written (forbid services.secrets/crypto/settings).
+C) Investigate before choosing
+Map app/mcp's full transitive import closure (bounded ≤1h, no code changes); R9 stays pending until decided.
+D) Defer this proposed change only
+Leave R9 unresolved for now; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D12, 2026-12-05
+Accepted scope: Forbid get_vault_crypto/VaultCrypto (app.core.security) and services.model_playground.credentials across app/mcp's transitive import closure (except services/secrets); break the projects → model_playground.runs import; D10 test (3) plants these.
+History: none
+
+### R10: Drop the search-service import move (O2)
+Finding: O2, Medium, 9/10 verified, backend/app/mcp/tools/search.py:3, backend/app/api/routes/search.py:6; reviewer: outside voice (Claude subagent)
+Plan baseline: Invariant 7 step "today services/search/service.py imports services.secrets, so that import is moved out or the MCP search path is split" and D10-A test (4) "search results identical after the import move" (approved D10).
+Runtime evidence: MCP does not import services.search; only the REST route does (api/routes/search.py:6); mcp/tools/search.py:3 states it never uses global_search. The premise of the move (a transitive MCP path) is false.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R10 search move + D10 test (4) | approved (Invariant 7 step, D10-A test 4) | Drop the search import move and D10 test (4); D12's transitive scan still fails if MCP ever starts importing services.search | Keep both as approved | Investigate (≤15 min, re-check imports) then decide; R10 pending | Defer; R10 unresolved |
+| R9 vault guard | approved D12-A | unchanged | unchanged | unchanged | unchanged |
+| Other rows | D1–D11 approved | unchanged | unchanged | unchanged | unchanged |
+Question D13:
+D13 — Drop the planned change to the search service, since MCP never uses it? Project: Forge Agent Sessions v1 (Invariant 7 and approved D10 test 4; outside voice O2, verified: backend/app/mcp/tools/search.py:3 and backend/app/api/routes/search.py:6). ELI10: the plan said MCP reaches the vault through global search, so it moved an import there and added a test. That path doesn't exist. Global search is only used by the browser UI. Stakes: unnecessary churn on the REST search feature plus a test guarding nothing; if MCP ever starts using search, the D12 scan catches it anyway. Recommendation: A, because it removes work built on a false premise without weakening any guard. Completeness: A=10/10, B=8/10, C=9/10, D=8/10. Pros / cons: ✅ A: less churn, same protection ❌ A: none material. ✅ B: no plan change ❌ B: edits REST search for no reason. ✅ C: double-check ❌ C: already verified. ✅ D: nothing now ❌ D: leaves dead work in the plan. Net: delete a step that solves a non-problem.
+Header: D13 Search move
+Options:
+A) Apply this change (recommended)
+Remove the search-import move from Invariant 7 and drop D10 test (4); the D12 transitive scan still fails if MCP ever imports services.search. Saves ~1h / CC ~5min.
+B) Keep this row's current value
+Keep the search import move and D10 test (4) as approved.
+C) Investigate before choosing
+Re-check MCP's imports of services.search (bounded ≤15 min); R10 stays pending.
+D) Defer this proposed change only
+Leave R10 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D13, 2026-12-05
+Accepted scope: Remove the search-import move from Invariant 7 and drop D10 test (4); the D12 transitive scan still fails if MCP ever imports services.search.
+History: none
+
+### R11: Secret leaks via HTTP-library error text (O3)
+Finding: O3, High (CRITICAL), 7/10 (h11 message claim not re-run here; SDK logging path cited by reviewer), docs/designs/agent-home-base.md Invariant 1; reviewer: outside voice (Claude subagent)
+Plan baseline: Invariant 1 (approved design): Forge never emits the value in results, errors, logs or events; no rule for transport exceptions or header-value validity.
+Runtime evidence: unverified here — reviewer reports h11 quotes the full header value on an illegal character (h11/_headers.py:166) and the MCP SDK logs unexpected tool exceptions with logger.exception.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R11 header validation + exception wrapping | not specified | Validate the built auth header against the HTTP header-value grammar when agent access is enabled and again before each call; `_http.py` catches every transport exception and raises a generic `AppError` (`from None`, no value/URL query in message); test with a secret containing `\n` and trailing space, asserting nothing in logs/result | Keep Invariant 1 as written | Investigate (≤30 min: reproduce h11 message with a bad header value), then decide; R11 pending | Defer; R11 unresolved |
+| Other rows | D1–D13 approved | unchanged | unchanged | unchanged | unchanged |
+Question D14:
+D14 — Guard against the key leaking through HTTP-library error messages? Project: Forge Agent Sessions v1 (Invariant 1; outside voice O3, reported in the h11 library at h11/_headers.py:166, not re-run here). ELI10: if a pasted key has a stray newline, the HTTP library refuses to send it and its error message contains the whole header, key included, and that error can end up in Forge's logs. Stakes: concrete harm, the secret written to logs, breaking the core promise. Recommendation: A, because validating the header up front and wrapping transport errors closes this path with one small test, even before confirming the exact library message. Completeness: A=10/10, B=4/10, C=8/10, D=3/10. Pros / cons: ✅ A: closes a realistic leak (pasted keys often have trailing whitespace) ❌ A: a little extra validation code. ✅ B: none ❌ B: possible secret-in-logs. ✅ C: confirm first ❌ C: the fix is cheap either way. ✅ D: nothing now ❌ D: leak path stays. Net: cheap insurance on Invariant 1.
+Header: D14 Error leak
+Options:
+A) Apply this change (recommended)
+Validate the built auth header (enable time + each call); wrap all transport exceptions in a generic AppError `from None`; test a secret with `\n` / trailing space, asserting the value is absent from logs and results. Human ~2h / CC ~10min.
+B) Keep this row's current value
+No header validation or exception wrapping beyond Invariant 1's wording.
+C) Investigate before choosing
+Reproduce the library error with a bad header value (≤30 min, no product code); R11 stays pending.
+D) Defer this proposed change only
+Leave R11 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D14, 2026-12-05
+Accepted scope: Validate the built auth header (enable time + each call); wrap all transport exceptions in a generic AppError from None; test a secret with \n / trailing space, asserting the value is absent from logs and results.
+History: none
+
+### R12: Forge controls routing and encoding headers (O4)
+Finding: O4, High (CRITICAL), 8/10, docs/designs/agent-home-base.md MCP surface ("agent-supplied headers that collide with the auth header are refused"); reviewer: outside voice (Claude subagent)
+Plan baseline: approved design: only headers colliding with the auth header are refused; D11 decompresses gzip/deflate/br.
+Runtime evidence: proposed code; reasoning: a pinned IP with TLS name = allowed host still forwards by the HTTP Host header on shared CDNs/virtual hosts; an encoding outside gzip/deflate/br returns a body the scrubber can't decode.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R12 header control | only auth-header collisions refused | Forge sets `Host` (= the allowed host) and `Accept-Encoding: gzip, deflate, br` itself; refuses agent-supplied `Host`, `Accept-Encoding`, hop-by-hop headers, `Transfer-Encoding`, `Content-Length`, `X-Forwarded-*`, `Forwarded`; fails the call if the response `Content-Encoding` is unknown or stacked; tests for each | Keep as approved | Investigate (≤30 min) then decide; pending | Defer; unresolved |
+| Other rows | D1–D14 approved | unchanged | unchanged | unchanged | unchanged |
+Question D15:
+D15 — Should Forge, not the agent, control the Host and encoding headers on call-through requests? Project: Forge Agent Sessions v1 (MCP surface `forge_http_call`, which today only refuses headers that collide with the auth header; outside voice O4). ELI10: the agent can add its own headers. A fake Host header can make a shared CDN deliver your key to someone else's site behind the same servers, and an unusual compression header can return a reply Forge can't scan for the key. Stakes: concrete harm, the key sent to another tenant or returned unscrubbed. Recommendation: A, because Forge setting these headers itself and refusing the risky ones closes both paths with small, testable rules. Completeness: A=10/10, B=4/10, C=8/10, D=3/10. Pros / cons: ✅ A: host binding and scrubbing can't be bypassed via headers ❌ A: agents can't set Host or exotic encodings (not needed for normal APIs). ✅ B: none ❌ B: two bypasses stay open. ✅ C: confirm first ❌ C: the rules are cheap. ✅ D: nothing now ❌ D: bypasses ship. Net: own the headers that decide where the key goes.
+Header: D15 Headers
+Options:
+A) Apply this change (recommended)
+Forge sets Host and Accept-Encoding (gzip, deflate, br); refuses agent Host, Accept-Encoding, hop-by-hop, Transfer-Encoding, Content-Length, X-Forwarded-*, Forwarded; fails on unknown or stacked Content-Encoding; one test per rule. Human ~2h / CC ~10min.
+B) Keep this row's current value
+Only refuse agent headers that collide with the auth header.
+C) Investigate before choosing
+Confirm CDN Host-routing and encoding behavior (≤30 min, no product code); R12 stays pending.
+D) Defer this proposed change only
+Leave R12 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D15, 2026-12-05
+Accepted scope: Forge sets Host and Accept-Encoding (gzip, deflate, br); refuses agent Host, Accept-Encoding, hop-by-hop, Transfer-Encoding, Content-Length, X-Forwarded-*, Forwarded; fails on unknown or stacked Content-Encoding; one test per rule.
+History: none
+
+### R13: Project deletion, secret moves and value changes (O5)
+Finding: O5, High (CRITICAL), 9/10 verified, backend/app/services/projects/service.py:24,130-133 (`_CHILD_MODELS` → `project_id = None`), backend/app/database/session.py:19 (`PRAGMA foreign_keys=ON`), backend/app/services/secrets/service.py:121,129 (update can change project_id / value); reviewer: outside voice (Claude subagent)
+Plan baseline: approved design checks project binding and the 16-char rule (D9) at grant/enable time; lifecycle on project delete or secret update unspecified.
+Runtime evidence: delete_project nulls project_id on child rows; foreign keys are enforced; update_secret can change project_id and value.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R13 lifecycle | unspecified | Deleting a project revokes its bound tokens, ends their sessions and grants (all in the same transaction) and clears agent-access config on secrets it unscopes; `McpToken` is NOT added to `_CHILD_MODELS`; every `forge_request_secret` / `forge_http_call` re-checks `secret.project_id == session.project_id`, the host allow-list and the ≥16-char rule; updating a secret's value below 16 chars or moving it to another project clears its agent access and revokes live grants; tests for each | Keep as approved (checks at enable/grant time only) | Investigate (≤1h) then decide; pending | Defer; unresolved |
+| Other rows | D1–D15 approved | unchanged | unchanged | unchanged | unchanged |
+Question D16:
+D16 — What happens to agent access when a project is deleted or a secret is moved or changed? Project: Forge Agent Sessions v1 (outside voice O5, verified: backend/app/services/projects/service.py:130-133 sets project_id to NULL on delete; backend/app/services/secrets/service.py:121,129 lets a secret's project and value change). ELI10: the plan checks the rules when you turn agent access on, but things change later. Deleting a project could break, or quietly turn a project-locked token into an all-projects token if someone copies the existing pattern. Moving a secret to another project, or shortening it, would keep old permissions. Stakes: concrete harm, an agent token gaining cross-project access, or a grant outliving the rules. Recommendation: A, because cascading revocation plus re-checking at use time keeps the boundary true for the whole lifetime, not just at setup. Completeness: A=10/10, B=4/10, C=8/10, D=3/10. Pros / cons: ✅ A: boundary holds after deletes and edits ❌ A: touches project delete and secret update paths (with tests). ✅ B: none ❌ B: rules only hold at creation. ✅ C: map first ❌ C: already verified. ✅ D: nothing now ❌ D: boundary can silently weaken. Net: make the rules hold over time.
+Header: D16 Lifecycle
+Options:
+A) Apply this change (recommended)
+Project delete revokes its bound tokens, ends sessions and grants in one transaction, clears agent config on unscoped secrets (McpToken not in _CHILD_MODELS); every request/call re-checks project, hosts and ≥16 chars; moving or shortening a secret clears agent access and revokes grants; tests for each. Human ~4h / CC ~20min.
+B) Keep this row's current value
+Check project, hosts and length only when agent access is enabled and when a grant is created.
+C) Investigate before choosing
+Trace all project/secret mutation paths (≤1h, no product code); R13 stays pending.
+D) Defer this proposed change only
+Leave R13 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D16, 2026-12-05
+Accepted scope: Project delete revokes its bound tokens, ends sessions and grants in one transaction, clears agent config on unscoped secrets (McpToken not in _CHILD_MODELS); every request/call re-checks project, hosts and >=16 chars; moving or shortening a secret clears agent access and revokes grants; tests for each.
+History: none
+
+### R14: Where the allowlist and resource refusal live (O6)
+Finding: O6, Medium, 8/10 verified (overrides exist), backend/app/mcp/server.py:75,87,96 (`class ForgeMCPServer`, `call_tool`, `read_resource` overrides); reviewer: outside voice (Claude subagent)
+Plan baseline: approved D2 behavior (fail-closed allowlist; static `forge://projects` refused and hidden from resources/list) with the mechanism in the design: `McpBearerAuthMiddleware` buffers and parses the JSON-RPC body (incl. batches) and replays it; D10-A test (1) checks unbound bodies forwarded byte-identical.
+Runtime evidence: `ForgeMCPServer` already overrides `call_tool` (server.py:87) and `read_resource` (server.py:96); the reviewer reports the SDK passes a Context with request headers to both and that `list_resources` can be overridden the same way (not re-run here).
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R14 mechanism (D2 behavior unchanged) | middleware JSON-RPC parsing + body replay | Enforce the allowlist in the `call_tool` override, the `forge://projects` refusal in `read_resource`, and hiding in a `list_resources` override, all using the token context (`current_scope`); `McpBearerAuthMiddleware` stays unchanged; D10 test (1) becomes "unbound tokens: every existing tool and resource behaves as before" (no byte-identical body check needed) | Keep the middleware mechanism | Investigate (≤30 min: confirm Context/headers reach both overrides and list_resources) then decide; pending | Defer; unresolved |
+| R2 behavior D2 | approved | unchanged | unchanged | unchanged | unchanged |
+| Other rows | D1–D16 approved | unchanged (D10 test 1 reworded under A) | unchanged | unchanged | unchanged |
+Question D17:
+D17 — Enforce the bound-token allowlist in the MCP server's existing hooks instead of parsing requests in the auth middleware? Project: Forge Agent Sessions v1 (approved D2 behavior; outside voice O6, verified: backend/app/mcp/server.py:87 and :96 already override call_tool and read_resource). ELI10: same rules either way. The plan was going to open up every MCP request in the login middleware, read it, and put it back; the server already has a hook for every tool call and resource read where the token is known. Stakes: the middleware approach is the riskiest change to code every current MCP user hits (it's the reason for D10's byte-identical test); the hook approach leaves that code untouched. Recommendation: A, because it enforces the same D2 rules with no request rewriting and a smaller regression surface. Completeness: A=10/10, B=8/10, C=9/10, D=6/10. Pros / cons: ✅ A: middleware untouched, simpler, same behavior ❌ A: relies on the SDK passing context to list_resources (one check during build). ✅ B: no plan change ❌ B: body buffering/replay is fragile. ✅ C: confirm the hooks first ❌ C: small delay. ✅ D: nothing now ❌ D: mechanism undecided. Net: same rules, less risky plumbing.
+Header: D17 Allowlist hook
+Options:
+A) Apply this change (recommended)
+Allowlist in the call_tool override, forge://projects refusal in read_resource, hiding via a list_resources override, using the token context; McpBearerAuthMiddleware unchanged; D10 test (1) becomes "unbound tokens behave as before". Saves ~2h / CC ~10min.
+B) Keep this row's current value
+Keep the middleware that buffers, parses and replays JSON-RPC bodies (incl. batches).
+C) Investigate before choosing
+Confirm the SDK passes the token context to call_tool, read_resource and list_resources (≤30 min, no product code); R14 stays pending.
+D) Defer this proposed change only
+Leave R14 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D17, 2026-12-05
+Accepted scope: Allowlist in the call_tool override, forge://projects refusal in read_resource, hiding via a list_resources override, using the token context; McpBearerAuthMiddleware unchanged; D10 test (1) becomes "unbound tokens behave as before".
+History: none
+
+### R15: Error codes visible to the agent (O7)
+Finding: O7, Medium, 9/10 verified, backend/app/mcp/server.py:94 (`raise ToolError(f"Error executing tool {name}: {cause.message}") from cause`); reviewer: outside voice (Claude subagent)
+Plan baseline: C1 (necessary implementation): broker raises AppError subclasses with codes grant_required, grant_denied, grant_expired, host_not_allowed, destination_blocked, upstream_timeout, response_too_large, mapped by the existing path.
+Runtime evidence: the existing mapping forwards only `cause.message`; `AppError.code` is dropped, so agents can't distinguish codes unless the message repeats them.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R15 code in agent-visible error | code dropped (server.py:94) | `ForgeMCPServer.call_tool` prefixes the message with the code: `[grant_expired] …` for every AppError (existing tools included); one test per broker code plus one regression test that existing tools' messages keep their text after the prefix | Keep: codes stay server-side only | Investigate (≤30 min: structured `is_error` content support in the SDK) then decide; pending | Defer; unresolved |
+| Other rows | D1–D17 approved | unchanged | unchanged | unchanged | unchanged |
+Question D18:
+D18 — Show the error code to the agent so it knows what to do next? Project: Forge Agent Sessions v1 (outside voice O7, verified: backend/app/mcp/server.py:94 forwards only the message and drops the code). ELI10: when a call fails, the agent needs to know whether to ask for a new grant, wait, or give up. Forge has codes like grant_expired, but the current error path throws the code away. Stakes: agents loop or give up wrongly; the D4 "call again while pending" flow depends on the agent reading the status correctly. Recommendation: A, because a `[code]` prefix is one line in the existing override, works with every MCP client, and is easy to test. Completeness: A=10/10, B=5/10, C=8/10, D=4/10. Pros / cons: ✅ A: agents can act on errors; tiny change ❌ A: existing tools' error text gains a prefix (covered by a regression test). ✅ B: no change ❌ B: codes invisible to agents. ✅ C: structured errors might be cleaner ❌ C: client support varies. ✅ D: nothing now ❌ D: the new error codes go unused. Net: one line makes the error codes usable.
+Header: D18 Error codes
+Options:
+A) Apply this change (recommended)
+Prefix every mapped AppError message with its code (`[grant_expired] …`) in the ForgeMCPServer.call_tool override; tests for each broker code and a regression test for existing tools' messages. Human ~1h / CC ~5min.
+B) Keep this row's current value
+Forward the message only; codes stay server-side.
+C) Investigate before choosing
+Check structured `is_error` content support in the SDK and clients (≤30 min); R15 stays pending.
+D) Defer this proposed change only
+Leave R15 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D18, 2026-12-05
+Accepted scope: Prefix every mapped AppError message with its code ([grant_expired] ...) in the ForgeMCPServer.call_tool override; tests for each broker code and a regression test for existing tools' messages.
+History: none
+
+### R16: SSRF address check and client settings (O8)
+Finding: O8, Medium, 8/10, docs/designs/agent-home-base.md Invariant 3 (lists loopback, link-local, RFC1918, Forge host); reviewer: outside voice (Claude subagent)
+Plan baseline: approved Invariant 3: refuse loopback, link-local, RFC1918, the Forge host; pinned IP; no redirects (D6 timeouts).
+Runtime evidence: deny-list omits CGNAT 100.64.0.0/10 (used by Tailscale), IPv6 ULA fc00::/7, IPv4-mapped IPv6, 0.0.0.0/8, NAT64, multicast; "Forge host itself" is undefined; httpx `trust_env=True` (library default) honours HTTPS_PROXY, which would bypass IP pinning.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R16 address rule + client settings | deny-list as approved | Allow-only: every resolved address must satisfy `ipaddress.ip_address(a).is_global` (IPv4-mapped IPv6 unwrapped first), else `destination_blocked`; the call is rejected if ANY resolved address fails; client uses `trust_env=False`; pinning by connecting to the checked IP with `sni_hostname` = host; table-driven test over the ranges above | Keep the deny-list as approved | Investigate (≤30 min) then decide; pending | Defer; unresolved |
+| Other rows | D1–D18 approved | unchanged | unchanged | unchanged | unchanged |
+Question D19:
+D19 — Switch the SSRF guard from a list of blocked ranges to "public addresses only", and ignore proxy settings? Project: Forge Agent Sessions v1 (Invariant 3; outside voice O8). ELI10: the plan blocks a list of private network ranges, but the list misses several (including the Tailscale range Forge itself may run on). Allowing only globally routable addresses closes every gap at once. Separately, the HTTP library would quietly route through any system proxy, which breaks the IP-pinning trick. Stakes: concrete harm, an agent reaching services on your private network with your key attached. Recommendation: A, because an allow-only rule can't miss a range and disabling proxy env makes pinning actually hold. Completeness: A=10/10, B=5/10, C=8/10, D=3/10. Pros / cons: ✅ A: no gaps; pinning reliable ❌ A: an allowed API behind a proxy-only network won't work (rare for self-hosted). ✅ B: no change ❌ B: missing ranges, proxy bypass. ✅ C: confirm ranges ❌ C: the fix is standard. ✅ D: nothing now ❌ D: gaps ship. Net: allow-list addresses, not deny-list them.
+Header: D19 SSRF rule
+Options:
+A) Apply this change (recommended)
+Every resolved address must be `is_global` (unwrap IPv4-mapped IPv6), reject if any fails; `trust_env=False`; connect to the checked IP with `sni_hostname` = host; table-driven test over CGNAT, ULA, mapped, 0.0.0.0/8, NAT64, multicast, loopback, link-local, RFC1918. Human ~2h / CC ~10min.
+B) Keep this row's current value
+Deny-list loopback, link-local, RFC1918 and the Forge host, as approved.
+C) Investigate before choosing
+Review address classes and proxy behavior (≤30 min, no product code); R16 stays pending.
+D) Defer this proposed change only
+Leave R16 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D19, 2026-12-05
+Accepted scope: Every resolved address must be is_global (unwrap IPv4-mapped IPv6), reject if any fails; trust_env=False; connect to the checked IP with sni_hostname = host; table-driven test over CGNAT, ULA, mapped, 0.0.0.0/8, NAT64, multicast, loopback, link-local, RFC1918.
+History: none
+
+### R17: Expiry driver and concurrency (O9)
+Finding: O9, Medium, 8/10 verified (no scheduler: backend/app/main.py:33-52 lifespan only runs migrations and MCP lifespan), reviewer: outside voice (Claude subagent)
+Plan baseline: approved: pending grants expire after 5 min; grants expire at expires_at; one live session per token; max 3 pending with coalescing; timeline shows grant_expired; overlay clears on expiry.
+Runtime evidence: no background scheduler exists; session creation and pending limits are check-then-insert sequences (proposed code).
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R17 expiry driver + races | unspecified | A lifespan-started asyncio sweeper (every 5s) marks due pending/approved grants expired, writes `grant_expired` events and publishes on the bus; status is also evaluated lazily on every read so correctness never depends on the sweeper; a partial unique index `agent_sessions(mcp_token_id) WHERE ended_at IS NULL` with retry-on-conflict; pending-limit/coalescing done in one transaction under `BEGIN IMMEDIATE`; concurrency tests (two first calls, four parallel requests) | Lazy expiry on read only; no index or concurrency handling | Investigate (≤30 min) then decide; pending | Defer; unresolved |
+| Other rows | D1–D19 approved | unchanged | unchanged | unchanged | unchanged |
+Question D20:
+D20 — How should grant expiry be triggered, and how do we stop concurrent requests from breaking the limits? Project: Forge Agent Sessions v1 (outside voice O9, verified: backend/app/main.py:33-52 has no background scheduler). ELI10: grants and pending requests are supposed to expire after a few minutes and show up in the timeline, but nothing in Forge runs on a timer today. Also, two agent calls arriving at the same moment could both create a "first" session or both slip under the 3-pending limit. Stakes: stale popups that never clear, missing timeline events, and limits that don't hold. Recommendation: A, because a small sweeper gives timely events while lazy checks keep correctness, and a DB constraint makes the session rule impossible to break. Completeness: A=10/10, B=6/10, C=8/10, D=4/10. Pros / cons: ✅ A: timely expiry events; limits enforced by the database ❌ A: one background task and an index. ✅ B: simplest ❌ B: popups linger; events late or missing; races possible. ✅ C: design first ❌ C: the shape is standard. ✅ D: nothing now ❌ D: the success criteria can't be met. Net: a tiny timer plus a constraint makes the promises real.
+Header: D20 Expiry
+Options:
+A) Apply this change (recommended)
+Lifespan asyncio sweeper every 5s (expire, write grant_expired, publish) plus lazy expiry on every read; partial unique index on live sessions per token with retry; pending limit/coalescing in one BEGIN IMMEDIATE transaction; concurrency tests. Human ~4h / CC ~20min.
+B) Keep this row's current value
+Lazy expiry on read only; no index or concurrency handling.
+C) Investigate before choosing
+Prototype the sweeper/index approach on paper (≤30 min, no product code); R17 stays pending.
+D) Defer this proposed change only
+Leave R17 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D20, 2026-12-05
+Accepted scope: Lifespan asyncio sweeper every 5s (expire, write grant_expired, publish) plus lazy expiry on every read; partial unique index on live sessions per token with retry; pending limit/coalescing in one BEGIN IMMEDIATE transaction; concurrency tests.
+History: none
+
+### R18: A grant can mint new credentials (O10)
+Finding: O10, Low (INFORMATIONAL), 7/10, docs/designs/agent-home-base.md Invariant 1 (scrubbing covers only the original value); reviewer: outside voice (Claude subagent)
+Plan baseline: threat model T14+ lists misuse within allowed hosts, approval fatigue, SSRF/DNS rebinding, key reflection; no mention of minting.
+Runtime evidence: n/a (design-level); APIs like Cloudflare or OpenAI admin can create new tokens and return them in plain text.
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R18 minting disclosure | not documented | Add "credential minting via an allowed host" to T14+ as an accepted residual risk; the Secrets "Agent access" form warns that an agent with this key can do anything the key can (including creating new keys); README wording avoids "the agent never gets a credential" | Keep as approved | Investigate then decide; pending | Defer; unresolved |
+| Other rows | D1–D20 approved | unchanged | unchanged | unchanged | unchanged |
+Question D21:
+D21 — Document that an agent could use a granted key to create a new key? Project: Forge Agent Sessions v1 (threat model T14+; outside voice O10). ELI10: if the key you grant can create other keys (some cloud APIs allow that), the agent could make a fresh key, and that new one comes back in plain text; Forge can only hide the original. This can't be fully prevented, but it should be stated honestly. Stakes: overstating the guarantee in the README and UI. Recommendation: A, because it's a few lines of docs and UI text that keep the security claim honest. Completeness: A=10/10, B=6/10, C=7/10, D=5/10. Pros / cons: ✅ A: honest guarantee; users choose keys with least privilege ❌ A: small copy change. ✅ B: none ❌ B: overclaims. ✅ C: research APIs ❌ C: the risk is already clear. ✅ D: nothing now ❌ D: claim stays overstated. Net: say what the guarantee does and doesn't cover.
+Header: D21 Minting risk
+Options:
+A) Apply this change (recommended)
+Add credential minting to T14+ as an accepted residual risk; warn in the Secrets "Agent access" form; README avoids "the agent never gets a credential". Human ~30min / CC ~5min.
+B) Keep this row's current value
+No mention of minting in the threat model, UI or README.
+C) Investigate before choosing
+Survey which common APIs can mint keys (≤30 min); R18 stays pending.
+D) Defer this proposed change only
+Leave R18 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D21, 2026-12-05
+Accepted scope: Add credential minting to T14+ as an accepted residual risk; warn in the Secrets "Agent access" form; README avoids "the agent never gets a credential".
+History: none
+
+### R19: One approval covering several methods (O11)
+Finding: O11, Low (INFORMATIONAL), 6/10 (medium confidence), docs/designs/agent-home-base.md Core model ("the agent requests a separate grant for each method"); reviewer: outside voice (Claude subagent)
+Plan baseline: approved design: grant scope = session + secret + one method + host; Success Criteria demo (D23): read a GitHub scratch repo (GET) and create and close an issue (POST, PATCH) "after one approval click".
+Runtime evidence: n/a (design-level). With one method per approval, the D23 demo needs three approvals (GET, POST, PATCH).
+Comparison grid:
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R19 methods per approval | one method per grant, one approval each | The popup shows the requested method checked plus unchecked boxes for the other methods; Allow creates one grant per checked method (each still bound to session + secret + method + host, same duration); `forge_request_secret` may also pass a `methods` list the user sees; test that unchecked methods stay refused | Keep one method per approval (D23 demo needs 3 approvals; the "one approval click" criterion is reworded) | Investigate (≤30 min: count approvals in the demo flow) then decide; pending | Defer; unresolved |
+| R20 demo API | approved D23-A (GitHub) | unchanged | unchanged | unchanged | unchanged |
+| Other rows | D1–D21 approved | unchanged | unchanged | unchanged | unchanged |
+Question D24:
+D24 — Let one approval cover more than one HTTP method? Project: Forge Agent Sessions v1 (grant scope in Core model; outside voice O11, medium confidence). ELI10: the GitHub demo reads a repo (GET), opens an issue (POST) and closes it (PATCH). With one method per approval, that's three Allow clicks. The alternative: the popup shows the requested method ticked plus boxes for the others, and one click grants exactly the ones you tick. Each method is still checked separately on every call. Stakes: approval fatigue (people start clicking Allow without reading) versus a slightly busier popup; the "one approval click" success criterion. Recommendation: A, because it keeps per-method enforcement while letting you choose breadth once, which makes the GitHub demo a single click. Completeness: A=10/10, B=8/10, C=8/10, D=7/10. Pros / cons: ✅ A: fewer prompts, same enforcement ❌ A: a slightly busier popup; users might tick more than needed. ✅ B: strictest, simplest popup ❌ B: three clicks in the demo. ✅ C: count first ❌ C: the count is already known (3). ✅ D: nothing now ❌ D: demo criterion unresolved. Net: same security, fewer interruptions.
+Header: D24 Multi-method
+Options:
+A) Apply this change (recommended)
+Popup shows the requested method checked plus boxes for others; Allow creates one grant per checked method (same session, secret, host, duration); agent may request a methods list; test that unchecked methods stay refused. Human ~2h / CC ~10min.
+B) Keep this row's current value
+One method per grant and per approval; reword the success criterion to "one approval per method" (3 clicks in the GitHub demo).
+C) Investigate before choosing
+Count approvals needed in the demo flow first (≤30 min); R19 stays pending.
+D) Defer this proposed change only
+Leave R19 unresolved; other choices unchanged.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D24, 2026-12-05
+Accepted scope: Popup shows the requested method checked plus boxes for others; Allow creates one grant per checked method (same session, secret, host, duration); agent may request a methods list; test that unchecked methods stay refused.
+History: D22 (2026-12-05) asked with the Stripe-based baseline; user replied with a question ("Why are we so fixed in using stripe? i barely use it right now.") instead of an option; resolved by D23 (GitHub) and re-asked as D24 with the updated baseline.
+
+### R20: Which API the demo and success criteria use (user question during D22)
+Finding: user question, 2026-12-05: "Why are we so fixed in using stripe? i barely use it right now." Source: Stripe was an illustrative example from the office-hours scene, carried into Success Criteria, The Assignment, Success Line and the test plan; nothing in the design depends on Stripe.
+Plan baseline: approved design Success Criteria / Assignment / Success Line name "Stripe test mode".
+Runtime evidence: the broker design is API-agnostic (bearer / header / basic auth styles).
+Comparison grid:
+| Choice | Current | A | B | C |
+|---|---|---|---|---|
+| R20 demo target | Stripe test mode | API-agnostic success criteria (automated tests use a local HTTPS twin) + the demo uses the GitHub REST API (`api.github.com`, fine-grained personal access token, bearer auth: e.g. read repo info, then create and close an issue in a scratch repo) | API-agnostic success criteria + the demo uses an LLM provider API you already have a key for (e.g. `api.anthropic.com` with header auth `x-api-key`) | API-agnostic success criteria only; pick the demo API later |
+| R19 multi-method (D22) | pending | pending | pending | pending |
+| Other rows | D1–D21 approved | unchanged | unchanged | unchanged |
+Question D23:
+D23 — Which API should the demo and success criteria use instead of Stripe? Project: Forge Agent Sessions v1 (Success Criteria, The Assignment and Success Line currently say "Stripe test mode"; you said you barely use Stripe). ELI10: Stripe was only my example. The design works with any HTTPS API. The automated tests can use a fake local server for every API, so the only real question is which real API the 60-second demo shows. Stakes: a demo that matches your actual work and is instantly relatable to agent developers. Recommendation: A, because almost every developer has a GitHub token, the agent creating and closing an issue is visual and safe in a scratch repo, and it naturally uses two methods (GET and POST), which also exercises D22. Pros / cons: ✅ A: universal, relatable, free ❌ A: needs a scratch repo. ✅ B: you already hold the key; neat "agent calls an LLM through Forge" story ❌ B: less visual; costs tokens. ✅ C: flexible ❌ C: success line has no concrete demo. Net: tests stay API-agnostic; pick the real API the audience recognizes. The options differ in kind.
+Header: D23 Demo API
+Options:
+A) GitHub API (recommended)
+Success criteria become API-agnostic (local HTTPS twin in tests); the demo uses api.github.com with a fine-grained token (bearer): read a repo, then create and close an issue in a scratch repo.
+B) An LLM provider API
+Success criteria API-agnostic; the demo calls an LLM API you already have a key for (e.g. api.anthropic.com, header auth x-api-key).
+C) API-agnostic, decide later
+Success criteria and tests API-agnostic; the demo API is chosen later (the Success Line names no API until then).
+
+State: approved
+Actual answer: A) GitHub API (recommended) — user answer to D23, 2026-12-05
+Accepted scope: Success criteria API-agnostic (local HTTPS twin in tests); the demo uses api.github.com with a fine-grained token (bearer): read a repo, then create and close an issue in a scratch repo. Applied to What Makes This Cool, Core model examples, Success Criteria, Next Steps, The Assignment and Success Line.
+History: none
+
+Outside voice dispositions: O1 accepted (D12-A); O2 accepted (D13-A); O3 accepted (D14-A); O4 accepted (D15-A); O5 accepted (D16-A); O6 accepted (D17-A); O7 accepted (D18-A); O8 accepted (D19-A); O9 accepted (D20-A); O10 accepted (D21-A); O11 accepted (D24-A, after D23 replaced the Stripe demo with GitHub). Cross-model tension: the native review and the outside voice agreed on the transport/SSRF direction; the outside voice found that the native review's isolation target (services.crypto) and search premise were wrong — both corrected (D12, D13).
+
+## TODO decisions
+
+### R21: TODO — retention for agent_events (P2)
+Finding: P2, INFORMATIONAL, 6/10, D7 `agent_events` table has no retention; scale unknown (single tenant); reviewer: plan-eng-review (in-host)
+Plan baseline: none.
+Runtime evidence: no TODOS.md exists in the repo.
+Comparison grid:
+| Choice | Current | A | B | C |
+|---|---|---|---|---|
+| R21 retention TODO | none | Add to TODOS.md (new file): What: prune or archive `agent_events` older than a configurable age (default 90 days). Why: unbounded growth of the timeline table. Pros: bounded DB size. Cons: small job + setting. Context: D7 created `agent_events`; D20 added a lifespan sweeper that could host the prune. Depends on: Agent Sessions v1 shipped. Effort S, Priority P3 | Skip: not valuable enough | Build it now in this PR |
+| Other rows | D1–D24 approved | unchanged | unchanged | unchanged |
+Question D25:
+D25 — Track retention for the agent timeline table as a TODO? Project: Forge Agent Sessions v1 (D7 `agent_events` table, no retention). ELI10: every agent action adds a timeline row. For one person that grows slowly, but forever. Stakes: low; a larger database over months. Recommendation: A, because it costs nothing now and the D20 sweeper is a natural home later. Pros / cons: ✅ A: captured for later, no scope added ❌ A: none. ✅ B: shorter TODO list ❌ B: may be forgotten. ✅ C: done once ❌ C: adds scope before the demo. Net: write it down, build it later. The options differ in kind.
+Header: D25 Retention
+Options:
+A) Add to TODOS.md (recommended)
+Create TODOS.md with an "Agent Sessions" section: prune agent_events older than a configurable age (default 90 days), via the D20 sweeper. Effort S, P3, depends on v1 shipping.
+B) Skip — not valuable enough
+No TODO; growth is accepted for a single-user tool.
+C) Build it now in this PR
+Add the prune setting and sweeper step to v1 scope (accepted implementation scope).
+
+State: approved
+Actual answer: A) Add to TODOS.md (recommended) — user answer to D25, 2026-12-05
+Accepted scope: Create TODOS.md with an Agent Sessions section: prune agent_events older than a configurable age (default 90 days), via the D20 sweeper. Effort S, P3, depends on v1 shipping.
+History: none
+
+### R22: TODO — bound-token note/document CRUD, links and project tools (deferred by D2)
+Finding: D2 deferral; reviewer: plan-eng-review (in-host)
+Plan baseline: D2-A refuses note/document create/update/delete, link/unlink, list/create/update project for project-bound tokens in v1.
+Runtime evidence: unbound tokens keep these tools (unchanged).
+Comparison grid:
+| Choice | Current | A | B | C |
+|---|---|---|---|---|
+| R22 deferred tools TODO | deferred (D2) | Add to TODOS.md: What: add the deferred tools to the bound-token allowlist one at a time, each with its project filter and a cross-project test. Why: bound agents can capture memory but can't edit notes/documents or link items. Context: D2 allowlist lives in the ForgeMCPServer.call_tool override (D17); the iterate-every-tool test fails closed. Depends on v1. Effort M, P2 | Skip | Build now (reverses D2's cut) |
+| Other rows | D1–D25 approved | unchanged | unchanged | unchanged |
+Question D26:
+D26 — Track the tools that D2 withheld from project-bound agents as a TODO? Project: Forge Agent Sessions v1 (D2 allowlist refuses note/document edit/delete, link/unlink and project management for bound tokens). ELI10: in v1, a project-locked agent can save memories and read notes, but can't edit or delete notes and documents. Adding those back safely means one tool at a time, each with its own project filter and test. Stakes: agents in v1 are a bit less capable; reversing the cut now would undo the D2 safety trade. Recommendation: A, because it records the follow-up without growing v1. Pros / cons: ✅ A: clear path back, no v1 scope ❌ A: none. ✅ B: shorter list ❌ B: the gap may be forgotten. ✅ C: full tool set ❌ C: reverses D2 and adds ~4 retrofits. Net: keep v1 tight, write down the way back. The options differ in kind.
+Header: D26 Bound tools
+Options:
+A) Add to TODOS.md (recommended)
+TODO: re-add deferred tools to the bound-token allowlist one at a time, each with a project filter and cross-project test. Effort M, P2, depends on v1.
+B) Skip — not valuable enough
+No TODO; bound tokens stay limited until someone asks.
+C) Build it now in this PR
+Reverse D2's cut: filter every tool for bound tokens in v1 (~4 more retrofits).
+
+State: approved
+Actual answer: A) Add to TODOS.md (recommended) — user answer to D26, 2026-12-05
+Accepted scope: TODO: re-add deferred tools to the bound-token allowlist one at a time, each with a project filter and cross-project test. Effort M, P2, depends on v1.
+History: none
+
+Approval readiness: PASS — checked R1 (D4-A), R2 (D5-A), R3 (D6-A), R4 (D7-A), R5 (D8-A), R6 (D9-A), R7 (D10-A), R8 (D11-A), R9 (D12-A), R10 (D13-A), R11 (D14-A), R12 (D15-A), R13 (D16-A), R14 (D17-A), R15 (D18-A), R16 (D19-A), R17 (D20-A), R19 (D24-A; D22 superseded), R20 (D23-A), R21 (D25-A), R22 (D26-A); scope D1-Keep, D2-A, D3-A; necessary implementation carried without questions: F1 (httpx runtime dep), F2 (fastapi ≥0.135), C1 (error codes), A5 (single-process constraint, factual).
+
+## NOT in scope
+- Note/document create/update/delete, link/unlink and project management for project-bound tokens — deferred by D2 (TODOS.md).
+- `agent_events` retention — TODO (D25).
+- A shared (cross-process) event bus — Forge runs one backend process (Constraints); multiple workers would need it first.
+- Query-parameter credential placement — dropped in the design (keys in URLs end up in logs).
+- Non-443 ports and IP-literal hosts for call-through — refused by D8.
+- `forge run` env injection, the HTTPS credential proxy, `.forge.toml` + Claude Code plugin — Phase 2 in the design.
+- Any change to `services/search` — not reachable from MCP (D13).
+- Frontend unit-test framework — none exists; v1 relies on one browser E2E plus manual QA.
+
+## What already exists
+- MCP auth and scopes: `backend/app/mcp/auth.py:75` (`require_scope`); bearer middleware stays unchanged (D17).
+- Tool and resource hooks: `ForgeMCPServer.call_tool` / `read_resource` (`backend/app/mcp/server.py:87,96`) — reused for the D2 allowlist and the D18 error-code prefix.
+- AppError → tool error mapping: `backend/app/mcp/server.py:57` (`_app_error_cause`) — reused for broker errors.
+- Vault decryption: `backend/app/services/secrets/service.py:79,166` — wrapped by the new `decrypt_for_broker`.
+- `project_id` on secrets/notes/documents/prompts (`models/secrets.py:58`, `note.py:17`, `document.py:23`, `prompt_studio.py:18`) — the project boundary.
+- Memory and search MCP tools: `backend/app/mcp/tools/memory.py`, `search.py` — kept, filtered for bound tokens.
+- Streaming nginx pattern: `docker/nginx.conf:31-50` — copied for the SSE location.
+- Activity log: `backend/app/services/activity.py` — unchanged (D7).
+- Static isolation test: `backend/tests/test_mcp_tools_static_checks.py` — rewritten and widened, not retired (D12).
+No shared-code extraction qualifies (no two first-party callers with the same contract).
+
+## Diagrams
+Call-through flow (Architecture review above), updated by D5 (three phases), D15 (Forge-set Host/Accept-Encoding), D19 (`is_global` check, pinned IP, `trust_env=False`), D11 (streamed size limits), D18 (`[code]` errors):
+
+```
+agent → MCP call_tool override ─(bound token? allowlist D2/D17)─▶ agent_sessions.service.http_call
+   phase 1 (short read session): grant (session+secret+method+host, unexpired) · secret project == session project · hosts · ≥16 chars (D16) · decrypt_for_broker
+   phase 2 (no DB session):      _http: parse+normalize URL (D8) → resolve → all addrs is_global (D19) → pinned-IP TLS, SNI=host, trust_env=False
+                                  Forge sets Host + Accept-Encoding (D15) · connect 10s / total 30s (D6) · no redirects · stream ≤10 MiB (D11)
+                                  _scrub: drop cred headers · decode gzip/deflate/br (unknown → fail) · redact value forms · ≤1 MiB returned
+   phase 3 (short write session): agent_events row (D7) · last_seen_at · publish on _events bus (SSE)
+errors → AppError(code) → ToolError "[code] message" (D18), transport exceptions wrapped from None (D14)
+
+grant states:  pending ──Allow──▶ approved ──expires_at──▶ expired
+                  │  └─5 min (sweeper D20)─▶ expired      └─End session / Revoke token / project delete / secret moved or shortened (D16)─▶ revoked
+                  └──Deny──▶ denied
+```
+Inline-diagram candidates: `services/agent_sessions/service.py` (grant state machine), `services/agent_sessions/_http.py` (phase-2 pipeline).
+
+## Failure modes
+| Path | Realistic failure | Handling / test | User/agent sees |
+|---|---|---|---|
+| Approval | user away | pending expires at 5 min via sweeper (D20); test with injected time | overlay clears; agent gets `grant_expired`-style status |
+| Approval SSE | nginx/browser drops stream | 30s heartbeat + polling fallback (D1); browser E2E | request still shown |
+| Call-through | upstream hangs | 10s/30s timeout (D6); hanging-server test | `[upstream_timeout]`, timeline `timeout` |
+| Call-through | DNS points at private/CGNAT/metadata | `is_global` check + pinning (D19); table test | `[destination_blocked]` |
+| Call-through | gzip bomb / huge body | streamed 10 MiB limit (D11); bomb test | `[response_too_large]` |
+| Call-through | key with trailing newline | header validated + transport errors wrapped (D14); test | clear error; nothing in logs |
+| Call-through | upstream echoes key in odd encoding | best-effort scrub; accepted residual risk (T14+) | possible leak — documented, not silent in design |
+| Call-through | slow call while user saves in UI | no session during network I/O (D5); test | no "database is locked" |
+| Sessions | two first calls at once | partial unique index + retry (D20); concurrency test | one session |
+| Project delete | bound token survives / unbinds | revoke tokens, end sessions in one txn (D16); test | token revoked (401) |
+| Process restart | in-flight call lost | grant persists; call has no event row | agent retries; timeline gap (acceptable) |
+Critical gaps (no test AND no handling AND silent): **0**. The reflection residual risk is documented, not silent.
+
+## Worktree parallelization strategy
+| Step | Modules touched | Depends on |
+|---|---|---|
+| S1 Docs first (Security.md, threat-model T8/T14+, README wording) | docs/ | — |
+| S2 Schema + migration (McpToken.project_id, agent_* tables, secret agent columns, partial index) | backend/app/models/, backend/alembic/ | — |
+| S3 Broker package (service, _http, _scrub, _events, sweeper) + decrypt_for_broker + projects/secrets lifecycle | backend/app/services/ | S2 |
+| S4 MCP surface (new tools, allowlist + resource overrides, error prefix) + isolation test rewrite | backend/app/mcp/, backend/tests/ | S3 |
+| S5 REST + SSE routes, nginx location, requirements | backend/app/api/, docker/, backend/requirements.txt | S3 |
+| S6 Frontend (Agent Sessions page, overlay, Secrets agent access, token project choice) | frontend/ | S5 (API shapes) |
+**Parallel lanes:** Lane A: S2 → S3 → S4 (backend core, shared services/); Lane B: S1 (docs, independent); Lane C: S5 → S6 after S3.
+**Execution order:** Launch A + B. After S3 merges, launch C (S5 → S6) while A finishes S4. Merge all, then run the headless and browser E2E.
+**Conflict flags:** S4 and S5 both touch backend/app/api/router registration and backend/tests — coordinate the router edit.
+
+## Implementation Tasks
+Synthesized from this review's findings. Each task derives from a specific finding above. Run with Claude Code or Codex; checkbox as you ship. Effort ratios assumed: features ~30x, tests ~50x, architecture ~5x.
+
+- [ ] **T1 (P1, human: ~3h / CC: ~15min)** — docs — Rewrite Security.md outbound rule + MCP-exclusion bullet, threat-model boundary 2/T8, add T14+ (incl. minting, reflection)
+  - Surfaced by: design Required documentation changes; D21
+  - Files: docs/Security.md, docs/threat-model.md, README.md
+  - Verify: manual read; README makes no "agent never gets a credential" claim
+- [ ] **T2 (P1, human: ~1d / CC: ~30min)** — models — Migration: McpToken.project_id, agent_sessions (partial unique live index), secret_grants, agent_events, secret agent-access columns
+  - Surfaced by: design Core model; D7; D20; D9
+  - Files: backend/app/models/, backend/alembic/versions/
+  - Verify: `cd backend && python -m pytest tests/test_mcp_tokens_migration.py` + D10 migration regression test
+- [ ] **T3 (P1, human: ~3h / CC: ~15min)** — isolation — Rewrite static isolation test (AST, transitive, vault primitives) and break projects → model_playground.runs import
+  - Surfaced by: Outside voice O1 (D12); D10 test 3
+  - Files: backend/tests/test_mcp_tools_static_checks.py, backend/app/services/projects/service.py
+  - Verify: test fails on planted direct and transitive vault imports, passes on clean tree
+- [ ] **T4 (P1, human: ~2d / CC: ~1h)** — agent_sessions — Broker service: sessions (auto-create, retry), grants (coalesce, max 3, multi-method D24), call-through three phases (D5), lifecycle re-checks (D16), sweeper (D20)
+  - Surfaced by: A1, A2, O5, O9, O11
+  - Files: backend/app/services/agent_sessions/service.py, _events.py, backend/app/services/secrets/service.py, backend/app/services/projects/service.py, backend/app/main.py
+  - Verify: unit + concurrency tests in backend/tests/test_agent_sessions_*.py
+- [ ] **T5 (P1, human: ~1d / CC: ~30min)** — agent_sessions/_http — Transport: URL rules (D8), is_global + pinning + trust_env=False (D19), Forge-owned headers (D15), timeouts (D6), streamed size limits (D11), header validation + exception wrapping (D14)
+  - Surfaced by: C2, O8, O4, A3, P1, O3
+  - Files: backend/app/services/agent_sessions/_http.py, backend/requirements.txt (httpx, F1)
+  - Verify: table-driven bypass/address tests, hanging server, gzip bomb, `\n` key test
+- [ ] **T6 (P1, human: ~4h / CC: ~20min)** — agent_sessions/_scrub — Scrubber: drop cred headers, decode gzip/deflate/br, fail unknown encodings, redact value forms, recompute Content-Length, 1 MiB return
+  - Surfaced by: Invariant 1; D11; D15
+  - Files: backend/app/services/agent_sessions/_scrub.py
+  - Verify: echo-twin tests per encoding and header
+- [ ] **T7 (P1, human: ~1d / CC: ~30min)** — mcp — New tools, allowlist in call_tool override, forge://projects in read_resource/list_resources overrides, `[code]` error prefix, prompt tools
+  - Surfaced by: D2, O6 (D17), O7 (D18), C1
+  - Files: backend/app/mcp/server.py, backend/app/mcp/tools/agent.py, backend/app/mcp/tools/prompts.py, existing tool modules (filters)
+  - Verify: iterate-every-tool test; one row per allowed tool; existing MCP suites unchanged + D18 regression test
+- [ ] **T8 (P1, human: ~4h / CC: ~20min)** — api/infra — Approval + session REST routes (AuthDep), SSE route (FastAPI ≥0.135, X-Accel-Buffering, heartbeat), nginx location
+  - Surfaced by: D1, F2, design UI
+  - Files: backend/app/api/routes/agent_sessions.py, backend/app/api/router.py, docker/nginx.conf, backend/requirements.txt
+  - Verify: API tests; SSE disconnect test
+- [ ] **T9 (P1, human: ~2d / CC: ~1h)** — frontend — Agent Sessions page + timeline, approval overlay (multi-method checkboxes), Secrets agent-access form (≥16 chars, minting warning), project-bound token creation
+  - Surfaced by: design UI; D9; D21; D24
+  - Files: frontend/app/(app)/agent-sessions/, frontend/features/agent-sessions/, frontend/features/secrets/, frontend/lib/nav-registry.ts
+  - Verify: browser E2E (Playwright, Chromium) + manual QA
+- [ ] **T10 (P1, human: ~4h / CC: ~20min)** — tests — Headless E2E (local HTTPS twin) + D10 regression tests (unbound behavior, migration, static guard)
+  - Surfaced by: T1 (D10); Test review
+  - Files: backend/tests/test_agent_sessions_e2e.py, backend/tests/test_mcp_regression_bound_tokens.py
+  - Verify: `cd backend && python -m pytest`
+- [ ] **T11 (P2, human: ~1h / CC: ~10min)** — demo — Record the 60-second GitHub API demo in a scratch repo (D23)
+  - Surfaced by: D23; Success Line
+  - Files: README.md (demo GIF)
+  - Verify: grep for the token value across transcript, logs and agent_events = 0 hits
+
+## Unresolved decisions
+None in this review.
+
+## Completion summary
+- Step 0: Scope Challenge — scope reduced per recommendation (D2)
+- Reality rows: 7/7 applicable rows emitted (`PLAN_REALITY: phase=eng rows=7/7 missing=none verdict=complete`), 1 unverified premise (GitGuardian figure)
+- Architecture Review: 5 issues found
+- Code Quality Review: 3 issues found
+- Test Review: diagram produced, 37 gaps identified (36 proposed paths + 1 regression contract)
+- Performance Review: 2 issues found
+- NOT in scope: written
+- What already exists: written
+- TODOS.md updates: 2 items proposed to user (both added)
+- Failure modes: 0 critical gaps flagged
+- Unresolved decisions: 0 in this review
+- Outside voice: codex unavailable (CLI not installed); native Claude subagent completed — 11 findings, all accepted
+- Parallelization: 3 lanes, 2 parallel / 1 sequential (Lane C after S3)
+- Lake Score: 21/22 = answers picking a 10/10 option / answers scored for Completeness
+
+Suppressed findings (confidence 3-4): none.
+
+## GSTACK REVIEW REPORT
+
+| Review | Trigger | Why | Runs | Status | Findings |
+|--------|---------|-----|------|--------|----------|
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | — | — |
+| Outside Review | native Claude subagent (codex not installed), via `/plan-eng-review` | Independent 2nd opinion | 1 | unavailable (native fallback completed) | 11 findings, all accepted (D12–D21, D24) |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN (all mapped to approved tasks) | 47 issues, 0 critical gaps |
+| Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
+| DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
+
+- **OUTSIDE COVERAGE:** provider codex — not installed (`CODEX_MODE: not_installed`); phase plan-review; external coverage unavailable. Native Claude Plan-agent fallback completed within 5 minutes with VERDICT: FINDINGS (11). Native fallback does not count as outside coverage.
+- **VERDICT:** no reviews CLEAR — Eng Review has open (mapped, approved) issues; eng review required before /gstack-ship clears. Design Review recommended (new UI: approval overlay, timeline).
+
+NO UNRESOLVED DECISIONS
