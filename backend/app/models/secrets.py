@@ -64,6 +64,20 @@ class Secret(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
+    # Agent access (Agent Sessions v1), set only by the user in the Secrets
+    # UI. A secret is grantable only when ``agent_enabled`` is true, the host
+    # list is non-empty, the secret has a project and its value is at least
+    # 16 characters (eng review D9); the service enforces all four.
+    # ``agent_allowed_hosts`` is a JSON list of normalized hostnames, read and
+    # written whole. The switch is separate from the list so turning access
+    # off keeps the configuration.
+    agent_enabled: bool = Field(default=False)
+    agent_allowed_hosts: str = Field(default="[]")
+    agent_auth_style: str | None = Field(default=None, max_length=10)  # "bearer" | "header" | "basic"
+    agent_auth_header: str | None = Field(default=None, max_length=100)
+    agent_basic_role: str | None = Field(default=None, max_length=10)  # "username" | "password"
+    agent_basic_username: str | None = Field(default=None, max_length=200)
+
     folder: Folder | None = Relationship(back_populates="secrets")
     tags: list[Tag] = Relationship(back_populates="secrets", link_model=SecretTagLink)
     versions: list["SecretVersion"] = Relationship(

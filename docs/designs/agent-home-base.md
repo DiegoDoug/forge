@@ -84,7 +84,7 @@ A `.forge.toml` in each repo names its Forge project and needed secrets; a Claud
   **Pending requests expire:** a grant still `pending` after 5 minutes becomes `expired`. A session may have at most 3 pending requests; a request with the same secret + method + host as an existing pending one returns that grant instead of creating a new one (no duplicate popups).
   **A grant's scope is exactly: this session + this secret + this HTTP method + this host, any path on that host.** A `POST api.github.com` grant does not permit `GET` or `DELETE`; the agent requests a separate grant for each method. One approval can cover several methods (eng review D24): the popup shows the requested method checked plus boxes for the others (and any `methods` list the agent passed); Allow creates one grant per checked method, each with the same session, secret, host and duration; unchecked methods stay refused. The approval popup states the scope in those words ("POST requests to api.github.com, any path, for 15 min").
 - **Secret agent-access config** — new per-secret settings, all set by the user in the Secrets UI, never by the agent:
-  - `agent_allowed_hosts` (e.g. `api.github.com`). Empty = the secret is **not grantable to agents at all**. Opt-in per secret.
+  - `agent_allowed_hosts` (e.g. `api.github.com`). Empty = the secret is **not grantable to agents at all**. Opt-in per secret. (Built in T2: an `agent_enabled` switch sits beside the list, so turning the Switch in 7C off keeps the hosts and auth settings; grantable = switch on, hosts non-empty, project set, value ≥16 characters.)
   - `agent_auth_style`, one of:
     - `bearer` → header `Authorization: Bearer <value>`
     - `header` → header `<agent_auth_header>: <value>`, with the header name (e.g. `X-Api-Key`) also set by the user
@@ -1233,10 +1233,11 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Surfaced by: design Required documentation changes; D21
   - Files: docs/Security.md, docs/threat-model.md, README.md
   - Verify: manual read; README makes no "agent never gets a credential" claim
-- [ ] **T2 (P1, human: ~1d / CC: ~30min)** — models — Migration: McpToken.project_id, agent_sessions (partial unique live index), secret_grants, agent_events, secret agent-access columns
+- [x] **T2 (P1, human: ~1d / CC: ~30min)** — models — Migration: McpToken.project_id, agent_sessions (partial unique live index), secret_grants, agent_events, secret agent-access columns
   - Surfaced by: design Core model; D7; D20; D9
   - Files: backend/app/models/, backend/alembic/versions/
   - Verify: `cd backend && python -m pytest tests/test_mcp_tokens_migration.py` + D10 migration regression test
+  - Done (migration 0012): `mcp_tokens.project_id`/`paused_at`, `agent_sessions` (partial unique live index), `secret_grants` (deleted with their secret), `agent_events` (unique commit-ordered `seq`, index `(session_id, seq)`), secret agent columns incl. `agent_enabled`. `project_id` on tokens and sessions is deliberately not a foreign key, so a project delete keeps revoked tokens and session history (D16). Tests: `tests/test_agent_sessions_migration.py`; the 0010 test is pinned to revision 0011 with unchanged assertions.
 - [ ] **T3 (P1, human: ~3h / CC: ~15min)** — isolation — Rewrite static isolation test (AST, transitive, vault primitives) and break projects → model_playground.runs import
   - Surfaced by: Outside voice O1 (D12); D10 test 3
   - Files: backend/tests/test_mcp_tools_static_checks.py, backend/app/services/projects/service.py
