@@ -1,9 +1,9 @@
 """forge_start_session, forge_list_grantable_secrets, forge_request_secret,
-forge_grant_status (Agent Sessions v1, "MCP surface (v1)").
+forge_grant_status, forge_http_call (Agent Sessions v1, "MCP surface (v1)").
 
 Every tool here needs a project-bound token (``bound_token_required``
 otherwise) and works only in that token's project. forge_start_session needs
-forge:read; the three secret tools need forge:secrets. All of them go through
+forge:read; the four secret tools need forge:secrets. All of them go through
 ``app.services.agent_sessions.service``, the broker's only public API
 (Invariant 7): nothing here reads the vault, and no result carries a secret
 value or a secret's encrypted metadata.
@@ -164,3 +164,53 @@ def register(server: MCPServer) -> None:
             get_sessionmaker(), scope.token_id, grant_id, wait_seconds=wait_seconds or 0
         )
         return _grant_out(grant)
+
+    @server.tool(
+        name="forge_http_call",
+        description=(
+            "Call an HTTPS API with a project secret attached by Forge: you never see the key. "
+            "Needs an approved grant (forge_request_secret -> forge_grant_status) for exactly this "
+            "secret, HTTP method and host; any path on that host. url must be https on the granted "
+            "host (port 443, no user@, no IP address). Forge sets Host, Accept-Encoding and the auth "
+            "header itself and refuses those, hop-by-hop and X-Forwarded-* headers in `headers`. "
+            "Redirects are not followed (a 3xx comes back as-is). Returns status, headers and body "
+            "(text, or base64 when binary - see body_encoding); the key is redacted from the response "
+            "as [REDACTED:<secret id>], Set-Cookie/Authorization are removed, and bodies over 1 MiB "
+            "are cut (truncated: true). Errors start with a code: grant_required, grant_denied, "
+            "grant_expired, host_not_allowed, destination_blocked, upstream_timeout (30s), "
+            "response_too_large (10 MiB), unsupported_encoding, upstream_error. Needs forge:secrets."
+        ),
+    )
+    async def forge_http_call(
+        ctx: Context,
+        secret_id: str,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        body: str | None = None,
+    ) -> dict:
+        # Resolve the token in a short session and close it: the broker opens
+        # its own short sessions around the outbound call, so none is held
+        # while waiting on the network (eng review D5).
+        async with tool_session() as session:
+            scope = await current_scope(ctx, session)
+            require_bound(scope)
+            require_scope(scope, "forge:secrets")
+        result = await agent_sessions.http_call(
+            get_sessionmaker(),
+            scope.token_id,
+            secret_id=secret_id,
+            method=method,
+            url=url,
+            headers=headers,
+            body=body,
+        )
+        return {
+            "status": result.status_code,
+            "headers": [[name, value] for name, value in result.headers],
+            "body": result.body,
+            "body_encoding": result.body_encoding,
+            "truncated": result.truncated,
+            "redactions": result.redactions,
+            "duration_ms": result.duration_ms,
+        }

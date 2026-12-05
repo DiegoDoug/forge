@@ -15,6 +15,7 @@ commit.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable
@@ -22,6 +23,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import status
 from sqlalchemy import func, text, update
@@ -35,7 +37,7 @@ from app.models.mcp_token import McpToken
 from app.models.secrets import Secret
 from app.services.secrets.service import decrypt_for_broker
 
-from . import _http
+from . import _http, _scrub
 from ._events import Message, bus, wait_for_grant_change
 # Re-exported: secrets.service and the tests use service.normalize_host and
 # service.InvalidRequestError; _http shares them without importing this module.
@@ -1185,3 +1187,192 @@ def agent_access_problem(
             "with no spaces at either end, and the header name and username must be valid"
         )
     return None
+
+
+# ------------------------------------------------------------ call-through --
+
+
+@dataclass(frozen=True)
+class HttpCallResult:
+    """What ``forge_http_call`` returns: the upstream reply after scrubbing
+    (Invariant 1). ``body`` is UTF-8 text, or base64 when it isn't text
+    (``body_encoding``). Never contains the secret value Forge attached."""
+
+    status_code: int
+    headers: tuple[tuple[str, str], ...]
+    body: str
+    body_encoding: str  # "utf-8" | "base64"
+    truncated: bool
+    redactions: int
+    duration_ms: int
+
+
+@dataclass(frozen=True)
+class _CallPlan:
+    session_id: str
+    grant_id: str
+    secret_id: str
+    method: str
+    host: str
+    auth: _http.AuthConfig
+    secret_value: str = field(repr=False)
+
+
+def _url_host(url: str) -> str:
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        host = None
+    if not host:
+        raise InvalidRequestError("The URL must be an https URL on an allowed host")
+    return normalize_host(host)
+
+
+async def _refusal_for(db: AsyncSession, session_id: str, secret_id: str, method: str, host: str, now: datetime) -> AppError:
+    """Why there is no usable grant: the latest decision for this exact scope
+    decides between denied, expired and never asked."""
+    latest = (
+        await db.execute(
+            select(SecretGrant)
+            .where(
+                SecretGrant.session_id == session_id,
+                SecretGrant.secret_id == secret_id,
+                SecretGrant.method == method,
+                SecretGrant.host == host,
+            )
+            .order_by(SecretGrant.requested_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest is not None:
+        current = _effective_status(latest, now)
+        if current == GrantStatus.denied:
+            return GrantDeniedError()
+        if current in (GrantStatus.expired, GrantStatus.revoked):
+            return GrantExpiredError()
+    return GrantRequiredError()
+
+
+async def _plan_call(db: AsyncSession, token_id: str, secret_id: str, method: str, host: str) -> _CallPlan:
+    """Phase 1 (D5): one short transaction. The session must be live and the
+    token not paused; the grant must match session + secret + method + host
+    and be unexpired; the secret is re-checked (D16) and decrypted here."""
+    now = utcnow()
+    async with write_transaction(db) as txn:
+        session_row = await _ensure_session_in_txn(db, txn, token_id)
+        secret = await _secret_in_project(db, secret_id, session_row.project_id)
+        await _check_grantable(db, secret, host, check_value=False)
+        grant = await _live_approved(db, session_row.id, secret.id, method, host, now)
+        if grant is None:
+            raise await _refusal_for(db, session_row.id, secret.id, method, host, now)
+        value = await decrypt_for_broker(db, secret.id)
+        auth = _http.AuthConfig(
+            style=secret.agent_auth_style or "",
+            header_name=secret.agent_auth_header,
+            basic_role=secret.agent_basic_role,
+            basic_username=secret.agent_basic_username,
+        )
+        if agent_access_problem(
+            value=value,
+            auth_style=auth.style,
+            auth_header=auth.header_name,
+            basic_role=auth.basic_role,
+            basic_username=auth.basic_username,
+        ):
+            raise NotGrantableError()
+    return _CallPlan(
+        session_id=session_row.id,
+        grant_id=grant.id,
+        secret_id=secret.id,
+        method=method,
+        host=host,
+        auth=auth,
+        secret_value=value,
+    )
+
+
+def _result_body(body: bytes, truncated: bool) -> tuple[str, str]:
+    try:
+        return body.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError as exc:
+        # A cut at 1 MiB can split the last character; that alone isn't binary.
+        if truncated and exc.start >= len(body) - 3:
+            try:
+                return body[: exc.start].decode("utf-8"), "utf-8"
+            except UnicodeDecodeError:
+                pass
+    return base64.b64encode(body).decode("ascii"), "base64"
+
+
+async def http_call(
+    sessionmaker: Callable[[], AsyncSession],
+    token_id: str,
+    *,
+    secret_id: str,
+    method: str,
+    url: str,
+    headers: dict[str, str] | None = None,
+    body: str | None = None,
+) -> HttpCallResult:
+    """``forge_http_call`` in three phases (eng review D5): a short
+    transaction that checks the grant and decrypts; the outbound call and the
+    scrub with **no database session open**; then a new short transaction for
+    the ``http_call`` timeline event. Failures after phase 1 are recorded on
+    the timeline too (D6: a timeout shows as ``timeout``), then re-raised."""
+    method = _normalize_method(method)
+    host = _url_host(url)
+    async with sessionmaker() as db:
+        plan = await _plan_call(db, token_id, secret_id, method, host)
+
+    path = urlsplit(url).path or "/"
+    status_code: int | None = None
+    duration_ms: int | None = None
+    outcome = "ok"
+    try:
+        raw = await _http.send(
+            method=method,
+            url=url,
+            expected_host=plan.host,
+            auth=plan.auth,
+            secret_value=plan.secret_value,
+            headers=headers,
+            content=body.encode("utf-8") if body is not None else None,
+        )
+        path, status_code, duration_ms = raw.path, raw.status_code, raw.duration_ms
+        scrubbed = _scrub.scrub(raw, secret_id=plan.secret_id, secret_value=plan.secret_value, auth=plan.auth)
+    except AppError as exc:
+        outcome = "timeout" if exc.code == "upstream_timeout" else exc.code
+        raise
+    finally:
+        async with sessionmaker() as db:
+            async with write_transaction(db) as txn:
+                await add_event(
+                    db,
+                    txn,
+                    plan.session_id,
+                    "http_call",
+                    method=method,
+                    host=plan.host,
+                    path=path[:2048],
+                    status_code=status_code,
+                    duration_ms=duration_ms,
+                    outcome=outcome[:20],
+                    grant_id=plan.grant_id,
+                    secret_id=plan.secret_id,
+                )
+                row = (
+                    await db.execute(select(AgentSession).where(AgentSession.id == plan.session_id))
+                ).scalar_one()
+                row.last_seen_at = utcnow()
+                db.add(row)
+
+    text_body, encoding = _result_body(scrubbed.body, scrubbed.truncated)
+    return HttpCallResult(
+        status_code=scrubbed.status_code,
+        headers=scrubbed.headers,
+        body=text_body,
+        body_encoding=encoding,
+        truncated=scrubbed.truncated,
+        redactions=scrubbed.redactions,
+        duration_ms=raw.duration_ms,
+    )

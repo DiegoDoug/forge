@@ -75,6 +75,7 @@ BOUND_TOKEN_TOOLS: frozenset[str] = frozenset(
         "forge_list_grantable_secrets",
         "forge_request_secret",
         "forge_grant_status",
+        "forge_http_call",
         "forge_list_prompts",
         "forge_get_prompt",
         # Existing tools, filtered to the token's project for bound tokens.
@@ -97,6 +98,7 @@ AGENT_SESSION_TOOLS: frozenset[str] = frozenset(
         "forge_list_grantable_secrets",
         "forge_request_secret",
         "forge_grant_status",
+        "forge_http_call",
         "forge_list_prompts",
         "forge_get_prompt",
     }

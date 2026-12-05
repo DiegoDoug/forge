@@ -14,7 +14,12 @@ from urllib.parse import quote, quote_plus
 import brotli
 import pytest
 
-from app.services.agent_sessions._http import AuthConfig, RawResponse, ResponseTooLargeError, UpstreamError
+from app.services.agent_sessions._http import (
+    AuthConfig,
+    RawResponse,
+    ResponseTooLargeError,
+    UpstreamError,
+)
 from app.services.agent_sessions._scrub import (
     MAX_RETURNED_BODY_BYTES,
     UnsupportedEncodingError,
@@ -27,11 +32,15 @@ VALUE = "sk/live+Qx7=Zr&Mn?Kp#Wd42"
 SECRET_ID = "s1"
 MARK = b"[REDACTED:s1]"
 BEARER = AuthConfig(style="bearer")
-BASIC_PASSWORD = AuthConfig(style="basic", basic_role="password", basic_username="ci-bot")
+BASIC_PASSWORD = AuthConfig(
+    style="basic", basic_role="password", basic_username="ci-bot"
+)
 
 
 def _raw(body: bytes = b"", headers=(), status: int = 200) -> RawResponse:
-    return RawResponse(status_code=status, headers=tuple(headers), body=body, duration_ms=5, path="/x")
+    return RawResponse(
+        status_code=status, headers=tuple(headers), body=body, duration_ms=5, path="/x"
+    )
 
 
 def _scrub(raw: RawResponse, auth: AuthConfig = BEARER):
@@ -49,7 +58,9 @@ _FORMS = {
     "base64-unpadded": base64.b64encode(_RAW).rstrip(b"="),
     "base64url": base64.urlsafe_b64encode(_RAW),
     "url-encoded": quote(VALUE, safe="").encode(),
-    "url-encoded-lowercase-escapes": re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), quote(VALUE, safe="")).encode(),
+    "url-encoded-lowercase-escapes": re.sub(
+        r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), quote(VALUE, safe="")
+    ).encode(),
     "form-encoded": quote_plus(VALUE, safe="").encode(),
     "hex": _RAW.hex().encode(),
     "HEX": _RAW.hex().upper().encode(),
@@ -108,7 +119,9 @@ def test_credential_and_hop_by_hop_headers_are_dropped_and_values_redacted():
 )
 def test_compressed_bodies_are_decoded_then_redacted(coding, encode):
     plain = b"key is " + _RAW + b" and base64 " + base64.b64encode(_RAW)
-    raw = _raw(encode(plain), headers=[("Content-Encoding", coding), ("Content-Length", "123")])
+    raw = _raw(
+        encode(plain), headers=[("Content-Encoding", coding), ("Content-Length", "123")]
+    )
     result = _scrub(raw)
     assert result.body == b"key is " + MARK + b" and base64 " + MARK
     assert _header(result, "Content-Encoding") == []
@@ -116,7 +129,10 @@ def test_compressed_bodies_are_decoded_then_redacted(coding, encode):
 
 
 def test_multi_member_gzip_is_fully_decoded():
-    raw = _raw(gzip.compress(b"part one ") + gzip.compress(_RAW), headers=[("Content-Encoding", "gzip")])
+    raw = _raw(
+        gzip.compress(b"part one ") + gzip.compress(_RAW),
+        headers=[("Content-Encoding", "gzip")],
+    )
     assert _scrub(raw).body == b"part one " + MARK
 
 

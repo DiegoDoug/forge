@@ -33,18 +33,39 @@ from fastapi import status
 
 from app.core.errors import AppError
 
-from ._http import MAX_RAW_BODY_BYTES, AuthConfig, RawResponse, ResponseTooLargeError, UpstreamError, auth_header
+from ._http import (
+    MAX_RAW_BODY_BYTES,
+    AuthConfig,
+    RawResponse,
+    ResponseTooLargeError,
+    UpstreamError,
+    auth_header,
+)
 
 MAX_DECODED_BODY_BYTES = MAX_RAW_BODY_BYTES  # 10 MiB, after decoding (D11)
 MAX_RETURNED_BODY_BYTES = 1024 * 1024  # 1 MiB to the agent (D11)
 
 # Never returned to the agent, whatever their value.
 _CREDENTIAL_HEADERS = frozenset(
-    {"set-cookie", "set-cookie2", "authorization", "proxy-authorization", "proxy-authenticate"}
+    {
+        "set-cookie",
+        "set-cookie2",
+        "authorization",
+        "proxy-authorization",
+        "proxy-authenticate",
+    }
 )
 # Hop-by-hop (RFC 9110 §7.6.1) plus the two Forge recomputes.
 _HOP_BY_HOP_HEADERS = frozenset(
-    {"connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection"}
+    {
+        "connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "proxy-connection",
+    }
 )
 _RECOMPUTED_HEADERS = frozenset({"content-encoding", "content-length"})
 
@@ -73,7 +94,9 @@ class ScrubbedResponse:
     redactions: int
 
 
-def scrub(raw: RawResponse, *, secret_id: str, secret_value: str, auth: AuthConfig) -> ScrubbedResponse:
+def scrub(
+    raw: RawResponse, *, secret_id: str, secret_value: str, auth: AuthConfig
+) -> ScrubbedResponse:
     pattern = _redaction_pattern(secret_value, auth)
     marker = f"[REDACTED:{secret_id}]".encode("ascii")
 
@@ -84,7 +107,11 @@ def scrub(raw: RawResponse, *, secret_id: str, secret_value: str, auth: AuthConf
     auth_name = auth_header(auth, secret_value)[0].lower()
     for name, value in raw.headers:
         lowered = name.lower()
-        if lowered in _CREDENTIAL_HEADERS or lowered in _HOP_BY_HOP_HEADERS or lowered in _RECOMPUTED_HEADERS:
+        if (
+            lowered in _CREDENTIAL_HEADERS
+            or lowered in _HOP_BY_HOP_HEADERS
+            or lowered in _RECOMPUTED_HEADERS
+        ):
             continue
         if lowered == auth_name:
             continue
@@ -127,7 +154,11 @@ def _percent_forms(value: str) -> set[bytes]:
     for encoded in (quote(value, safe=""), quote_plus(value, safe="")):
         forms.add(encoded.encode("ascii"))
         # Percent escapes are case-insensitive (%2F == %2f).
-        forms.add(re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), encoded).encode("ascii"))
+        forms.add(
+            re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), encoded).encode(
+                "ascii"
+            )
+        )
     return forms
 
 
@@ -139,7 +170,7 @@ def redaction_forms(secret_value: str, auth: AuthConfig) -> set[bytes]:
     forms = {raw, raw.hex().encode("ascii"), raw.hex().upper().encode("ascii")}
     forms |= _b64_forms(raw)
     forms |= _percent_forms(secret_value)
-    name, value = auth_header(auth, secret_value)
+    _, value = auth_header(auth, secret_value)
     if value.startswith("Basic "):
         token = value.removeprefix("Basic ").encode("ascii")
         forms |= {token, token.rstrip(b"=")}
@@ -196,7 +227,9 @@ def _inflate(data: bytes, wbits: int, *, members: bool) -> bytes:
         decompressor = zlib.decompressobj(wbits)
         pending = data
         while pending:
-            out += decompressor.decompress(pending, MAX_DECODED_BODY_BYTES + 1 - len(out))
+            out += decompressor.decompress(
+                pending, MAX_DECODED_BODY_BYTES + 1 - len(out)
+            )
             if len(out) > MAX_DECODED_BODY_BYTES:
                 raise ResponseTooLargeError()
             pending = decompressor.unconsumed_tail
@@ -212,9 +245,15 @@ def _inflate(data: bytes, wbits: int, *, members: bool) -> bytes:
 
 def _unbrotli(data: bytes) -> bytes:
     decompressor = brotli.Decompressor()
-    out = bytearray(decompressor.process(data, output_buffer_limit=MAX_DECODED_BODY_BYTES + 1))
-    while len(out) <= MAX_DECODED_BODY_BYTES and not decompressor.can_accept_more_data():
-        out += decompressor.process(b"", output_buffer_limit=MAX_DECODED_BODY_BYTES + 1 - len(out))
+    out = bytearray(
+        decompressor.process(data, output_buffer_limit=MAX_DECODED_BODY_BYTES + 1)
+    )
+    while (
+        len(out) <= MAX_DECODED_BODY_BYTES and not decompressor.can_accept_more_data()
+    ):
+        out += decompressor.process(
+            b"", output_buffer_limit=MAX_DECODED_BODY_BYTES + 1 - len(out)
+        )
     if len(out) > MAX_DECODED_BODY_BYTES:
         raise ResponseTooLargeError()
     if not decompressor.is_finished():

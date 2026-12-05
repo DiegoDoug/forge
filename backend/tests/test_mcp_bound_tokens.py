@@ -251,6 +251,7 @@ def test_allowlist_is_exactly_the_invariant_4_table():
         "forge_list_grantable_secrets",
         "forge_request_secret",
         "forge_grant_status",
+        "forge_http_call",
         "forge_list_prompts",
         "forge_get_prompt",
         "forge_capture_decision",
@@ -262,7 +263,7 @@ def test_allowlist_is_exactly_the_invariant_4_table():
         "forge_get_project",
     }
     # Every allowed tool exists, and every allowed tool has a scoping row
-    # below (forge_http_call joins both lists when it is registered).
+    # below.
     assert BOUND_TOKEN_TOOLS <= set(REGISTERED_TOOLS)
     assert BOUND_TOKEN_TOOLS == set(_SCOPING_ROWS)
 
@@ -362,6 +363,21 @@ def _row_grant_status(env, world):
     _assert_error(text, "not_found", "Grant not found")
 
 
+def _row_http_call(env, world):
+    """Project scoping and the grant gate; nothing here reaches the network
+    (the transport and the scrubber are tested in test_agent_sessions_call.py).
+    DELETE: the module-scoped world has GET/POST grants from other rows, and
+    a matching grant would send a real request."""
+    args = {"method": "DELETE", "url": "https://api.github.com/user"}
+    for other in ("b", "none"):
+        text = _err(env, world["bound"], "forge_http_call", {**args, "secret_id": world["secrets"][other]})
+        _assert_error(text, "not_found", "Secret not found")
+    text = _err(env, world["bound"], "forge_http_call", {**args, "secret_id": world["secrets"]["a"]})
+    _assert_error(text, "grant_required", "No approved grant")
+    text = _err(env, world["bound"], "forge_http_call", {**args, "secret_id": world["secrets"]["a_off"]})
+    _assert_error(text, "not_grantable", "not available to agents")
+
+
 def _row_list_prompts(env, world):
     out = _ok(env, world["bound"], "forge_list_prompts")
     assert [p["id"] for p in out] == [world["prompts"]["a"]]
@@ -428,6 +444,7 @@ _SCOPING_ROWS = {
     "forge_list_grantable_secrets": _row_list_grantable_secrets,
     "forge_request_secret": _row_request_secret,
     "forge_grant_status": _row_grant_status,
+    "forge_http_call": _row_http_call,
     "forge_list_prompts": _row_list_prompts,
     "forge_get_prompt": _row_get_prompt,
     "forge_capture_decision": _capture_row("forge_capture_decision"),
@@ -480,6 +497,7 @@ def test_unbound_token_calling_a_new_tool_needs_a_bound_token(env, world, name):
         "forge_request_secret": {"secret_id": "x", "method": "GET", "host": "api.github.com", "reason": "r"},
         "forge_grant_status": {"grant_id": "x"},
         "forge_get_prompt": {"prompt_id": world["prompts"]["none"]},
+        "forge_http_call": {"secret_id": "x", "method": "GET", "url": "https://api.github.com/user"},
     }.get(name, {})
     unbound = _connect(env, ["forge:read", "forge:write", "forge:delete"])
     _assert_error(_err(env, unbound, name, args), "bound_token_required", "needs a project-bound MCP token")
