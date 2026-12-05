@@ -5,15 +5,18 @@ the calling token's scope context."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
+from fastapi import status
 from mcp.server.mcpserver import Context
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import UnauthorizedError
+from app.core.errors import AppError, NotFoundError, UnauthorizedError
 from app.database.session import get_sessionmaker
 from app.mcp.auth import _extract_bearer
+from app.services.agent_sessions import service as agent_sessions
+from app.services.agent_sessions.service import BoundTokenRequiredError
 from app.services.mcp import tokens as tokens_service
 from app.services.mcp.tokens import McpTokenContext
 from app.services.projects import service as projects_service
@@ -74,3 +77,75 @@ async def current_scope(ctx: Context, session: AsyncSession) -> McpTokenContext:
     if token_ctx is None:
         raise UnauthorizedError("Invalid or revoked MCP token")
     return token_ctx
+
+
+async def token_context_from_headers(headers: Mapping[str, str] | None) -> McpTokenContext | None:
+    """The calling token's context for the server-level hooks (call_tool,
+    read_resource, the list overrides), or None when the request carries no
+    valid token. None never widens access: every tool and resource still runs
+    current_scope() itself and fails with the same unauthorized error as
+    before. Uses its own short session, closed before the tool runs."""
+    token = _extract_bearer((headers or {}).get("authorization"))
+    if token is None:
+        return None
+    async with tool_session() as db:
+        return await tokens_service.verify(db, token)
+
+
+# ---------------------------------------------------------------------------
+# Project-bound tokens (Agent Sessions v1, Invariant 4). Unbound tokens go
+# through every helper below unchanged: same arguments out, no AgentEvents.
+
+
+class ProjectMismatchError(AppError):
+    """A project-bound token named a project other than its own."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This token is bound to one project; omit project_id or pass the token's own project",
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="wrong_project",
+        )
+
+
+def require_bound(scope: McpTokenContext) -> str:
+    """The token's project, or ``bound_token_required`` for an unbound token
+    (every new Agent Sessions tool)."""
+    if scope.project_id is None:
+        raise BoundTokenRequiredError()
+    return scope.project_id
+
+
+def project_for_call(scope: McpTokenContext, project_id: str | None) -> str | None:
+    """The project a tool call works in. A bound token always works in its
+    own project, and a different ``project_id`` is rejected (not ignored).
+    An unbound token's argument passes through untouched."""
+    if scope.project_id is None:
+        return project_id
+    if project_id is not None and project_id != scope.project_id:
+        raise ProjectMismatchError()
+    return scope.project_id
+
+
+def check_item_project(scope: McpTokenContext, item_project_id: str | None, not_found_message: str) -> None:
+    """For a bound token, items in other projects and unscoped items
+    (project_id NULL) behave exactly as if they did not exist."""
+    if scope.project_id is not None and item_project_id != scope.project_id:
+        raise NotFoundError(not_found_message)
+
+
+async def record_bound_event(
+    session: AsyncSession,
+    scope: McpTokenContext,
+    type_: str,
+    *,
+    ref_type: str | None = None,
+    ref_id: str | None = None,
+) -> None:
+    """Timeline row (memory_written, prompt_fetched, search) for a bound
+    token; a no-op for an unbound token, which records no AgentEvents. The
+    broker opens a BEGIN IMMEDIATE transaction, so callers call this only
+    after their own writes are committed, with the result already built."""
+    if scope.project_id is None:
+        return
+    await agent_sessions.record_tool_event(session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id)

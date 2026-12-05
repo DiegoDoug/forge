@@ -4,9 +4,9 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-# The full scope vocabulary (01_SPEC.md SS4.4). forge:secrets is a valid,
-# storable scope value - reserved for a future milestone - but no MCP tool
-# in this phase checks for it. Provisioning an all-zero-scope token is
+# The full scope vocabulary (01_SPEC.md SS4.4). forge:secrets is checked by
+# the Agent Sessions secret tools (app/mcp/tools/agent.py) and can only be
+# granted to a project-bound token. Provisioning an all-zero-scope token is
 # allowed (e.g. a token meant only to prove connectivity); it simply cannot
 # do anything once connected.
 VALID_MCP_SCOPES = {"forge:read", "forge:write", "forge:delete", "forge:secrets"}
@@ -15,6 +15,9 @@ VALID_MCP_SCOPES = {"forge:read", "forge:write", "forge:delete", "forge:secrets"
 class McpTokenCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     scopes: list[str] = Field(default_factory=list)
+    # Agent Sessions v1: binds the token to one project. forge:secrets is
+    # only accepted together with a project (services/mcp/tokens.issue).
+    project_id: str | None = None
 
     @field_validator("scopes")
     @classmethod
@@ -37,6 +40,8 @@ class McpTokenOut(BaseModel):
     created_at: datetime
     last_used_at: datetime | None
     revoked_at: datetime | None
+    project_id: str | None = None
+    paused_at: datetime | None = None
 
     @classmethod
     def from_model(cls, token) -> "McpTokenOut":
@@ -48,6 +53,8 @@ class McpTokenOut(BaseModel):
             created_at=token.created_at,
             last_used_at=token.last_used_at,
             revoked_at=token.revoked_at,
+            project_id=token.project_id,
+            paused_at=token.paused_at,
         )
 
 

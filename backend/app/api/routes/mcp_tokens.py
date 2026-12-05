@@ -60,7 +60,9 @@ RequireSessionOrBootstrap = Depends(_require_session_or_bootstrap)
 
 @router.post("", response_model=McpTokenCreatedOut, status_code=201, dependencies=[RequireSessionOrBootstrap])
 async def create_token(body: McpTokenCreateIn, session: SessionDep) -> McpTokenCreatedOut:
-    token, raw = await tokens_service.issue(session, name=body.name, scopes=body.scopes)
+    token, raw = await tokens_service.issue(
+        session, name=body.name, scopes=body.scopes, project_id=body.project_id
+    )
     out = McpTokenOut.from_model(token)
     return McpTokenCreatedOut(**out.model_dump(), token=raw)
 

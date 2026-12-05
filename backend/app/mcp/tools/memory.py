@@ -23,7 +23,13 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from app.core.errors import AppError
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, tool_session, validate_project_id
+from app.mcp.tools._common import (
+    current_scope,
+    project_for_call,
+    record_bound_event,
+    tool_session,
+    validate_project_id,
+)
 from app.schemas.notes import NoteCreateIn, NoteOut
 from app.services.knowledge import service as knowledge_service
 from app.services.notes import service as notes_service
@@ -51,11 +57,16 @@ async def _capture(ctx: Context, *, title: str, detail: str | None, project_id: 
     async with tool_session() as session:
         scope = await current_scope(ctx, session)
         require_scope(scope, "forge:write")
+        # Bound tokens: always written to the token's project; another
+        # project_id is rejected (Invariant 4). Unbound: as given.
+        project_id = project_for_call(scope, project_id)
         await validate_project_id(session, project_id)
         data = NoteCreateIn(title=title[:_TITLE_MAX_LENGTH], content=detail or "", project_id=project_id)
         note = await notes_service.create_note(session, data, source="mcp")
         tags = await knowledge_service.add_tag(session, "note", note.id, tag_id=None, name=tag_name, color=_RESERVED_TAG_COLOR)
-        return _note_with_tags(note, tags)
+        result = _note_with_tags(note, tags)
+        await record_bound_event(session, scope, "memory_written", ref_type="note", ref_id=note.id)
+        return result
 
 
 def register(server: MCPServer) -> None:

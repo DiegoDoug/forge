@@ -27,7 +27,7 @@ from __future__ import annotations
 from mcp.server.mcpserver import Context, MCPServer
 
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, filtered_update_kwargs, tool_session
+from app.mcp.tools._common import check_item_project, current_scope, filtered_update_kwargs, tool_session
 from app.models.project import Project
 from app.schemas.projects import ProjectCreateIn, ProjectUpdateIn
 from app.services.projects import service as projects_service
@@ -67,6 +67,8 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
+            # Bound tokens see only their own project (Invariant 4).
+            check_item_project(scope, project_id, "Project not found")
             project, counts = await projects_service.get_project(session, project_id)
             return project_to_mcp_out(project, counts)
 

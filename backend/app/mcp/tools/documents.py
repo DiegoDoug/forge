@@ -12,7 +12,13 @@ from pydantic import StrictBool
 
 from app.core.errors import AppError
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, filtered_update_kwargs, tool_session, validate_project_id
+from app.mcp.tools._common import (
+    check_item_project,
+    current_scope,
+    filtered_update_kwargs,
+    tool_session,
+    validate_project_id,
+)
 from app.schemas.documents import DocumentCreateIn, DocumentOut, DocumentUpdateIn
 from app.services.documents import service as documents_service
 from app.services.knowledge import service as knowledge_service
@@ -25,6 +31,9 @@ def register(server: MCPServer) -> None:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
             document = await documents_service.get_document(session, document_id)
+            # Bound tokens: documents outside the token's project, unscoped
+            # ones included, are not found (Invariant 4).
+            check_item_project(scope, document.project_id, "Document not found")
             return DocumentOut.model_validate(document)
 
     @server.tool(

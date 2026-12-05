@@ -67,11 +67,8 @@ async def _bound_token(
 ) -> str:
     async with sm() as db:
         token, _ = await tokens_service.issue(
-            db, name="Claude Code", scopes=list(scopes)
+            db, name="Claude Code", scopes=list(scopes), project_id=project_id
         )
-        token.project_id = project_id
-        db.add(token)
-        await db.commit()
         return token.id
 
 

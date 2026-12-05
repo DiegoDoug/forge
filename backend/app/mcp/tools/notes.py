@@ -11,7 +11,13 @@ from pydantic import StrictBool
 
 from app.core.errors import AppError
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, filtered_update_kwargs, tool_session, validate_project_id
+from app.mcp.tools._common import (
+    check_item_project,
+    current_scope,
+    filtered_update_kwargs,
+    tool_session,
+    validate_project_id,
+)
 from app.schemas.notes import NoteCreateIn, NoteOut, NoteUpdateIn
 from app.services.knowledge import service as knowledge_service
 from app.services.notes import service as notes_service
@@ -24,6 +30,9 @@ def register(server: MCPServer) -> None:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
             note = await notes_service.get_note(session, note_id)
+            # Bound tokens: notes outside the token's project, unscoped ones
+            # included, are not found (Invariant 4).
+            check_item_project(scope, note.project_id, "Note not found")
             return NoteOut.model_validate(note)
 
     @server.tool(
