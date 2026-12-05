@@ -1229,10 +1229,11 @@ Critical gaps (no test AND no handling AND silent): **0**. The reflection residu
 ## Implementation Tasks
 Synthesized from this review's findings. Each task derives from a specific finding above. Run with Claude Code or Codex; checkbox as you ship. Effort ratios assumed: features ~30x, tests ~50x, architecture ~5x.
 
-- [ ] **T1 (P1, human: ~3h / CC: ~15min)** — docs — Rewrite Security.md outbound rule + MCP-exclusion bullet, threat-model boundary 2/T8, add T14+ (incl. minting, reflection)
+- [x] **T1 (P1, human: ~3h / CC: ~15min)** — docs — Rewrite Security.md outbound rule + MCP-exclusion bullet, threat-model boundary 2/T8, add T14+ (incl. minting, reflection)
   - Surfaced by: design Required documentation changes; D21
   - Files: docs/Security.md, docs/threat-model.md, README.md
   - Verify: manual read; README makes no "agent never gets a credential" claim
+  - Done: `docs/Security.md`: `forge:secrets` described, the MCP-exclusion bullet restated as the broker-only rule enforced by the transitive import test, a new "Agent Sessions" section (eligibility, approvals, brake, destinations, response scrubbing, errors and logs, timeline, and what isn't promised), and "Outbound network calls" now lists the broker and replaces "never sent: any Secrets/Vault value" with the narrower rule. `docs/threat-model.md`: boundary 2 restated, boundary 6 and attackers X7 (steered agent) and X8 (hostile allowed host) added, T8 rewritten, T14–T18 added (misuse within allowed hosts, approval fatigue, SSRF/DNS rebinding, key reflection, credential minting per D21), summary matrix extended. `README.md`: an Agent Sessions feature bullet that says the agent can do anything the key can while a grant lasts; no "never gets a credential" claim. `docs/MCP_Usage.md`: agent tools in the table, an ask/wait/call walkthrough, and the "cannot reach" section restated. Each claim was checked against the code (e.g. the reserved-header list, the scope each tool requires).
 - [x] **T2 (P1, human: ~1d / CC: ~30min)** — models — Migration: McpToken.project_id, agent_sessions (partial unique live index), secret_grants, agent_events, secret agent-access columns
   - Surfaced by: design Core model; D7; D20; D9
   - Files: backend/app/models/, backend/alembic/versions/

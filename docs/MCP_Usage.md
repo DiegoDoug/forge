@@ -15,6 +15,8 @@ control.
 | Deletion | `forge_delete_note`, `forge_delete_document` | `forge:delete` |
 | Knowledge graph | `forge_link_items`, `forge_unlink_items` | `forge:write` |
 | Memory | `forge_capture_decision`, `forge_capture_session` | `forge:write` |
+| Agent session (project-bound tokens only) | `forge_start_session` | `forge:read` |
+| Using a project secret (project-bound tokens only) | `forge_list_grantable_secrets`, `forge_request_secret`, `forge_grant_status`, `forge_http_call` | `forge:secrets` |
 
 Full contract for every tool (input/output/error shape) is
 [`06_API.md`](../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md).
@@ -88,12 +90,36 @@ forge_context(topic: "MCP auth", project_id: "<forge-project-id>")
 `summary` is capped at 180 characters (leaves room for the prefix within
 the Notes title limit) — put anything longer in `detail`.
 
+## Using a project secret: ask, wait, call
+
+A token created with a project (Settings → Claude / MCP access) binds Claude
+to that project and opens an Agent Session the user can watch on the Agent
+Sessions page. With `forge:secrets`, Claude can use, never read, a project
+secret the user has turned on for agents:
+
+```
+forge_list_grantable_secrets()            # which secrets, which hosts
+forge_request_secret(secret_id, method: "POST", host: "api.github.com",
+                     reason: "Open an issue for the failing test",
+                     methods: ["GET"])    # the user sees this on the approval card
+forge_grant_status(grant_id, wait_seconds: 20)   # repeat while "pending"
+forge_http_call(secret_id, method: "POST",
+                url: "https://api.github.com/repos/o/r/issues", body: "...")
+```
+
+Forge attaches the key itself and redacts it from the response. A grant
+covers one method on one host (any path) for the time the user picked; if
+the user clicks "Deny & end session", calls fail with `[agent_paused]` until
+they resume the agent. Errors start with a `[code]`. Rules and limits:
+[Security.md](Security.md#agent-sessions-agents-using-a-secret-without-seeing-it).
+
 ## What Claude cannot reach through this server
 
-Secrets, Settings, and Crypto are structurally excluded — no MCP tool or
-resource in any milestone imports those service modules (enforced by a
-static check in the backend test suite, not just a documented convention).
-If you need to work with a Secret, do it through the Forge UI directly.
+Secret values, Settings and Crypto are not exposed: no tool returns a
+secret's value, and MCP code reaches the vault only through the Agent
+Sessions broker above (enforced by a transitive import check in the backend
+test suite, not just a documented convention). To read or change a secret,
+use the Forge UI.
 
 ## Deletion is permanent
 

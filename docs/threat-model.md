@@ -1,8 +1,8 @@
 # Threat Model: Secrets Vault
 
 > **Purpose:** Name the assets, trust boundaries, attackers and threats for the Secrets vault, and say plainly which ones the current code handles and which it doesn't.
-> **Scope:** The vault (`app/services/secrets/`), the primitives that protect it (`app/core/security.py`), and the auth, backup and MCP paths that can reach it. Mechanism details are in [crypto-design.md](crypto-design.md), and gap IDs (G1–G15) refer to its §9.
-> **Status:** Current as of 2026-11-06. This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
+> **Scope:** The vault (`app/services/secrets/`), the primitives that protect it (`app/core/security.py`), and the auth, backup, MCP and Agent Sessions paths that can reach it. Mechanism details are in [crypto-design.md](crypto-design.md), and gap IDs (G1–G15) refer to its §9.
+> **Status:** Current as of 2026-12-05 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, T8 and T14–T18 updated or added). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
 
 ---
 
@@ -28,10 +28,11 @@
 ## 3. Trust boundaries
 
 1. **Browser ↔ backend:** HTTP(S), authenticated by the session cookie (`app/api/deps.py::require_auth`).
-2. **MCP client ↔ backend:** bearer token, only if `FORGE_MCP_ENABLED=true`. The vault is excluded from the MCP surface.
+2. **MCP client ↔ backend:** bearer token, only if `FORGE_MCP_ENABLED=true`. MCP code reaches the vault only through the Agent Sessions broker (`app/services/agent_sessions/`), and only for a project-bound token with `forge:secrets`. The agent never receives a vault value in a tool result: the broker uses it in an outbound call and redacts it from the response (see T8, T14–T18 for what that does and doesn't guarantee).
 3. **Backend process ↔ storage:** SQLite file and Docker volume `forge-data`. Assumed readable by anyone who gets the disk or a backup.
 4. **Backend process ↔ its environment:** where `FORGE_MASTER_KEY` comes from. Trusted.
 5. **Backend ↔ third-party LLM providers:** decrypted provider API keys leave the process here, on purpose, and only to their own provider (see [Security.md](Security.md) "Outbound network calls").
+6. **Backend ↔ agent-allowed hosts:** a vault value leaves the process here, on purpose, only through the broker: one secret, in the auth header the user chose, over HTTPS to a public address of one of that secret's allowed hosts, while an approved, unexpired grant covers that session, method and host. What the host sends back is untrusted.
 
 ## 4. Attackers in scope
 
@@ -43,6 +44,8 @@
 | X4 | **Cookie thief** | Got a `forge_session` value once (shared machine, sniffed HTTP, browser-profile theft) |
 | X5 | **Compromised or over-broad MCP client** | Holds a valid MCP token |
 | X6 | **DB tamperer** | Has write access to `forge.db` but not to the key or process |
+| X7 | **Steered agent** | A project-bound MCP client acting against the user: prompt-injected by content it read, or simply wrong. Holds a valid token with `forge:secrets` and can write convincing approval reasons. |
+| X8 | **Hostile or compromised allowed host** | An API the user allowed for a secret, or something answering for its name. Sees the key on every granted call and controls the response the agent reads. |
 
 ### Out of scope (explicitly not defended)
 
@@ -102,9 +105,10 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 ### T8. X5 (MCP) exfiltrates vault contents
 
-- No MCP tool imports the secrets service or crypto tools, and a recursive static test enforces this (`tests/test_mcp_tools_static_checks.py`). The `forge:secrets` scope exists but no tool uses it.
+- Only `app/services/agent_sessions/` may reach the vault owner (`app/services/secrets/`) from MCP code, and only it calls `decrypt_for_broker`. Nothing else reachable from `app/mcp` imports the vault key (`get_vault_crypto`/`VaultCrypto`) or the Model Playground credential store. `tests/test_mcp_tools_static_checks.py` enforces this over the transitive import graph (function-level imports included), with planted direct and transitive violations proving the check fires.
+- No tool returns a value. Without a project-bound token, `forge:secrets` and a user-approved grant, no tool even uses one. `forge:secrets` can't be granted to an unbound token, and grants can be decided only from the browser session.
 - MCP token hashes are HMAC-keyed on the root key (crypto-design §6), so a dumped `mcp_tokens` table can't be checked offline without the key.
-- **Status:** **Mitigated** (structural exclusion). Revisit before any vault-touching MCP tool ships.
+- **Status:** **Mitigated** for reading values back. Using a key the user approved is by design; its misuse is T14–T18.
 
 ### T9. X6 tampers with ciphertext in the DB
 
@@ -138,6 +142,36 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 - These tools don't touch the vault key or vault data.
 - **Status:** **Accepted by design**, but users should know that "encrypt with a passphrase" here isn't end-to-end.
 
+### T14. X7 misuses an approved key within the allowed hosts
+
+- A grant lets the agent send any request with that method to any path on that host until it ends. A steered agent can delete, publish or overspend with a key the user meant for something narrow, and Forge can't tell a good request from a bad one.
+- Limits: per-secret allowed hosts; one method per grant (extra methods only if the user ticks them); 5, 15 or 60 minutes; one session; every call on the live timeline with method, host, path and status; Revoke on the grants rail; "Deny & end session" pauses the token at once. The agent's reason is shown marked as agent-written and unverified.
+- **Status:** **Accepted residual risk.** Choose narrowly scoped keys; the Agent access form says an agent can do anything the key can.
+
+### T15. X7 wears the user down (approval fatigue)
+
+- An agent can ask repeatedly, with persuasive reasons, hoping for a reflexive Allow.
+- Limits: at most 3 pending requests per session, each lapsing after 5 minutes; requests for a scope already granted reuse it instead of asking again; the card has no default button and never takes focus, so Enter or a stray click can't approve; it shows past use of the secret and what is being granted before the reason; "Deny & end session" stops the agent in one click; denied requests tell the agent not to ask again.
+- **Status:** **Partial.** The UI resists accidents; it can't stop a user who approves without reading.
+
+### T16. X7 or X8 points the call somewhere else (SSRF, DNS rebinding)
+
+- Only `https://` on port 443, no IP-literal hosts, no userinfo; the host must be on the secret's list after one shared normalization (lowercase, trailing dot, IDNA). Forge resolves once, refuses unless every address is public, connects to the checked address with SNI and certificate validation against the hostname, ignores proxy environment variables and doesn't follow redirects. `Host`, `Accept-Encoding`, hop-by-hop, `Proxy-*` and forwarding headers are Forge's, so a request can't be re-routed by headers.
+- **Status:** **Mitigated** for reaching internal addresses through the broker. An allowed host that itself proxies elsewhere is the user's choice of host.
+
+### T17. X8 reflects the key back to the agent
+
+- A host can echo the credential it received (debug endpoints, error pages, request echo services).
+- Forge strips credential headers (`Authorization`, `Set-Cookie`, …) from responses, decompresses the body (unknown encodings fail closed) and redacts every form of the value it can predict: raw, base64 (standard, URL-safe, padded or not), percent-encoded, hex, and the Basic `user:password` pair, before truncating. Secrets under 16 characters can't be agent-enabled, so short values aren't guessable from context.
+- A host that transforms the key some other way (splits it, reverses it, hashes then reveals part of it, encrypts it to the agent) defeats redaction.
+- **Status:** **Partial / accepted residual risk.**
+
+### T18. X7 mints a new credential with an approved key (eng review D21)
+
+- If the key can create keys (an admin token, an account API key, an OAuth client secret), a granted call can create a fresh credential and the API returns it in the response. That new value is not in the vault, so Forge doesn't know to redact it, can't revoke it, and it outlives the grant.
+- The Agent access form warns about this, and the README and docs don't claim that an agent never ends up holding a credential.
+- **Status:** **Accepted residual risk.** Mitigation is the user's choice of key: give agents scoped keys that can't create keys.
+
 ## 6. Summary matrix
 
 | Threat | Status | Main gap(s) |
@@ -149,12 +183,17 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 | T5 Traffic sniffing | Gap by default | Secure cookie off, no TLS in-app |
 | T6 Cookie replay | Partial | G9 |
 | T7 CSRF | Mitigated (default config) | CORS list must be trusted |
-| T8 MCP exfiltration | Mitigated | n/a |
+| T8 MCP exfiltration | Mitigated (broker only) | n/a |
 | T9 DB tampering | Partial | G4 |
 | T10 Backup import abuse | Gap | G11 |
 | T11 Key misconfig / rotation | Gap | G2, G7 |
 | T12 Plaintext in logs/audit | Partial | G12 |
 | T13 Server-side crypto tools | Accepted | n/a |
+| T14 Misuse within allowed hosts | Accepted | key scope is the user's |
+| T15 Approval fatigue | Partial | user attention |
+| T16 SSRF / DNS rebinding | Mitigated | n/a |
+| T17 Key reflection by a host | Partial | non-standard transforms |
+| T18 Credential minting | Accepted | key scope is the user's |
 
 ## 7. Suggested hardening, roughly by value per effort
 
