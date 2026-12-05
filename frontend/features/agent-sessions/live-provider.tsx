@@ -37,6 +37,7 @@ export function AgentLiveProvider({ children }: { children: React.ReactNode }) {
           break;
         case "resync":
           void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+          void queryClient.invalidateQueries({ queryKey: ["agent-sessions", "session"] });
           void queryClient.invalidateQueries({ queryKey: ["agent-sessions", "grants"] });
           break;
         case "grant":
@@ -45,10 +46,14 @@ export function AgentLiveProvider({ children }: { children: React.ReactNode }) {
         case "session":
         case "token":
           void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+          void queryClient.invalidateQueries({ queryKey: ["agent-sessions", "session"] });
           void queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] });
           break;
         case "event":
-          break; // the open timeline listens itself and fetches after its newest seq
+          // New sessions and "last activity" times arrive as timeline
+          // events; the open timeline fetches after its newest seq itself.
+          void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+          break;
       }
     });
   }, [live, queryClient]);

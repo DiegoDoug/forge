@@ -2,13 +2,15 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { CopyButton } from "@/components/copy-button";
+import { StatusBadge } from "@/components/status-badge";
 import {
   Dialog,
   DialogContent,
@@ -22,26 +24,37 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { ToolCard } from "@/components/tool-card";
 import { formatRelativeTime } from "@/lib/format";
-import { useClipboard } from "@/hooks/use-clipboard";
-import { MCP_SCOPES, mcpTokensApi, type McpToken } from "@/features/mcp-tokens/api";
+import { MCP_SCOPES, PROJECT_ONLY_SCOPES, mcpTokensApi, type McpToken } from "@/features/mcp-tokens/api";
+import { agentSessionsApi, mcpAddCommand } from "@/features/agent-sessions/api";
+import { NotificationPrompt } from "@/features/agent-sessions/notification-settings";
+import { ProjectPicker } from "@/features/projects/project-picker";
+import { useProjects } from "@/features/projects/api";
 
 export function McpTokensCard() {
   const queryClient = useQueryClient();
-  const { copy } = useClipboard();
   const tokensQuery = useQuery({ queryKey: ["mcp-tokens"], queryFn: mcpTokensApi.list });
+  const projectsQuery = useProjects();
+  const projectNames = new Map((projectsQuery.data ?? []).map((p) => [p.id, p.name]));
 
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["forge:read"]);
-  const [createdToken, setCreatedToken] = useState<{ name: string; token: string } | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [createdToken, setCreatedToken] = useState<{ name: string; token: string; bound: boolean } | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<McpToken | null>(null);
 
   const createMutation = useMutation({
-    mutationFn: () => mcpTokensApi.create(name.trim(), scopes),
+    mutationFn: () =>
+      mcpTokensApi.create(
+        name.trim(),
+        projectId ? scopes : scopes.filter((s) => !PROJECT_ONLY_SCOPES.has(s)),
+        projectId,
+      ),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] });
-      setCreatedToken({ name: result.name, token: result.token });
+      setCreatedToken({ name: result.name, token: result.token, bound: Boolean(result.project_id) });
       setName("");
       setScopes(["forge:read"]);
+      setProjectId(null);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to create token"),
   });
@@ -54,6 +67,16 @@ export function McpTokensCard() {
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to revoke token"),
     onSettled: () => setRevokeTarget(null),
+  });
+
+  const resumeMutation = useMutation({
+    mutationFn: (id: string) => agentSessionsApi.resume(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] });
+      queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
+      toast.success("Agent resumed");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to resume the agent"),
   });
 
   function toggleScope(scope: string, checked: boolean) {
@@ -83,7 +106,15 @@ export function McpTokensCard() {
                 className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
               >
                 <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium">{token.name}</span>
+                  <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                    {token.name}
+                    {token.paused_at ? <StatusBadge tone="warning">Paused</StatusBadge> : null}
+                  </span>
+                  {token.project_id ? (
+                    <span className="text-xs text-muted-foreground">
+                      Bound to {projectNames.get(token.project_id) ?? "a deleted project"}
+                    </span>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-1">
                     {token.scopes.length === 0 ? (
                       <span className="text-xs text-muted-foreground">no scopes</span>
@@ -100,9 +131,20 @@ export function McpTokensCard() {
                     {token.last_used_at ? ` · last used ${formatRelativeTime(token.last_used_at)}` : " · never used"}
                   </span>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => setRevokeTarget(token)}>
-                  Revoke
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {token.paused_at ? (
+                    <Button
+                      size="sm"
+                      disabled={resumeMutation.isPending}
+                      onClick={() => resumeMutation.mutate(token.id)}
+                    >
+                      Resume agent
+                    </Button>
+                  ) : null}
+                  <Button variant="outline" size="sm" onClick={() => setRevokeTarget(token)}>
+                    Revoke
+                  </Button>
+                </div>
               </div>
             ))}
           </div>
@@ -136,17 +178,30 @@ export function McpTokensCard() {
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
+          <div className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">Project</span>
+            <ProjectPicker value={projectId} onChange={setProjectId} className="w-full sm:w-72" />
+            <span className="text-xs text-muted-foreground">
+              {projectId
+                ? "The agent works only in this project, and can ask for its keys if you allow Secrets."
+                : "Bind to a project for agent keys and the Agent Sessions timeline."}
+            </span>
+          </div>
           <div className="flex flex-wrap gap-3">
-            {MCP_SCOPES.map((scope) => (
-              <label key={scope.value} className="flex items-center gap-1.5 text-xs">
-                <Checkbox
-                  checked={scopes.includes(scope.value)}
-                  disabled={scope.disabled}
-                  onCheckedChange={(checked) => toggleScope(scope.value, checked === true)}
-                />
-                {scope.label}
-              </label>
-            ))}
+            {MCP_SCOPES.map((scope) => {
+              const needsProject = PROJECT_ONLY_SCOPES.has(scope.value) && !projectId;
+              return (
+                <label key={scope.value} className="flex items-center gap-1.5 text-xs">
+                  <Checkbox
+                    checked={scopes.includes(scope.value) && !needsProject}
+                    disabled={scope.disabled || needsProject}
+                    onCheckedChange={(checked) => toggleScope(scope.value, checked === true)}
+                  />
+                  {scope.label}
+                  {needsProject ? <span className="text-muted-foreground">(project tokens only)</span> : null}
+                </label>
+              );
+            })}
           </div>
           <Button
             size="sm"
@@ -165,21 +220,23 @@ export function McpTokensCard() {
           <DialogHeader>
             <DialogTitle>Token created</DialogTitle>
             <DialogDescription>
-              Copy this now — it&apos;s shown exactly once and can&apos;t be retrieved again. Configure Claude Code
-              with: <code className="text-[11px]">claude mcp add --transport http forge &lt;your-forge-url&gt;/mcp
-              --header &quot;Authorization: Bearer &lt;token&gt;&quot;</code>
+              Copy this now — it&apos;s shown exactly once and can&apos;t be retrieved again.
             </DialogDescription>
           </DialogHeader>
           <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 p-2">
-            <code className="flex-1 overflow-x-auto text-xs">{createdToken?.token}</code>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              onClick={() => createdToken && copy(createdToken.token)}
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </Button>
+            <code className="flex-1 overflow-x-auto font-mono text-xs">{createdToken?.token}</code>
+            {createdToken ? <CopyButton value={createdToken.token} label="Token copied" /> : null}
           </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">Add Forge to Claude Code with this token:</span>
+            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/50 p-2">
+              <code className="flex-1 font-mono text-xs break-all">
+                {createdToken ? mcpAddCommand(createdToken.token) : null}
+              </code>
+              {createdToken ? <CopyButton value={mcpAddCommand(createdToken.token)} label="Command copied" /> : null}
+            </div>
+          </div>
+          {createdToken?.bound ? <NotificationPrompt /> : null}
           <DialogFooter showCloseButton />
         </DialogContent>
       </Dialog>

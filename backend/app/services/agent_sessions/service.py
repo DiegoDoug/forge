@@ -130,6 +130,8 @@ class AlreadyDecidedError(AppError):
             code="already_decided",
         )
         self.current_status = current_status
+        # The approval card shows the real state after a lost race (2A).
+        self.details = {"current_status": current_status}
 
 
 # ------------------------------------------------------------ public data ----
@@ -387,6 +389,17 @@ async def _ensure_session_in_txn(
         # The immediate lock serializes creators, so the partial unique index
         # (one live session per token, D20) can't be hit from this process; it
         # still guards any other writer.
+        if not client_name:
+            # A token belongs to one agent: a session started by any tool
+            # after "End session" or a pause keeps the name it gave before.
+            client_name = (
+                await db.execute(
+                    select(AgentSession.client_name)
+                    .where(AgentSession.mcp_token_id == token.id)
+                    .order_by(AgentSession.started_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
         row = AgentSession(
             project_id=token.project_id,
             mcp_token_id=token.id,

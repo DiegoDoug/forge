@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
 import { getGroupedNavItems, getUtilityNavItems, type NavItem } from "@/lib/nav-registry";
+import { usePendingGrants } from "@/features/agent-sessions/live-provider";
 
 // Shared between Sidebar (desktop rail) and MobileNav (drawer) so both
 // render from one grouped structure and one active-state rule, not two
@@ -58,6 +59,7 @@ export function NavLinks({
       <Link key={item.href} href={item.href} onClick={onNavigate} className={linkClass(active)}>
         <Icon className={iconClass(active)} />
         <span className="truncate">{item.title}</span>
+        {item.href === "/agent-sessions" ? <PendingApprovalsBadge /> : null}
       </Link>
     );
   }
@@ -87,5 +89,18 @@ export function NavLinks({
         {utilityItems.map(renderItem)}
       </div>
     </>
+  );
+}
+
+// The approval queue's size on the Agent Sessions item (design review 1B).
+// Text, not just a dot, so it isn't shown by colour alone.
+function PendingApprovalsBadge() {
+  const count = usePendingGrants().data?.length ?? 0;
+  if (count === 0) return null;
+  return (
+    <span className="ml-auto rounded-full bg-primary px-1.5 text-[10px] leading-4 font-semibold text-primary-foreground tabular-nums">
+      {count}
+      <span className="sr-only"> pending approval{count === 1 ? "" : "s"}</span>
+    </span>
   );
 }

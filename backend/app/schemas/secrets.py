@@ -105,6 +105,8 @@ class AgentAccessIn(BaseModel):
 
 
 class AgentAccessOut(BaseModel):
+    # Why agent access can't be turned on (no project, value too short), or None.
+    unavailable_reason: str | None = None
     enabled: bool
     allowed_hosts: list[str]
     auth_style: str | None

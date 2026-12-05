@@ -54,7 +54,10 @@ def _envelope(*, code: str, message: str, details: object | None = None) -> dict
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
-        return JSONResponse(status_code=exc.status_code, content=_envelope(code=exc.code, message=exc.message))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_envelope(code=exc.code, message=exc.message, details=getattr(exc, "details", None)),
+        )
 
     @app.exception_handler(HTTPException)
     async def handle_http_exception(_: Request, exc: HTTPException) -> JSONResponse:

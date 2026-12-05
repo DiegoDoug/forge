@@ -15,6 +15,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { formatRelativeTime } from "@/lib/format";
 import { secretsApi, useSecretsMutations } from "./api";
 import { SECRET_TYPE_LABELS } from "./secret-types";
+import { AgentAccessSection } from "./agent-access-section";
 
 export function SecretDetailSheet({
   secretId,
@@ -131,6 +132,10 @@ export function SecretDetailSheet({
                     </p>
                   </div>
                 ) : null}
+
+                <Separator />
+
+                <AgentAccessSection secretId={secret.id} />
 
                 <Separator />
 

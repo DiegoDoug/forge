@@ -92,3 +92,17 @@ export const agentKeys = {
   grants: (id: string) => ["agent-sessions", "grants", id] as const,
   pending: ["agent-sessions", "pending"] as const,
 };
+
+/** The `claude mcp add` command for this Forge (design review 2A). */
+export function mcpAddCommand(token = "<token>"): string {
+  const origin = typeof window === "undefined" ? "<your-forge-url>" : window.location.origin;
+  return `claude mcp add --transport http forge ${origin}/mcp --header "Authorization: Bearer ${token}"`;
+}
+
+/** Live first, then paused agents (D33), then recent. */
+export function groupSessions(sessions: AgentSession[]) {
+  const paused = sessions.filter((s) => s.token_paused && !s.token_revoked);
+  const live = sessions.filter((s) => s.live && !paused.includes(s));
+  const recent = sessions.filter((s) => !live.includes(s) && !paused.includes(s));
+  return { live, paused, recent };
+}

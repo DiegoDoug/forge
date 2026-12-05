@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterable
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.deps import AuthDep, SessionDep
@@ -29,7 +29,16 @@ router = APIRouter(
 # ------------------------------------------------------------------ stream --
 
 
-@router.get("/stream", response_class=EventSourceResponse)
+def _no_transform(response: Response) -> None:
+    """``no-transform`` stops compressing proxies from buffering the stream:
+    `next start`'s rewrite proxy gzipped it and held it until it closed, so
+    the browser never saw ``ready``. Set in a dependency because the route
+    body runs only after the response has started; FastAPI keeps its own
+    ``no-cache`` line and the two combine."""
+    response.headers["Cache-Control"] = "no-cache, no-transform"
+
+
+@router.get("/stream", response_class=EventSourceResponse, dependencies=[Depends(_no_transform)])
 async def stream(request: Request) -> AsyncIterable[ServerSentEvent]:
     """Live updates for the browser's one shared connection (D28). The first
     event, ``ready``, tells the client the subscription is open, so it can

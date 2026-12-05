@@ -1267,10 +1267,11 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Files: backend/app/api/routes/agent_sessions.py, backend/app/api/router.py, docker/nginx.conf, backend/requirements.txt
   - Verify: API tests; SSE disconnect test
   - Done: `api/routes/agent_sessions.py` (browser session only; bootstrap and MCP tokens get 401): `GET /stream` (SSE, first event `ready`, FastAPI keep-alive + `X-Accel-Buffering: no`), `GET /pending-grants`, `POST /grants/{id}/approve|deny|deny-and-end|revoke`, `POST /tokens/{id}/resume`, `GET ''` (live first, plus paused tokens' last sessions, D33), `GET /{id}`, `POST /{id}/end`, `GET /{id}/events?before|after` (seq), `GET /{id}/grants`; `GET|PUT /api/secrets/secrets/{id}/agent-access` with recent agent use (7C). Grant views join client, project and secret names and the past-session count for the card. nginx: exact-match location for the stream. Two startup bugs found and fixed: the sweeper's first run raced the first request switching a new database to WAL ("database is locked"), so it now waits one interval first; and `alembic/env.py`'s `fileConfig` disabled every logger created before the startup migrations (forge.errors included, pre-existing), now `disable_existing_loggers=False`. Tests: `tests/test_agent_sessions_api.py` (9).
-- [ ] **T9 (P1, human: ~2d / CC: ~1h)** — frontend — Agent Sessions page + timeline, approval overlay (multi-method checkboxes), Secrets agent-access form (≥16 chars, minting warning), project-bound token creation
+- [x] **T9 (P1, human: ~2d / CC: ~1h)** — frontend — Agent Sessions page + timeline, approval overlay (multi-method checkboxes), Secrets agent-access form (≥16 chars, minting warning), project-bound token creation
   - Surfaced by: design UI; D9; D21; D24
   - Files: frontend/app/(app)/agent-sessions/, frontend/features/agent-sessions/, frontend/features/secrets/, frontend/lib/nav-registry.ts
   - Verify: browser E2E (Playwright, Chromium) + manual QA
+  - Done: `ApprovalRequestCard` (docked, non-modal, no form or default button, Ctrl/⌘+Shift+A focuses it, Esc collapses to "N approvals waiting", one request at a time with "1 of N", method checkboxes, duration radios, Deny only → Deny & end session → Allow, phone bottom panel with 48px stacked buttons, a request decided elsewhere stays shown with its real state + Dismiss, 409 shows `details.current_status`, one polite announcement per request and once at 1 minute left, toasts lifted above it); Agent Sessions at `/agent-sessions` and `/agent-sessions/[id]` (two panes from 1024px, push below; LIVE / PAUSED / RECENT; static liveness line; project line with linked counts; `<ol>` timeline with `<time>`, log rows, 150ms fade, "Load 50 older", catch-up after `seq` on every event and resync, batched announcements; Active grants rail with countdowns and Revoke; End session / Revoke token behind ConfirmDialog; Resume agent); 3-step setup empty state; nav item with pending badge; "Agent access" section in the secret sheet (disabled with the server's reason, hosts, auth style, minting warning, recent use); token creation with project select, `forge:secrets` only for bound tokens, token-once dialog with the prefilled `claude mcp add`, notification prompt after the first bound token; Paused badge + Resume agent on the tokens card; notification toggle in Settings. Backend additions: `unavailable_reason` on agent access, `details.current_status` on `already_decided`, `Cache-Control: no-transform` on the stream (found in the browser run: `next start`'s rewrite proxy gzipped the stream and held it, so no `ready` ever arrived), and a new session keeps its token's last client name. Verified with a Playwright run against the real app (scratch script; the committed browser E2E is T10).
 - [ ] **T10 (P1, human: ~4h / CC: ~20min)** — tests — Headless E2E (local HTTPS twin) + D10 regression tests (unbound behavior, migration, static guard)
   - Surfaced by: T1 (D10); Test review
   - Files: backend/tests/test_agent_sessions_e2e.py, backend/tests/test_mcp_regression_bound_tokens.py
@@ -1348,27 +1349,27 @@ AI-slop litmus (OPERATE): brand n/a (app shell) · one anchor YES (timeline) · 
 ## Design Implementation Tasks
 Synthesized from this review's findings; they refine eng task T9. Effort ratio assumed: features ~30x.
 
-- [ ] **DT1 (P1, human: ~1d / CC: ~30min)** — frontend — Build `ApprovalRequestCard`: docked non-modal card, hierarchy, no default button, ⌘/Ctrl+Shift+A, one-at-a-time queue with counter and nav badge, Deny & end session / Deny only / Allow, phone bottom panel
+- [x] **DT1 (P1, human: ~1d / CC: ~30min)** — frontend — Build `ApprovalRequestCard`: docked non-modal card, hierarchy, no default button, ⌘/Ctrl+Shift+A, one-at-a-time queue with counter and nav badge, Deny & end session / Deny only / Allow, phone bottom panel
   - Surfaced by: Pass 1 (1A, 1B), Pass 3 (3A), Pass 6 (6A)
   - Files: frontend/features/agent-sessions/approval-request-card.tsx, frontend/components/app-shell/, frontend/lib/nav-registry.ts
   - Verify: browser E2E — card appears without stealing focus; Enter does nothing; queue advances; 375px layout
-- [ ] **DT2 (P1, human: ~1d / CC: ~30min)** — frontend — Agent Sessions page: list + detail panes / push on mobile, header line with linked counts, log-style rows, static live status, Load 50 older
+- [x] **DT2 (P1, human: ~1d / CC: ~30min)** — frontend — Agent Sessions page: list + detail panes / push on mobile, header line with linked counts, log-style rows, static live status, Load 50 older
   - Surfaced by: Pass 1 (1C), Pass 4 (4A, 4B), Pass 7 (7B)
   - Files: frontend/app/(app)/agent-sessions/, frontend/features/agent-sessions/
   - Verify: manual QA at 375 / 768 / 1440px; keyboard walk-through
-- [ ] **DT3 (P1, human: ~4h / CC: ~20min)** — frontend — Implement the 2A state table (setup-guide empty state, skeletons, inline retry errors, reconnecting line, expired card, success toast)
+- [x] **DT3 (P1, human: ~4h / CC: ~20min)** — frontend — Implement the 2A state table (setup-guide empty state, skeletons, inline retry errors, reconnecting line, expired card, success toast)
   - Surfaced by: Pass 2 (2A)
   - Files: frontend/features/agent-sessions/, frontend/features/secrets/, frontend/features/mcp-tokens/
   - Verify: force each state (network off, empty DB, expired grant) in manual QA
-- [ ] **DT4 (P1, human: ~4h / CC: ~20min)** — frontend — Agent access section in the secret detail sheet (switch, hosts, auth style, minting warning, recent use, disabled-with-reason)
+- [x] **DT4 (P1, human: ~4h / CC: ~20min)** — frontend — Agent access section in the secret detail sheet (switch, hosts, auth style, minting warning, recent use, disabled-with-reason)
   - Surfaced by: Pass 7 (7C); D9; D21
   - Files: frontend/features/secrets/secret-detail-sheet.tsx, frontend/features/secrets/api.ts
   - Verify: toggle disabled for <16 chars / no project; zod errors inline
-- [ ] **DT5 (P2, human: ~2h / CC: ~10min)** — frontend — Token creation: project select + hint, token-once view with prefilled `claude mcp add`, notification prompt after first bound token
+- [x] **DT5 (P2, human: ~2h / CC: ~10min)** — frontend — Token creation: project select + hint, token-once view with prefilled `claude mcp add`, notification prompt after first bound token
   - Surfaced by: Pass 2 (2A), Pass 7 (7A)
   - Files: frontend/features/mcp-tokens/, frontend/features/settings/
   - Verify: no permission prompt on page load; prompt appears once after first bound token
-- [ ] **DT6 (P1, human: ~3h / CC: ~15min)** — frontend — Accessibility per 6B (region + label, polite announcement, tab order, Esc collapses only, countdown at 1 min, `<ol>`/`<time>`, batched announcements) and component mapping per 5A
+- [x] **DT6 (P1, human: ~3h / CC: ~15min)** — frontend — Accessibility per 6B (region + label, polite announcement, tab order, Esc collapses only, countdown at 1 min, `<ol>`/`<time>`, batched announcements) and component mapping per 5A
   - Surfaced by: Pass 5 (5A), Pass 6 (6B)
   - Files: frontend/features/agent-sessions/
   - Verify: keyboard-only and screen-reader pass; axe check in the browser E2E

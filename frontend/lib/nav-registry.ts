@@ -1,4 +1,5 @@
 import {
+  Bot,
   FileText,
   FlaskConical,
   FolderKanban,
@@ -54,6 +55,8 @@ export const NAV_ITEMS: NavItem[] = [
   { title: "Documents", href: "/documents", icon: FileText, description: "Rich text editor, history & export", group: "library" },
   { title: "Knowledge", href: "/knowledge", icon: Library, description: "Search, tag & link notes and documents", shortcut: "K", group: "library" },
   { title: "Projects", href: "/projects", icon: FolderKanban, description: "Group secrets, notes & documents by workspace", shortcut: "P", group: "workspace" },
+  // Agent Sessions v1: added after the Phase 09 registry; existing entries are unchanged.
+  { title: "Agent Sessions", href: "/agent-sessions", icon: Bot, description: "Live agent sessions, approvals & key grants", group: "workspace" },
   { title: "Converter", href: "/converters", icon: Repeat, description: "Text, data & document conversion", shortcut: "O", group: "tools" },
   // Generators, Crypto, and Utilities were consolidated into one entry by
   // Phase 08 (Developer Toolkit) — see its 01_SPEC.md §3 requirement 3. The

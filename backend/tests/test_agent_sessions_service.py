@@ -132,6 +132,22 @@ async def test_session_is_created_once_per_token_and_reused(sm):
     assert second.client_name == "Claude Code"
 
 
+async def test_a_new_session_keeps_the_agent_name_the_token_used_before(sm):
+    """After End session, any tool starts the next session; the card and the
+    list still name the agent instead of "unknown"."""
+    _, token_id, _ = await _setup(sm)
+    async with sm() as db:
+        first = await broker.ensure_session(db, token_id, client_name="Claude Code")
+    async with sm() as db:
+        await broker.end_session(db, first.id)
+    async with sm() as db:
+        await broker.record_tool_event(db, token_id, "search")
+    async with sm() as db:
+        sessions = await broker.list_sessions(db)
+    newest = next(s for s in sessions if s.id != first.id)
+    assert newest.client_name == "Claude Code"
+
+
 async def test_concurrent_first_calls_share_one_session_and_event_seq_has_no_gaps(sm):
     _, token_id, _ = await _setup(sm)
 

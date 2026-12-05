@@ -217,7 +217,18 @@ async def decrypt_for_broker(session: AsyncSession, secret_id: str) -> str:
 
 
 def agent_access_view(secret: Secret) -> dict:
+    """The agent-access settings plus, when access can't be turned on, why
+    (design review 7C: the Switch is disabled with the reason shown). The
+    reason never includes the value."""
+    from app.services.agent_sessions.service import MIN_SECRET_LENGTH
+
+    unavailable_reason: str | None = None
+    if secret.project_id is None:
+        unavailable_reason = "Add this secret to a project before giving agents access"
+    elif len(get_vault_crypto().decrypt_str(secret.encrypted_value)) < MIN_SECRET_LENGTH:
+        unavailable_reason = f"Agents can only use secrets of at least {MIN_SECRET_LENGTH} characters"
     return {
+        "unavailable_reason": unavailable_reason,
         "enabled": secret.agent_enabled,
         "allowed_hosts": json.loads(secret.agent_allowed_hosts or "[]"),
         "auth_style": secret.agent_auth_style,

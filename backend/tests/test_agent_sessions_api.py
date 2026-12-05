@@ -232,6 +232,9 @@ def test_allow_reaches_the_agent_and_a_second_decision_is_409(client, agent):
     again = client.post(f"/api/agent-sessions/grants/{grant_id}/deny")
     assert again.status_code == 409
     assert again.json()["error"]["code"] == "already_decided"
+    assert again.json()["error"]["details"] == {"current_status": "approved"}, (
+        "the card shows the real state after a lost race"
+    )
 
 
 def test_deny_and_end_pauses_the_agent_until_resumed(client, agent):
@@ -330,6 +333,30 @@ def test_agent_access_round_trip_and_validation(client, agent):
     assert off["enabled"] is False and off["allowed_hosts"] == ["api.github.com"], (
         "turning off keeps the settings"
     )
+    assert current["unavailable_reason"] is None
+
+
+def test_agent_access_says_why_it_is_unavailable(client):
+    """Design review 7C: the Switch is disabled with the reason shown."""
+    loose = _ok(
+        client.post(
+            "/api/secrets/secrets", json={"name": "LOOSE", "value": "x" * 20}
+        ),
+        201,
+    )
+    view = _ok(client.get(f"/api/secrets/secrets/{loose['id']}/agent-access"))
+    assert "project" in view["unavailable_reason"]
+    project = _ok(client.post("/api/projects", json={"name": "short"}), 201)
+    short = _ok(
+        client.post(
+            "/api/secrets/secrets",
+            json={"name": "SHORT", "value": "abc", "project_id": project["id"]},
+        ),
+        201,
+    )
+    view = _ok(client.get(f"/api/secrets/secrets/{short['id']}/agent-access"))
+    assert "16 characters" in view["unavailable_reason"]
+    assert "abc" not in view["unavailable_reason"]
 
 
 def test_the_stream_says_ready_then_carries_grant_events(client, agent):
@@ -337,6 +364,9 @@ def test_the_stream_says_ready_then_carries_grant_events(client, agent):
         assert stream.headers["content-type"].startswith("text/event-stream")
         assert stream.headers.get("x-accel-buffering") == "no", (
             "nginx must not buffer the stream"
+        )
+        assert "no-transform" in stream.headers.get("cache-control", ""), (
+            "compressing proxies (next start's rewrites) must not buffer the stream"
         )
         lines = stream.iter_lines()
         assert _next_event(lines)[0] == "ready"

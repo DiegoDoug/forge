@@ -75,6 +75,34 @@ export interface SecretUpdateInput {
   favorite?: boolean;
 }
 
+export type AgentAuthStyle = "bearer" | "header" | "basic";
+
+export interface AgentAccessInput {
+  enabled: boolean;
+  allowed_hosts: string[];
+  auth_style: AgentAuthStyle | null;
+  auth_header: string | null;
+  basic_role: "username" | "password" | null;
+  basic_username: string | null;
+}
+
+export interface AgentUse {
+  session_id: string;
+  client_name: string | null;
+  method: string | null;
+  host: string | null;
+  path: string | null;
+  status_code: number | null;
+  outcome: string | null;
+  created_at: string;
+}
+
+export interface AgentAccess extends AgentAccessInput {
+  /** Why agent access can't be turned on (no project, value too short), or null. */
+  unavailable_reason: string | null;
+  recent_use: AgentUse[];
+}
+
 export const secretsApi = {
   listSecrets: (params?: { folder_id?: string; tag_id?: string; project_id?: string; q?: string }) => {
     const search = new URLSearchParams();
@@ -93,6 +121,10 @@ export const secretsApi = {
   listVersions: (id: string) => api.get<SecretVersion[]>(`/api/secrets/secrets/${id}/versions`),
   revealVersion: (id: string, versionId: string) =>
     api.get<{ id: string; value: string; created_at: string }>(`/api/secrets/secrets/${id}/versions/${versionId}`),
+
+  getAgentAccess: (id: string) => api.get<AgentAccess>(`/api/secrets/secrets/${id}/agent-access`),
+  setAgentAccess: (id: string, input: AgentAccessInput) =>
+    api.put<AgentAccess>(`/api/secrets/secrets/${id}/agent-access`, input),
 
   listFolders: () => api.get<Folder[]>("/api/secrets/folders"),
   createFolder: (name: string, parentId?: string | null) =>
