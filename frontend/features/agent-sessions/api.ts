@@ -1,0 +1,94 @@
+import { api } from "@/lib/api-client";
+
+export interface AgentSession {
+  id: string;
+  project_id: string;
+  project_name: string | null;
+  token_id: string;
+  token_name: string | null;
+  token_paused: boolean;
+  token_revoked: boolean;
+  client_name: string;
+  started_at: string;
+  last_seen_at: string;
+  ended_at: string | null;
+  live: boolean;
+}
+
+export type GrantStatus = "pending" | "approved" | "denied" | "expired" | "revoked";
+
+export interface PendingGrant {
+  id: string;
+  session_id: string;
+  secret_id: string;
+  secret_name: string | null;
+  client_name: string | null;
+  project_id: string | null;
+  project_name: string | null;
+  status: GrantStatus;
+  method: string;
+  host: string;
+  /** Agent-supplied and untrusted: always shown marked as such. */
+  reason: string;
+  requested_methods: string[];
+  requested_at: string;
+  decided_at: string | null;
+  expires_at: string | null;
+  pending_expires_at: string | null;
+  past_sessions_using_secret: number;
+}
+
+export interface AgentEvent {
+  id: string;
+  session_id: string;
+  seq: number;
+  type: string;
+  created_at: string;
+  method: string | null;
+  host: string | null;
+  path: string | null;
+  status_code: number | null;
+  duration_ms: number | null;
+  outcome: string | null;
+  grant_id: string | null;
+  secret_id: string | null;
+  secret_name: string | null;
+  ref_type: string | null;
+  ref_id: string | null;
+}
+
+export const GRANT_DURATIONS = [5, 15, 60] as const;
+export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+export const EVENTS_PAGE = 50;
+
+const base = "/api/agent-sessions";
+
+export const agentSessionsApi = {
+  list: () => api.get<AgentSession[]>(base),
+  get: (id: string) => api.get<AgentSession>(`${base}/${id}`),
+  end: (id: string) => api.post<AgentSession>(`${base}/${id}/end`),
+  events: (id: string, cursor?: { before?: number; after?: number }) => {
+    const params = new URLSearchParams();
+    if (cursor?.before !== undefined) params.set("before", String(cursor.before));
+    if (cursor?.after !== undefined) params.set("after", String(cursor.after));
+    const query = params.toString();
+    return api.get<AgentEvent[]>(`${base}/${id}/events${query ? `?${query}` : ""}`);
+  },
+  grants: (id: string) => api.get<PendingGrant[]>(`${base}/${id}/grants`),
+  pendingGrants: () => api.get<PendingGrant[]>(`${base}/pending-grants`),
+  approve: (grantId: string, methods: string[], durationMinutes: number) =>
+    api.post<PendingGrant[]>(`${base}/grants/${grantId}/approve`, { methods, duration_minutes: durationMinutes }),
+  deny: (grantId: string) => api.post<PendingGrant>(`${base}/grants/${grantId}/deny`),
+  denyAndEnd: (grantId: string) => api.post<AgentSession>(`${base}/grants/${grantId}/deny-and-end`),
+  revoke: (grantId: string) => api.post<PendingGrant>(`${base}/grants/${grantId}/revoke`),
+  resume: (tokenId: string) => api.post<void>(`${base}/tokens/${tokenId}/resume`),
+};
+
+export const agentKeys = {
+  all: ["agent-sessions"] as const,
+  sessions: ["agent-sessions", "list"] as const,
+  session: (id: string) => ["agent-sessions", "session", id] as const,
+  events: (id: string) => ["agent-sessions", "events", id] as const,
+  grants: (id: string) => ["agent-sessions", "grants", id] as const,
+  pending: ["agent-sessions", "pending"] as const,
+};

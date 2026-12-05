@@ -1975,10 +1975,11 @@ Unchanged lanes from the first review, plus T12 in the frontend lane: Lane A bac
 ## Re-run Implementation Tasks
 T1–T11 carried from the first run (updated titles in the task list: T2 adds `paused_at` and `seq`; T4 adds pause/resume, deny-and-end, conditional decisions; T7 adds `agent_paused`; T8 adds pending-grants, deny-and-end, resume and seq paging; T9 adds the queue and Paused UI; T10 adds the re-run backend tests). New:
 
-- [ ] **T12 (P1, human: ~1d / CC: ~30min)** — frontend/live-events — Shared live-events module: one SSE per browser (Web Locks, else `localStorage` lease), relay over BroadcastChannel, refetch pending-grants and events after `seq` on every (re)connect and hand-off, leader-only 5s polling, secure-context notifications tagged by grant id, the only `EventSource` in `frontend/`
+- [x] **T12 (P1, human: ~1d / CC: ~30min)** — frontend/live-events — Shared live-events module: one SSE per browser (Web Locks, else `localStorage` lease), relay over BroadcastChannel, refetch pending-grants and events after `seq` on every (re)connect and hand-off, leader-only 5s polling, secure-context notifications tagged by grant id, the only `EventSource` in `frontend/`
   - Surfaced by: D28, D29, D30, D32, D35; finding 7
   - Files: frontend/features/agent-sessions/live-events.ts
   - Verify: two-tab Playwright tests on localhost and on a non-localhost HTTP origin; grep check that no other file opens an EventSource
+  - Done: `features/agent-sessions/live-events.ts` (leader election by Web Locks, else a `localStorage` lease renewed every 2s and taken over after 6s; the leader holds the one `EventSource`, relays `status`/`grant`/`event`/`session`/`token` over BroadcastChannel, sends `resync` and relays the pending queue on every `ready` and when a new tab says `hello`; polls every 5s only while its stream is down; restarts after a back/forward-cache restore), `notifications.ts` (secure context only, opt-in, fixed text, tag = grant id, leader only, hidden pages only), `api.ts` (typed client for the T8 routes), `live-provider.tsx` (maps relayed messages into react-query: the pending queue is set, not fetched per tab). The timeline's fetch-after-`seq` on `resync` is in T9; the two-tab Playwright tests and the EventSource grep check are in T10.
 
 ## Re-run unresolved decisions
 None.
