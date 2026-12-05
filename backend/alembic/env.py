@@ -10,7 +10,12 @@ from app.core.config import get_settings
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False: migrations run inside the app's startup
+    # (app/main.py), after the app's modules have created their loggers. The
+    # default (True) silently disabled them all - forge.errors' unhandled-
+    # exception log, the agent grant sweeper's, httpx's - for the life of the
+    # process.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = SQLModel.metadata
 

@@ -3,7 +3,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from app.api.deps import AuthDep, SessionDep
+from app.schemas.agent_sessions import AgentUseOut
 from app.schemas.secrets import (
+    AgentAccessIn,
+    AgentAccessOut,
     FolderIn,
     FolderOut,
     SecretCreateIn,
@@ -15,6 +18,7 @@ from app.schemas.secrets import (
     TagIn,
     TagOut,
 )
+from app.services.agent_sessions import service as agent_sessions
 from app.services.secrets import service
 
 # No prefix baked in here — app/api/router.py mounts this router twice, once
@@ -83,6 +87,31 @@ async def list_versions(secret_id: str, session: SessionDep) -> list[SecretVersi
 async def reveal_version(secret_id: str, version_id: str, session: SessionDep) -> SecretVersionValueOut:
     version = await service.reveal_version(session, secret_id, version_id)
     return SecretVersionValueOut(id=version.id, value=service.decrypt_version_value(version), created_at=version.created_at)
+
+
+class AgentAccessDetailOut(AgentAccessOut):
+    recent_use: list[AgentUseOut]
+
+
+@router.get("/secrets/{secret_id}/agent-access", response_model=AgentAccessDetailOut)
+async def get_agent_access(secret_id: str, session: SessionDep) -> AgentAccessDetailOut:
+    secret, _, _ = await service.get_secret(session, secret_id)
+    return AgentAccessDetailOut(
+        **service.agent_access_view(secret),
+        recent_use=await agent_sessions.recent_agent_use(session, secret_id),
+    )
+
+
+@router.put("/secrets/{secret_id}/agent-access", response_model=AgentAccessDetailOut)
+async def put_agent_access(secret_id: str, body: AgentAccessIn, session: SessionDep) -> AgentAccessDetailOut:
+    """Agent Sessions v1: set only by the user (browser session), never by an
+    agent. Validation (project, 16+ characters, sendable header, hosts) is in
+    the service (D9, D14)."""
+    secret = await service.set_agent_access(session, secret_id, body)
+    return AgentAccessDetailOut(
+        **service.agent_access_view(secret),
+        recent_use=await agent_sessions.recent_agent_use(session, secret_id),
+    )
 
 
 @router.get("/folders", response_model=list[FolderOut])

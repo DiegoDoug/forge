@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class AgentSessionOut(BaseModel):
+    id: str
+    project_id: str
+    project_name: str | None  # None once the project is deleted (D16 keeps the history)
+    token_id: str
+    token_name: str | None
+    token_paused: bool
+    token_revoked: bool
+    client_name: str
+    started_at: datetime
+    last_seen_at: datetime
+    ended_at: datetime | None
+    live: bool
+
+
+class GrantOut(BaseModel):
+    id: str
+    session_id: str
+    secret_id: str
+    secret_name: str | None
+    client_name: str | None
+    project_id: str | None
+    project_name: str | None
+    status: str
+    method: str
+    host: str
+    reason: str = Field(
+        description="Agent-supplied and untrusted; show it marked as such"
+    )
+    requested_methods: list[str]
+    requested_at: datetime
+    decided_at: datetime | None
+    expires_at: datetime | None
+    pending_expires_at: datetime | None = Field(
+        description="When a pending request lapses"
+    )
+    past_sessions_using_secret: int
+
+
+class AgentEventOut(BaseModel):
+    id: str
+    session_id: str
+    seq: int
+    type: str
+    created_at: datetime
+    method: str | None = None
+    host: str | None = None
+    path: str | None = None
+    status_code: int | None = None
+    duration_ms: int | None = None
+    outcome: str | None = None
+    grant_id: str | None = None
+    secret_id: str | None = None
+    secret_name: str | None = None
+    ref_type: str | None = None
+    ref_id: str | None = None
+
+
+class ApproveIn(BaseModel):
+    methods: list[str] = Field(min_length=1, max_length=7)
+    duration_minutes: int
+
+
+class AgentUseOut(BaseModel):
+    """One row of a secret's "Recent agent use" list (design review 7C)."""
+
+    session_id: str
+    client_name: str | None
+    method: str | None
+    host: str | None
+    path: str | None
+    status_code: int | None
+    outcome: str | None
+    created_at: datetime

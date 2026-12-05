@@ -1148,8 +1148,14 @@ async def run_expiry_sweeper(
 ) -> None:
     """Lifespan task (D20): expire due grants every few seconds so the UI and
     timeline see expiry without anyone asking. Errors are logged and the loop
-    keeps going; cancellation stops it."""
+    keeps going; cancellation stops it.
+
+    The first sweep waits one interval: at startup the database may still be
+    in the default journal mode, and two first connections switching it to
+    WAL at once fail with "database is locked" (SQLite doesn't wait for that
+    lock), so the app's own first requests go first."""
     while True:
+        await asyncio.sleep(interval_seconds)
         try:
             async with sessionmaker() as db:
                 await expire_due(db)
@@ -1157,7 +1163,6 @@ async def run_expiry_sweeper(
             raise
         except Exception:
             logger.exception("Agent grant expiry sweep failed")
-        await asyncio.sleep(interval_seconds)
 
 
 def agent_access_problem(
@@ -1376,3 +1381,160 @@ async def http_call(
         redactions=scrubbed.redactions,
         duration_ms=raw.duration_ms,
     )
+
+
+# ------------------------------------------------------- views for the UI --
+# Plain dicts for the REST routes (T8): names joined in, never a secret value.
+
+
+async def _name_map(db: AsyncSession, model: Any, ids: Iterable[str]) -> dict[str, str]:
+    wanted = {i for i in ids if i}
+    if not wanted:
+        return {}
+    rows = (await db.execute(select(model.id, model.name).where(model.id.in_(wanted)))).all()
+    return {row[0]: row[1] for row in rows}
+
+
+async def session_views(db: AsyncSession, sessions: list[SessionInfo]) -> list[dict]:
+    from app.models.project import Project
+
+    projects = await _name_map(db, Project, (s.project_id for s in sessions))
+    token_ids = {s.mcp_token_id for s in sessions}
+    tokens = {
+        t.id: t
+        for t in (await db.execute(select(McpToken).where(McpToken.id.in_(token_ids)))).scalars().all()
+    } if token_ids else {}
+    out = []
+    for s in sessions:
+        token = tokens.get(s.mcp_token_id)
+        out.append(
+            {
+                "id": s.id,
+                "project_id": s.project_id,
+                "project_name": projects.get(s.project_id),
+                "token_id": s.mcp_token_id,
+                "token_name": token.name if token else None,
+                "token_paused": bool(token and token.paused_at),
+                "token_revoked": bool(token and token.revoked_at),
+                "client_name": s.client_name,
+                "started_at": s.started_at,
+                "last_seen_at": s.last_seen_at,
+                "ended_at": s.ended_at,
+                "live": s.ended_at is None,
+            }
+        )
+    return out
+
+
+async def list_paused_sessions(db: AsyncSession) -> list[SessionInfo]:
+    """The last session of every paused token, for the PAUSED group in the
+    sessions list (D33)."""
+    paused = (
+        await db.execute(select(McpToken.id).where(McpToken.paused_at.is_not(None), McpToken.revoked_at.is_(None)))
+    ).scalars().all()
+    out = []
+    for token_id in paused:
+        row = (
+            await db.execute(
+                select(AgentSession)
+                .where(AgentSession.mcp_token_id == token_id)
+                .order_by(AgentSession.started_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            out.append(_session_info(row))
+    return out
+
+
+async def grant_views(db: AsyncSession, grants: list[GrantInfo]) -> list[dict]:
+    """Grants as the approval card and the Active grants rail show them:
+    who (client, project), which secret, the scope, the agent's reason
+    (untrusted) and how many earlier sessions used this secret."""
+    from app.models.project import Project
+
+    if not grants:
+        return []
+    sessions = {
+        s.id: s
+        for s in (
+            await db.execute(select(AgentSession).where(AgentSession.id.in_({g.session_id for g in grants})))
+        ).scalars().all()
+    }
+    secrets = await _name_map(db, Secret, (g.secret_id for g in grants))
+    projects = await _name_map(db, Project, (s.project_id for s in sessions.values()))
+    past_use: dict[tuple[str, str], int] = {}
+    for g in grants:
+        key = (g.secret_id, g.session_id)
+        if key not in past_use:
+            past_use[key] = (
+                await db.execute(
+                    select(func.count(func.distinct(SecretGrant.session_id))).where(
+                        SecretGrant.secret_id == g.secret_id,
+                        SecretGrant.expires_at.is_not(None),  # was approved at some point
+                        SecretGrant.session_id != g.session_id,
+                    )
+                )
+            ).scalar_one()
+    out = []
+    for g in grants:
+        session = sessions.get(g.session_id)
+        out.append(
+            {
+                "id": g.id,
+                "session_id": g.session_id,
+                "secret_id": g.secret_id,
+                "secret_name": secrets.get(g.secret_id),
+                "client_name": session.client_name if session else None,
+                "project_id": session.project_id if session else None,
+                "project_name": projects.get(session.project_id) if session else None,
+                "status": g.status,
+                "method": g.method,
+                "host": g.host,
+                "reason": g.reason,
+                "requested_methods": list(g.requested_methods),
+                "requested_at": g.requested_at,
+                "decided_at": g.decided_at,
+                "expires_at": g.expires_at,
+                "pending_expires_at": g.requested_at + PENDING_TTL if g.status == GrantStatus.pending.value else None,
+                "past_sessions_using_secret": past_use[(g.secret_id, g.session_id)],
+            }
+        )
+    return out
+
+
+async def event_views(db: AsyncSession, events: list[EventInfo]) -> list[dict]:
+    secrets = await _name_map(db, Secret, (e.secret_id for e in events))
+    return [{**e.__dict__, "secret_name": secrets.get(e.secret_id)} for e in events]
+
+
+async def recent_agent_use(db: AsyncSession, secret_id: str, *, limit: int = 10) -> list[dict]:
+    """The secret's last calls through the broker (design review 7C)."""
+    rows = (
+        await db.execute(
+            select(AgentEvent, AgentSession.client_name)
+            .join(AgentSession, AgentSession.id == AgentEvent.session_id)
+            .where(AgentEvent.secret_id == secret_id, AgentEvent.type == "http_call")
+            .order_by(AgentEvent.seq.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "session_id": event.session_id,
+            "client_name": client_name,
+            "method": event.method,
+            "host": event.host,
+            "path": event.path,
+            "status_code": event.status_code,
+            "outcome": event.outcome,
+            "created_at": _aware(event.created_at),
+        }
+        for event, client_name in rows
+    ]
+
+
+def subscribe():
+    """Live bus subscription for the SSE route: an async context manager
+    yielding a queue of messages (``None`` = dropped for falling behind)."""
+    return bus.subscribe()
