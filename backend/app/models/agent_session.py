@@ -76,6 +76,9 @@ class SecretGrant(SQLModel, table=True):
     method: str = Field(max_length=10)
     host: str = Field(max_length=253)
     reason: str = Field(default="", max_length=500)
+    # Extra methods the agent asked for in the same request (JSON list), pre-checked
+    # on the approval card next to ``method`` (eng review D24).
+    requested_methods: str = Field(default="[]")
     requested_at: datetime = Field(default_factory=utcnow)
     decided_at: datetime | None = Field(default=None)
     expires_at: datetime | None = Field(default=None)

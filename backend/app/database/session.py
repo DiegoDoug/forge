@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from functools import lru_cache
 
 from sqlalchemy import event
+from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
@@ -37,3 +38,16 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 async def get_session() -> AsyncIterator[AsyncSession]:
     async with get_sessionmaker()() as session:
         yield session
+
+
+def create_background_sessionmaker() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
+    """Sessions for a long-running background task (the agent grant sweeper).
+
+    Its own engine with no pool: each session opens a fresh connection and
+    closes it, so the task never shares pooled connections with request
+    handlers or with another event loop (tests drive the app from a second
+    loop). The caller disposes the engine on shutdown.
+    """
+    engine = create_async_engine(get_settings().database_url, echo=False, poolclass=NullPool)
+    event.listen(engine.sync_engine, "connect", _set_sqlite_pragmas)
+    return engine, async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

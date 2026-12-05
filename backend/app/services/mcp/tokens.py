@@ -59,15 +59,20 @@ async def revoke(session: AsyncSession, token_id: str) -> McpToken | None:
     """Sets revoked_at rather than hard-deleting the row, so revocation
     history survives for audit purposes (01_SPEC.md SS4.3.1). Returns None if
     no such token exists; idempotent if already revoked."""
-    result = await session.execute(select(McpToken).where(McpToken.id == token_id))
-    token = result.scalar_one_or_none()
-    if token is None:
-        return None
-    if token.revoked_at is None:
-        token.revoked_at = utcnow()
-        session.add(token)
-        await session.commit()
-        await session.refresh(token)
+    from app.services.agent_sessions import service as agent_sessions
+
+    # Revoking a token also ends its live agent session and grants, in the
+    # same transaction (Agent Sessions v1, "Revoke token").
+    async with agent_sessions.write_transaction(session) as txn:
+        result = await session.execute(select(McpToken).where(McpToken.id == token_id))
+        token = result.scalar_one_or_none()
+        if token is None:
+            return None
+        if token.revoked_at is None:
+            token.revoked_at = utcnow()
+            session.add(token)
+            await agent_sessions.end_sessions_for_token(session, txn, token.id, revoked=True)
+    await session.refresh(token)
     return token
 
 

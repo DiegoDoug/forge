@@ -100,6 +100,7 @@ def upgrade() -> None:
             sa.Column("method", sa.String(length=10), nullable=False),
             sa.Column("host", sa.String(length=253), nullable=False),
             sa.Column("reason", sa.String(length=500), nullable=False),
+            sa.Column("requested_methods", sa.String(), nullable=False, server_default="[]"),
             sa.Column("requested_at", sa.DateTime(), nullable=False),
             sa.Column("decided_at", sa.DateTime(), nullable=True),
             sa.Column("expires_at", sa.DateTime(), nullable=True),

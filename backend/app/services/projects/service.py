@@ -121,21 +121,29 @@ async def update_project(
 
 
 async def delete_project(session: AsyncSession, project_id: str) -> None:
-    """Unscopes every Secret/Note/Document/PlaygroundRun that referenced this
+    """Revokes the project's bound MCP tokens (ending their agent sessions),
+    unscopes every Secret/Note/Document/PlaygroundRun that referenced this
     project, then deletes the Project row. Never deletes the children
     themselves — an organizational label is not an owner (ADR-0014 SS2)."""
-    project = await _get_or_404(session, project_id)
-    name = project.name
+    from app.services.agent_sessions import service as agent_sessions
 
-    for model in _CHILD_MODELS:
-        result = await session.execute(select(model).where(model.project_id == project_id))
-        for row in result.scalars().all():
-            row.project_id = None
-            session.add(row)
+    # One transaction (eng review D16): the project's bound tokens are revoked
+    # and their sessions and grants ended before anything is unscoped.
+    # McpToken is deliberately not in _CHILD_MODELS: unscoping a token would
+    # silently turn it into an unbound one.
+    async with agent_sessions.write_transaction(session) as txn:
+        project = await _get_or_404(session, project_id)
+        name = project.name
+        await agent_sessions.detach_project(session, txn, project_id)
 
-    await session.delete(project)
-    activity.record(session, ActivityAction.deleted, "project", project_id, f'Deleted project "{name}"')
-    await session.commit()
+        for model in _CHILD_MODELS:
+            result = await session.execute(select(model).where(model.project_id == project_id))
+            for row in result.scalars().all():
+                row.project_id = None
+                session.add(row)
+
+        await session.delete(project)
+        activity.record(session, ActivityAction.deleted, "project", project_id, f'Deleted project "{name}"')
 
 
 async def run_project_prompt(session: AsyncSession, project_id: str, prompt: str) -> PlaygroundRun:

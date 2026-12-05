@@ -1,0 +1,641 @@
+"""Agent Sessions broker service (T4).
+
+Each test protects one contract from docs/designs/agent-home-base.md: the
+session/grant model, the eng review decisions named in the test, and the
+re-run findings. A file-backed SQLite database with the app's pragmas (WAL,
+foreign keys) is used so ``BEGIN IMMEDIATE`` and concurrent writers behave as
+in production.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import event, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
+
+from app.core.errors import NotFoundError, UnauthorizedError
+from app.models import *  # noqa: F401,F403 (register every table)
+from app.models.agent_session import AgentEvent, AgentSession, GrantStatus, SecretGrant
+from app.models.base import utcnow
+from app.models.mcp_token import McpToken
+from app.models.secrets import Secret
+from app.schemas.projects import ProjectCreateIn
+from app.schemas.secrets import AgentAccessIn, SecretCreateIn, SecretUpdateIn
+from app.services.agent_sessions import service as broker
+from app.services.mcp import tokens as tokens_service
+from app.services.projects import service as projects_service
+from app.services.secrets import service as secrets_service
+from app.services.secrets.service import InvalidAgentAccessError
+
+KEY = "ghp_" + "x" * 36  # 40 characters, like a GitHub token
+
+
+@pytest.fixture
+async def sm():
+    tmp = Path(tempfile.mkdtemp(prefix="forge-agent-sessions-test-"))
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp / 'forge.db'}")
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _pragmas(dbapi_connection, _):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+async def _project(sm, name="forge") -> str:
+    async with sm() as db:
+        project, _ = await projects_service.create_project(
+            db, ProjectCreateIn(name=name)
+        )
+        return project.id
+
+
+async def _bound_token(
+    sm, project_id: str, scopes=("forge:read", "forge:secrets")
+) -> str:
+    async with sm() as db:
+        token, _ = await tokens_service.issue(
+            db, name="Claude Code", scopes=list(scopes)
+        )
+        token.project_id = project_id
+        db.add(token)
+        await db.commit()
+        return token.id
+
+
+async def _secret(
+    sm, project_id: str | None, *, value=KEY, hosts=("api.github.com",), enable=True
+) -> str:
+    async with sm() as db:
+        secret = await secrets_service.create_secret(
+            db, SecretCreateIn(name="GITHUB_TOKEN", value=value, project_id=project_id)
+        )
+        secret_id = secret.id
+    if enable:
+        async with sm() as db:
+            await secrets_service.set_agent_access(
+                db,
+                secret_id,
+                AgentAccessIn(
+                    enabled=True, allowed_hosts=list(hosts), auth_style="bearer"
+                ),
+            )
+    return secret_id
+
+
+async def _setup(sm):
+    project_id = await _project(sm)
+    token_id = await _bound_token(sm, project_id)
+    secret_id = await _secret(sm, project_id)
+    return project_id, token_id, secret_id
+
+
+async def _request(
+    sm, token_id, secret_id, method="POST", host="api.github.com", **kwargs
+):
+    async with sm() as db:
+        return await broker.request_grant(
+            db, token_id, secret_id=secret_id, method=method, host=host, **kwargs
+        )
+
+
+async def _age_grant(sm, grant_id, minutes):
+    async with sm() as db:
+        await db.execute(
+            update(SecretGrant)
+            .where(SecretGrant.id == grant_id)
+            .values(requested_at=utcnow() - timedelta(minutes=minutes))
+        )
+        await db.commit()
+
+
+# ------------------------------------------------------------------ sessions
+
+
+async def test_session_is_created_once_per_token_and_reused(sm):
+    project_id, token_id, _ = await _setup(sm)
+    async with sm() as db:
+        first = await broker.ensure_session(db, token_id, client_name="Claude Code")
+    async with sm() as db:
+        second = await broker.ensure_session(db, token_id)
+    assert first.id == second.id
+    assert first.project_id == project_id
+    assert second.client_name == "Claude Code"
+
+
+async def test_concurrent_first_calls_share_one_session_and_event_seq_has_no_gaps(sm):
+    _, token_id, _ = await _setup(sm)
+
+    async def call():
+        async with sm() as db:
+            return await broker.record_tool_event(db, token_id, "search")
+
+    events = await asyncio.gather(*(call() for _ in range(8)))
+    assert len({e.session_id for e in events}) == 1, "D20: one live session per token"
+    async with sm() as db:
+        seqs = (
+            (await db.execute(select(AgentEvent.seq).order_by(AgentEvent.seq)))
+            .scalars()
+            .all()
+        )
+    assert seqs == list(range(1, len(seqs) + 1)), (
+        "D34: seq is unique and follows commit order"
+    )
+
+
+@pytest.mark.parametrize("problem", ["unbound", "revoked", "missing"])
+async def test_only_live_project_bound_tokens_get_a_session(sm, problem):
+    project_id = await _project(sm)
+    token_id = await _bound_token(sm, project_id)
+    async with sm() as db:
+        if problem == "unbound":
+            await db.execute(
+                update(McpToken).where(McpToken.id == token_id).values(project_id=None)
+            )
+        elif problem == "revoked":
+            await db.execute(
+                update(McpToken)
+                .where(McpToken.id == token_id)
+                .values(revoked_at=utcnow())
+            )
+        await db.commit()
+    expected = {
+        "unbound": broker.BoundTokenRequiredError,
+        "revoked": UnauthorizedError,
+        "missing": UnauthorizedError,
+    }
+    async with sm() as db:
+        with pytest.raises(expected[problem]):
+            await broker.ensure_session(
+                db, "nope" if problem == "missing" else token_id
+            )
+
+
+# -------------------------------------------------------------- grantability
+
+
+async def test_secrets_outside_the_project_behave_as_not_found(sm):
+    _, token_id, _ = await _setup(sm)
+    other_project = await _project(sm, "other")
+    other_secret = await _secret(sm, other_project)
+    unscoped = await _secret(sm, None, enable=False)
+    for secret_id in (other_secret, unscoped):
+        with pytest.raises(NotFoundError):
+            await _request(sm, token_id, secret_id)
+
+
+async def test_request_refuses_disabled_secrets_and_hosts_off_the_list(sm):
+    project_id, token_id, secret_id = await _setup(sm)
+    with pytest.raises(broker.HostNotAllowedError):
+        await _request(sm, token_id, secret_id, host="evil.example")
+    disabled = await _secret(sm, project_id, enable=False)
+    with pytest.raises(broker.NotGrantableError):
+        await _request(sm, token_id, disabled)
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [
+        ("API.GitHub.com.", "api.github.com"),
+        ("bücher.example", "xn--bcher-kva.example"),
+    ],
+)
+def test_host_normalization(raw, normalized):
+    assert broker.normalize_host(raw) == normalized
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "api.github.com@evil.example",
+        "api.github.com:8443",
+        "93.184.216.34",
+        "[::1]",
+        "https://api.github.com",
+        "localhost",
+        "",
+    ],
+)
+def test_host_normalization_rejects_anything_but_a_hostname(raw):
+    with pytest.raises(broker.InvalidRequestError):
+        broker.normalize_host(raw)
+
+
+async def test_agent_access_needs_a_project_a_long_value_and_valid_auth(sm):
+    project_id = await _project(sm)
+    unscoped = await _secret(sm, None, enable=False)
+    short = await _secret(sm, project_id, value="short-key", enable=False)
+    ok = await _secret(sm, project_id, enable=False)
+    cases = [
+        (
+            unscoped,
+            AgentAccessIn(
+                enabled=True, allowed_hosts=["api.github.com"], auth_style="bearer"
+            ),
+        ),
+        (
+            short,
+            AgentAccessIn(
+                enabled=True, allowed_hosts=["api.github.com"], auth_style="bearer"
+            ),
+        ),
+        (ok, AgentAccessIn(enabled=True, allowed_hosts=[], auth_style="bearer")),
+        (
+            ok,
+            AgentAccessIn(
+                enabled=True,
+                allowed_hosts=["api.github.com"],
+                auth_style="header",
+                auth_header="Host",
+            ),
+        ),
+        (
+            ok,
+            AgentAccessIn(
+                enabled=True,
+                allowed_hosts=["api.github.com"],
+                auth_style="basic",
+                basic_role="password",
+            ),
+        ),
+    ]
+    for secret_id, data in cases:
+        async with sm() as db:
+            with pytest.raises(InvalidAgentAccessError):
+                await secrets_service.set_agent_access(db, secret_id, data)
+
+
+# ------------------------------------------------------------------- grants
+
+
+async def test_duplicate_requests_coalesce_and_a_fourth_pending_is_refused(sm):
+    _, token_id, secret_id = await _setup(sm)
+    first = await _request(sm, token_id, secret_id, method="POST")
+    again = await _request(
+        sm, token_id, secret_id, method="post", host="API.GITHUB.COM"
+    )
+    assert again.id == first.id and again.status == "pending"
+    await _request(sm, token_id, secret_id, method="GET")
+    await _request(sm, token_id, secret_id, method="PATCH")
+    with pytest.raises(broker.PendingLimitError):
+        await _request(sm, token_id, secret_id, method="DELETE")
+
+
+async def test_allow_creates_one_grant_per_checked_method_and_scope_is_exact(sm):
+    _, token_id, secret_id = await _setup(sm)
+    pending = await _request(
+        sm, token_id, secret_id, method="POST", extra_methods=["get"]
+    )
+    assert pending.requested_methods == ("GET",)
+    async with sm() as db:
+        approved = await broker.approve_grant(
+            db, pending.id, methods=["POST", "GET"], duration_minutes=15
+        )
+    assert {(g.method, g.status) for g in approved} == {
+        ("POST", "approved"),
+        ("GET", "approved"),
+    }
+    assert all(
+        timedelta(minutes=14) < g.expires_at - utcnow() <= timedelta(minutes=15)
+        for g in approved
+    )
+
+    # Same scope again: the live grant comes back, no new popup.
+    again = await _request(sm, token_id, secret_id, method="GET")
+    assert again.status == "approved"
+    # Unchecked method stays refused: a DELETE request is a new pending one.
+    assert (
+        await _request(sm, token_id, secret_id, method="DELETE")
+    ).status == "pending"
+
+
+async def test_unchecking_the_requested_method_denies_it(sm):
+    _, token_id, secret_id = await _setup(sm)
+    pending = await _request(sm, token_id, secret_id, method="DELETE")
+    async with sm() as db:
+        approved = await broker.approve_grant(
+            db, pending.id, methods=["GET"], duration_minutes=5
+        )
+    assert [g.method for g in approved] == ["GET"]
+    async with sm() as db:
+        original = (
+            await db.execute(select(SecretGrant).where(SecretGrant.id == pending.id))
+        ).scalar_one()
+    assert original.status == GrantStatus.denied
+
+
+async def test_a_decision_on_a_decided_or_expired_request_is_already_decided(sm):
+    _, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id)
+    async with sm() as db:
+        await broker.deny_grant(db, grant.id)
+    async with sm() as db:
+        with pytest.raises(broker.AlreadyDecidedError) as exc:
+            await broker.approve_grant(
+                db, grant.id, methods=["POST"], duration_minutes=15
+            )
+    assert exc.value.current_status == "denied"
+
+    stale = await _request(sm, token_id, secret_id, method="GET")
+    await _age_grant(sm, stale.id, 6)
+    async with sm() as db:
+        with pytest.raises(broker.AlreadyDecidedError) as exc:
+            await broker.approve_grant(
+                db, stale.id, methods=["GET"], duration_minutes=15
+            )
+    assert exc.value.current_status == "expired"
+
+
+async def test_grant_status_wakes_on_a_decision_without_waiting_out_the_timeout(sm):
+    _, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id)
+
+    async def approve_soon():
+        await asyncio.sleep(0.2)
+        async with sm() as db:
+            await broker.approve_grant(
+                db, grant.id, methods=["POST"], duration_minutes=15
+            )
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    status, _ = await asyncio.gather(
+        broker.grant_status(sm, token_id, grant.id, wait_seconds=60), approve_soon()
+    )
+    assert status.status == "approved"
+    assert loop.time() - started < 5, "D4: returns as soon as the grant is decided"
+
+
+async def test_grant_status_is_only_visible_to_the_requesting_token(sm):
+    project_id, token_id, secret_id = await _setup(sm)
+    other_token = await _bound_token(sm, project_id)
+    grant = await _request(sm, token_id, secret_id)
+    with pytest.raises(NotFoundError):
+        await broker.grant_status(sm, other_token, grant.id)
+
+
+async def test_sweeper_expires_stale_pending_and_lapsed_grants(sm):
+    _, token_id, secret_id = await _setup(sm)
+    stale = await _request(sm, token_id, secret_id, method="GET")
+    live = await _request(sm, token_id, secret_id, method="POST")
+    async with sm() as db:
+        await broker.approve_grant(db, live.id, methods=["POST"], duration_minutes=5)
+        await db.execute(
+            update(SecretGrant)
+            .where(SecretGrant.id == live.id)
+            .values(expires_at=utcnow() - timedelta(seconds=1))
+        )
+        await db.commit()
+    await _age_grant(sm, stale.id, 6)
+    async with sm() as db:
+        assert await broker.expire_due(db) == 2
+    async with sm() as db:
+        statuses = (await db.execute(select(SecretGrant.status))).scalars().all()
+        types = (await db.execute(select(AgentEvent.type))).scalars().all()
+    assert set(statuses) == {GrantStatus.expired}
+    assert types.count("grant_expired") == 2
+
+
+async def test_pending_queue_is_oldest_first_across_projects_and_skips_stale(sm):
+    _, token_a, secret_a = await _setup(sm)
+    project_b = await _project(sm, "b")
+    token_b = await _bound_token(sm, project_b)
+    secret_b = await _secret(sm, project_b)
+    first = await _request(sm, token_a, secret_a)
+    second = await _request(sm, token_b, secret_b)
+    stale = await _request(sm, token_a, secret_a, method="GET")
+    await _age_grant(sm, stale.id, 6)
+    async with sm() as db:
+        queue = await broker.list_pending_grants(db)
+    assert [g.id for g in queue] == [first.id, second.id]
+
+
+# ---------------------------------------------------- stopping an agent (D27)
+
+
+async def test_deny_and_end_denies_pending_revokes_grants_ends_and_pauses(sm):
+    _, token_id, secret_id = await _setup(sm)
+    approved = await _request(sm, token_id, secret_id, method="GET")
+    async with sm() as db:
+        await broker.approve_grant(
+            db, approved.id, methods=["GET"], duration_minutes=15
+        )
+    clicked = await _request(sm, token_id, secret_id, method="POST")
+    other = await _request(sm, token_id, secret_id, method="PATCH")
+
+    async with sm() as db:
+        ended = await broker.deny_and_end(db, clicked.id)
+    assert ended.ended_at is not None
+    async with sm() as db:
+        by_id = {
+            g.id: g.status for g in (await db.execute(select(SecretGrant))).scalars()
+        }
+        token = (
+            await db.execute(select(McpToken).where(McpToken.id == token_id))
+        ).scalar_one()
+    assert by_id[clicked.id] == by_id[other.id] == GrantStatus.denied
+    assert by_id[approved.id] == GrantStatus.revoked
+    assert token.paused_at is not None and token.revoked_at is None
+
+    async with sm() as db:
+        with pytest.raises(broker.AgentPausedError):
+            await broker.ensure_session(db, token_id)
+    async with sm() as db:
+        await broker.resume_token(db, token_id)
+    async with sm() as db:
+        fresh = await broker.ensure_session(db, token_id)
+    assert fresh.id != ended.id
+    async with sm() as db:
+        assert await broker.list_session_grants(db, fresh.id) == []
+
+
+async def test_deny_and_end_still_stops_the_agent_when_the_request_expired(sm):
+    """D31: the brake must not depend on the request still being pending."""
+    _, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id)
+    await _age_grant(sm, grant.id, 6)
+    async with sm() as db:
+        ended = await broker.deny_and_end(db, grant.id)
+    assert ended.ended_at is not None
+    async with sm() as db:
+        with pytest.raises(broker.AgentPausedError):
+            await broker.ensure_session(db, token_id)
+
+
+async def test_plain_end_session_never_pauses_the_token(sm):
+    _, token_id, _ = await _setup(sm)
+    async with sm() as db:
+        session = await broker.ensure_session(db, token_id)
+    async with sm() as db:
+        await broker.end_session(db, session.id)
+    async with sm() as db:
+        token = (
+            await db.execute(select(McpToken).where(McpToken.id == token_id))
+        ).scalar_one()
+        fresh = await broker.ensure_session(db, token_id)
+    assert token.paused_at is None
+    assert fresh.id != session.id
+
+
+# ----------------------------------------------------------------- timeline
+
+
+async def test_timeline_pages_back_and_catches_up_by_seq(sm):
+    _, token_id, _ = await _setup(sm)
+    for _ in range(59):
+        async with sm() as db:
+            await broker.record_tool_event(db, token_id, "search")
+    async with sm() as db:
+        session = await broker.ensure_session(db, token_id)
+        newest = await broker.list_events(db, session.id)
+        older = await broker.list_events(db, session.id, before=newest[-1].seq)
+        caught_up = await broker.list_events(db, session.id, after=newest[5].seq)
+    assert len(newest) == 50 and len(older) == 10  # session_bound + 59 searches
+    assert [e.seq for e in newest + older] == sorted(
+        (e.seq for e in newest + older), reverse=True
+    )
+    assert [e.seq for e in caught_up] == [e.seq for e in newest[:5]]
+
+
+# --------------------------------------------------- lifecycle re-checks (D16)
+
+
+async def test_moving_or_shortening_a_secret_turns_off_access_and_revokes_grants(sm):
+    project_id, token_id, secret_id = await _setup(sm)
+    other = await _project(sm, "other")
+    short_secret = await _secret(sm, project_id)
+    g1 = await _request(sm, token_id, secret_id)
+    g2 = await _request(sm, token_id, short_secret)
+
+    async with sm() as db:
+        await secrets_service.update_secret(
+            db, secret_id, SecretUpdateIn(project_id=other)
+        )
+    async with sm() as db:
+        await secrets_service.update_secret(
+            db, short_secret, SecretUpdateIn(value="too-short")
+        )
+    async with sm() as db:
+        secrets = {s.id: s for s in (await db.execute(select(Secret))).scalars()}
+        grants = {
+            g.id: g.status for g in (await db.execute(select(SecretGrant))).scalars()
+        }
+    assert (
+        not secrets[secret_id].agent_enabled and not secrets[short_secret].agent_enabled
+    )
+    assert grants[g1.id] == grants[g2.id] == GrantStatus.denied
+
+
+async def test_removing_a_host_revokes_only_that_hosts_grants(sm):
+    _, token_id, secret_id = await _setup(sm)
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db,
+            secret_id,
+            AgentAccessIn(
+                enabled=True,
+                allowed_hosts=["api.github.com", "uploads.github.com"],
+                auth_style="bearer",
+            ),
+        )
+    keep = await _request(sm, token_id, secret_id, host="api.github.com")
+    drop = await _request(sm, token_id, secret_id, host="uploads.github.com")
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db,
+            secret_id,
+            AgentAccessIn(
+                enabled=True, allowed_hosts=["api.github.com"], auth_style="bearer"
+            ),
+        )
+    async with sm() as db:
+        grants = {
+            g.id: g.status for g in (await db.execute(select(SecretGrant))).scalars()
+        }
+    assert (
+        grants[keep.id] == GrantStatus.pending and grants[drop.id] == GrantStatus.denied
+    )
+
+
+async def test_deleting_a_secret_records_the_revocation_and_removes_its_grants(sm):
+    _, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id)
+    async with sm() as db:
+        await secrets_service.delete_secret(db, secret_id)
+    async with sm() as db:
+        assert (await db.execute(select(SecretGrant))).scalars().all() == []
+        events = (
+            (
+                await db.execute(
+                    select(AgentEvent).where(AgentEvent.grant_id == grant.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [e.type for e in events] == ["grant_requested", "grant_denied"]
+
+
+async def test_deleting_a_project_revokes_its_tokens_without_unbinding_them(sm):
+    project_id, token_id, secret_id = await _setup(sm)
+    await _request(sm, token_id, secret_id)
+    async with sm() as db:
+        await projects_service.delete_project(db, project_id)
+    async with sm() as db:
+        token = (
+            await db.execute(select(McpToken).where(McpToken.id == token_id))
+        ).scalar_one()
+        session = (await db.execute(select(AgentSession))).scalar_one()
+        secret = (
+            await db.execute(select(Secret).where(Secret.id == secret_id))
+        ).scalar_one()
+    assert token.revoked_at is not None and token.project_id == project_id, (
+        "never silently unbound (D16)"
+    )
+    assert session.ended_at is not None
+    assert secret.project_id is None and not secret.agent_enabled
+
+
+async def test_revoking_a_token_ends_its_session(sm):
+    _, token_id, _ = await _setup(sm)
+    async with sm() as db:
+        session = await broker.ensure_session(db, token_id)
+    async with sm() as db:
+        await tokens_service.revoke(db, token_id)
+    async with sm() as db:
+        assert (await broker.get_session(db, session.id)).ended_at is not None
+
+
+# --------------------------------------------------------------- invariant 1
+
+
+async def test_no_public_broker_result_contains_the_secret_value(sm):
+    _, token_id, secret_id = await _setup(sm)
+    results: list[object] = []
+    async with sm() as db:
+        results.append(await broker.ensure_session(db, token_id))
+        results.append(await broker.list_grantable_secrets(db, token_id))
+    pending = await _request(sm, token_id, secret_id, reason="open an issue")
+    results.append(pending)
+    async with sm() as db:
+        results.append(
+            await broker.approve_grant(
+                db, pending.id, methods=["POST"], duration_minutes=15
+            )
+        )
+        results.append(await broker.list_pending_grants(db))
+        results.append(await broker.list_events(db, pending.session_id))
+    results.append(await broker.grant_status(sm, token_id, pending.id))
+    assert all(KEY not in repr(r) for r in results)
