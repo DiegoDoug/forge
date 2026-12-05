@@ -45,3 +45,7 @@ anthropic>=0.34,<1
 # Phase 11: Claude MCP / Second Brain — official MCP Python SDK, mounted as a
 # Streamable HTTP ASGI app inside this process (see ADR-0018, app/mcp/server.py).
 mcp>=2.1,<3
+
+# Agent Sessions call-through (forge_http_call): the broker's outbound HTTPS
+# transport, app/services/agent_sessions/_http.py (eng review F1). Was dev-only.
+httpx>=0.27,<1

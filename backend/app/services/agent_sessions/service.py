@@ -17,12 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from ipaddress import ip_address
 from typing import Any
 
 from fastapi import status
@@ -38,6 +36,9 @@ from app.models.secrets import Secret
 from app.services.secrets.service import decrypt_for_broker
 
 from ._events import Message, bus, wait_for_grant_change
+# Re-exported: secrets.service and the tests use service.normalize_host and
+# service.InvalidRequestError; _http shares them without importing this module.
+from ._hosts import HostNotAllowedError, InvalidRequestError, normalize_host
 
 logger = logging.getLogger("forge.agent_sessions")
 
@@ -77,15 +78,6 @@ class NotGrantableError(AppError):
     def __init__(self, message: str = "This secret is not available to agents") -> None:
         super().__init__(
             message, status_code=status.HTTP_403_FORBIDDEN, code="not_grantable"
-        )
-
-
-class HostNotAllowedError(AppError):
-    def __init__(self) -> None:
-        super().__init__(
-            "This host is not on the secret's allowed hosts",
-            status_code=status.HTTP_403_FORBIDDEN,
-            code="host_not_allowed",
         )
 
 
@@ -135,13 +127,6 @@ class AlreadyDecidedError(AppError):
             code="already_decided",
         )
         self.current_status = current_status
-
-
-class InvalidRequestError(AppError):
-    def __init__(self, message: str) -> None:
-        super().__init__(
-            message, status_code=status.HTTP_400_BAD_REQUEST, code="invalid_request"
-        )
 
 
 # ------------------------------------------------------------ public data ----
@@ -270,44 +255,6 @@ def _event_info(row: AgentEvent) -> EventInfo:
         ref_type=row.ref_type,
         ref_id=row.ref_id,
     )
-
-
-def normalize_host(raw: str) -> str:
-    """One normalization for allowed hosts and request hosts (eng review D8):
-    lowercase, one trailing dot stripped, IDNA-encoded. Rejects anything that
-    is not a bare DNS name: ports, userinfo, paths, IP literals."""
-    host = (raw or "").strip()
-    if (
-        not host
-        or any(c in host for c in "/:@?#[]\\ \t")
-        or any(ord(c) < 0x21 for c in host)
-    ):
-        raise InvalidRequestError("Host must be a bare hostname such as api.github.com")
-    host = host.removesuffix(".")
-    try:
-        ip_address(host)
-    except ValueError:
-        pass
-    else:
-        raise InvalidRequestError(
-            "IP addresses are not allowed; use the API's hostname"
-        )
-    try:
-        host = host.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        raise InvalidRequestError("Host is not a valid hostname") from None
-    labels = host.split(".")
-    if (
-        len(labels) < 2
-        or any(not label or len(label) > 63 for label in labels)
-        or len(host) > 253
-    ):
-        raise InvalidRequestError("Host is not a valid hostname")
-    if not all(
-        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) for label in labels
-    ):
-        raise InvalidRequestError("Host is not a valid hostname")
-    return host
 
 
 def _normalize_method(raw: str) -> str:
