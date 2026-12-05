@@ -13,6 +13,7 @@ from app.schemas.projects import ProjectCreateIn, ProjectUpdateIn
 from app.services.model_playground import credentials as credentials_service
 from app.services.model_playground.providers import PROVIDER_REGISTRY
 from app.services.model_playground.providers.base import AdapterResult
+from app.services.projects import ai as projects_ai
 from app.services.projects import service as projects_service
 
 
@@ -143,7 +144,7 @@ async def test_run_project_prompt_with_no_default_configured_raises(db_session):
     project, _ = await projects_service.create_project(db_session, ProjectCreateIn(name="No AI"))
 
     with pytest.raises(AppError) as exc_info:
-        await projects_service.run_project_prompt(db_session, project.id, "hello")
+        await projects_ai.run_project_prompt(db_session, project.id, "hello")
     assert exc_info.value.code == "project_ai_not_configured"
 
 
@@ -153,7 +154,7 @@ async def test_run_project_prompt_with_unconfigured_credential_raises_provider_n
     )
 
     with pytest.raises(AppError) as exc_info:
-        await projects_service.run_project_prompt(db_session, project.id, "hello")
+        await projects_ai.run_project_prompt(db_session, project.id, "hello")
     assert exc_info.value.code == "provider_not_configured"
 
 
@@ -164,7 +165,7 @@ async def test_run_project_prompt_success_stamps_project_id_and_is_listed(db_ses
     await credentials_service.create_or_replace_credential(db_session, provider="openai", label=None, api_key="k1")
     object.__setattr__(PROVIDER_REGISTRY["openai"], "adapter", _FakeAdapter(text="ran it"))
 
-    run = await projects_service.run_project_prompt(db_session, project.id, "hello project")
+    run = await projects_ai.run_project_prompt(db_session, project.id, "hello project")
 
     assert run.project_id == project.id
     assert run.results[0].status == "success"
