@@ -1,0 +1,407 @@
+// Browser E2E for Agent Sessions v1 (T10). Run with e2e/run.sh, which
+// starts a fresh backend and the built frontend first.
+//
+//   FORGE_E2E_BASE      frontend origin            (default http://localhost:3000)
+//   FORGE_E2E_BACKEND   backend origin for the MCP agent (default http://127.0.0.1:8000)
+//   FORGE_E2E_LAN_BASE  a non-loopback http:// origin for the same frontend; the
+//                       plain-HTTP lease test is skipped when unset
+//
+// Every flow uses the real app: Playwright drives Chromium, and the agent is
+// an MCP client (e2e/agent.mjs) holding a project-bound token.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+import { Agent } from "./agent.mjs";
+
+// CommonJS resolution, so a globally installed Playwright works too.
+const { chromium, request: playwrightRequest } = createRequire(import.meta.url)("playwright");
+
+const BASE = process.env.FORGE_E2E_BASE ?? "http://localhost:3000";
+const BACKEND = process.env.FORGE_E2E_BACKEND ?? "http://127.0.0.1:8000";
+const LAN_BASE = process.env.FORGE_E2E_LAN_BASE ?? "";
+const PASSWORD = "correct horse battery";
+const KEY = "ghp_" + "k".repeat(36);
+const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)));
+const CARD = { name: "Agent approval request" };
+
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function eventually(check, { timeout = 15000, message = "condition" } = {}) {
+  const until = Date.now() + timeout;
+  let last;
+  while (Date.now() < until) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (err) {
+      last = err;
+    }
+    await sleep(200);
+  }
+  throw new Error(`timed out waiting for ${message}${last ? `: ${last.message}` : ""}`);
+}
+
+// ------------------------------------------------------------------ setup --
+
+let admin;
+let browser;
+
+async function api(method, path, data) {
+  const res = await admin.fetch(path, { method, data });
+  const text = await res.text();
+  if (!res.ok()) throw new Error(`${method} ${path} -> ${res.status()}: ${text}`);
+  return text ? JSON.parse(text) : null;
+}
+
+async function unlock(requestContext, base = BASE) {
+  const status = await (await requestContext.get(`${base}/api/setup/status`)).json();
+  const path = status.setup_completed ? "/api/auth/unlock" : "/api/setup";
+  const res = await requestContext.post(`${base}${path}`, { data: { master_password: PASSWORD } });
+  assert.ok(res.ok(), `unlock failed: ${res.status()}`);
+}
+
+/** A project with an agent-enabled secret and a connected, bound agent. */
+let worldCount = 0;
+async function world(clientName = "Claude Code") {
+  worldCount += 1;
+  const project = await api("POST", "/api/projects", { name: `e2e-${worldCount}` });
+  const secret = await api("POST", "/api/secrets/secrets", {
+    name: `GITHUB_TOKEN_${worldCount}`,
+    type: "api_key",
+    value: KEY,
+    project_id: project.id,
+  });
+  await api("PUT", `/api/secrets/secrets/${secret.id}/agent-access`, {
+    enabled: true,
+    allowed_hosts: ["api.github.com"],
+    auth_style: "bearer",
+  });
+  const token = await api("POST", "/api/mcp/tokens", {
+    name: `agent ${worldCount}`,
+    scopes: ["forge:read", "forge:secrets"],
+    project_id: project.id,
+  });
+  const agent = await new Agent(BACKEND, token.token).connect();
+  const started = await agent.tool("forge_start_session", { client_name: clientName });
+  return { project, secret, token, agent, sessionId: started.session_id, label: `${clientName} · ${project.name}` };
+}
+
+/** Each test starts with an empty approval queue. */
+async function clearQueue() {
+  for (const grant of await api("GET", "/api/agent-sessions/pending-grants")) {
+    await admin.fetch(`/api/agent-sessions/grants/${grant.id}/deny`, { method: "POST" });
+  }
+}
+
+async function newContext(options = {}, base = BASE) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
+  await unlock(context.request, base);
+  return context;
+}
+
+async function openPage(context, path, base = BASE) {
+  const page = await context.newPage();
+  page.errors = [];
+  page.on("pageerror", (e) => page.errors.push(String(e)));
+  await page.goto(`${base}${path}`);
+  return page;
+}
+
+function streamRequests(context) {
+  const opened = [];
+  context.on("request", (req) => {
+    if (req.url().includes("/api/agent-sessions/stream")) opened.push(req.frame().page());
+  });
+  return opened;
+}
+
+const timelineRows = (page) => page.locator('ol[aria-label^="Session timeline"] > li');
+
+// ------------------------------------------------------------------ tests --
+
+test("only live-events.ts opens an EventSource", async () => {
+  const offenders = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.(ts|tsx|js|jsx|mjs)$/.test(name) && readFileSync(path, "utf8").includes("new EventSource")) {
+        offenders.push(relative(FRONTEND, path));
+      }
+    }
+  };
+  for (const dir of ["app", "components", "features", "lib", "hooks"]) walk(join(FRONTEND, dir));
+  assert.deepEqual(offenders, ["features/agent-sessions/live-events.ts"]);
+});
+
+test("the card arrives without taking focus, queues, and decides one at a time", async () => {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext();
+  const page = await openPage(context, "/agent-sessions");
+  await page.getByRole("link", { name: new RegExp(w.label) }).first().focus();
+  const focused = await page.evaluate(() => document.activeElement?.outerHTML);
+
+  const grants = [];
+  for (const [method, reason] of [
+    ["POST", "open an issue"],
+    ["PUT", "update the label"],
+    ["DELETE", "remove the branch"],
+  ]) {
+    grants.push(await w.agent.request(w.secret.id, method, reason));
+  }
+  const card = page.getByRole("region", CARD);
+  await card.getByText("1 of 3").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.outerHTML), focused, "focus stayed put");
+  assert.match(await page.getByRole("navigation", { name: "Primary" }).innerText(), /3\s*pending approvals/);
+
+  await page.keyboard.press("Enter");
+  await sleep(300);
+  assert.equal((await api("GET", "/api/agent-sessions/pending-grants")).length, 3, "Enter decided nothing");
+
+  await page.keyboard.press("Control+Shift+A");
+  await eventually(() => page.evaluate(() => !!document.activeElement?.closest('[aria-label="Agent approval request"]')), {
+    message: "Ctrl+Shift+A to focus the card",
+  });
+  const order = await card.locator("input[type=radio], [role=checkbox], button").evaluateAll((els) =>
+    els.map((el) => el.getAttribute("role") ?? el.textContent?.trim() ?? el.tagName),
+  );
+  const at = (label) => order.findIndex((x) => x === label);
+  assert.ok(at("checkbox") < at("Deny only") && at("Deny only") < at("Deny & end session"), `tab order: ${order}`);
+  assert.ok(at("Deny & end session") < at("Allow"), `tab order: ${order}`);
+
+  await card.getByText("1 hour").click();
+  await card.getByRole("button", { name: "Allow" }).click();
+  await page.getByText(/Granted GITHUB_TOKEN_\d+ · POST · 1 hour/).waitFor();
+  await card.getByText("1 of 2").waitFor();
+  await card.getByText("update the label").waitFor();
+
+  await card.getByRole("button", { name: "Deny only" }).click();
+  await card.getByText("remove the branch").waitFor();
+  assert.equal(await card.getByText(/of \d/).count(), 0, "no counter for the last one");
+
+  await card.focus();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /1 approval waiting/ }).waitFor();
+  assert.equal((await api("GET", "/api/agent-sessions/pending-grants")).length, 1, "Esc decided nothing");
+  await page.getByRole("button", { name: /1 approval waiting/ }).click();
+  await card.getByRole("button", { name: "Deny only" }).click();
+  await card.waitFor({ state: "detached" });
+
+  const statuses = await w.agent.tool("forge_grant_status", { grant_id: grants[0].grant_id });
+  assert.equal(statuses.status, "approved");
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
+test("a request decided in another tab shows its real state, then dismisses", async () => {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext();
+  const a = await openPage(context, "/agent-sessions");
+  const b = await openPage(context, "/secrets");
+  await w.agent.request(w.secret.id, "POST", "tab race");
+  await a.getByRole("region", CARD).getByText("tab race").waitFor();
+  await b.getByRole("region", CARD).getByText("tab race").waitFor();
+
+  await a.getByRole("region", CARD).getByRole("button", { name: "Deny only" }).click();
+  await a.getByRole("region", CARD).waitFor({ state: "detached" });
+  const cardB = b.getByRole("region", CARD);
+  await cardB.getByText("Already denied").waitFor();
+  assert.equal(await cardB.getByRole("button", { name: "Allow" }).count(), 0, "no Allow on a settled request");
+  await cardB.getByRole("button", { name: "Dismiss" }).click();
+  await cardB.waitFor({ state: "detached" });
+  await context.close();
+});
+
+test("Deny & end session pauses the agent until Resume, which starts a new session", async () => {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext();
+  const page = await openPage(context, `/agent-sessions/${w.sessionId}`);
+  await page.getByRole("heading", { name: "Active grants" }).waitFor();
+  await w.agent.request(w.secret.id, "POST", "looks wrong");
+  await page.getByRole("region", CARD).getByRole("button", { name: "Deny & end session" }).click();
+  await page.getByText("Denied, ended the session and paused the agent").waitFor();
+  await page.getByRole("button", { name: "Resume agent" }).waitFor();
+  await assert.rejects(w.agent.tool("forge_start_session", {}), /\[agent_paused\]/);
+
+  const settings = await openPage(context, "/settings");
+  await settings.getByText(`agent ${worldCount}`).waitFor();
+  await settings.getByText("Paused").first().waitFor();
+
+  await page.getByRole("button", { name: "Resume agent" }).click();
+  await page.getByText("Agent resumed").waitFor();
+  const fresh = await w.agent.tool("forge_start_session", {});
+  assert.notEqual(fresh.session_id, w.sessionId);
+  assert.equal(fresh.client_name, "Claude Code");
+  await page.locator('aside[aria-label="Sessions"]').getByRole("link", { name: new RegExp(w.label) }).first().waitFor();
+  await context.close();
+});
+
+test("the timeline pages back 50 at a time while live rows land on top", async () => {
+  await clearQueue();
+  const w = await world();
+  for (let i = 0; i < 55; i += 1) await w.agent.tool("forge_search", { query: `probe ${i}` });
+  const context = await newContext();
+  const page = await openPage(context, `/agent-sessions/${w.sessionId}`);
+  await eventually(async () => (await timelineRows(page).count()) === 50, { message: "the newest 50 rows" });
+  await page.getByRole("button", { name: "Load 50 older" }).click();
+  await eventually(async () => (await timelineRows(page).count()) === 56, { message: "all 56 rows" });
+  assert.equal(await page.getByRole("button", { name: "Load 50 older" }).count(), 0);
+
+  const before = await timelineRows(page).first().innerText();
+  await w.agent.request(w.secret.id, "GET", "live row");
+  await eventually(async () => (await timelineRows(page).count()) === 57, { message: "the live row" });
+  const top = await timelineRows(page).first().innerText();
+  assert.notEqual(top, before);
+  assert.match(top, /Asked for key/);
+  assert.ok(await page.locator('ol[aria-label^="Session timeline"] time[datetime]').count() >= 57);
+  await context.close();
+});
+
+test("after a dropped connection the timeline catches up with what it missed", async () => {
+  const restart = process.env.FORGE_E2E_RESTART_BACKEND;
+  if (!restart) return "skipped: FORGE_E2E_RESTART_BACKEND not set (run via e2e/run.sh)";
+  await clearQueue();
+  const w = await world();
+  const context = await newContext();
+  const page = await openPage(context, `/agent-sessions/${w.sessionId}`);
+  await eventually(async () => (await timelineRows(page).count()) === 1, { message: "the first row" });
+
+  // The backend goes away: the stream drops and the page says so.
+  try {
+    execFileSync(restart, ["stop"]);
+    // Through a proxy that keeps the browser's side open, only the silence
+    // tells: the watchdog gives up on it after 25s (STALE_MS).
+    await page.getByText("Reconnecting… updates every 5s").waitFor({ timeout: 45000 });
+  } finally {
+    execFileSync(restart, ["start"]);
+  }
+  // Three events right away, before the browser's stream retry lands.
+  const agent = await new Agent(BACKEND, w.token.token).connect();
+  for (let i = 0; i < 3; i += 1) await agent.tool("forge_search", { query: `during the drop ${i}` });
+  await eventually(async () => (await timelineRows(page).count()) === 4, { timeout: 20000, message: "the 3 missed rows" });
+  await page.getByText("Reconnecting… updates every 5s").waitFor({ state: "detached", timeout: 40000 });
+  await context.close();
+});
+
+async function oneStreamAndTakeover(base) {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext({}, base);
+  const opened = streamRequests(context);
+  const first = await openPage(context, "/agent-sessions", base);
+  const second = await openPage(context, "/secrets", base);
+  await sleep(3000);
+  const holders = new Set(opened);
+  assert.equal(holders.size, 1, `one tab holds the stream (got ${holders.size})`);
+  const leader = [...holders][0];
+  const follower = leader === first ? second : first;
+
+  await w.agent.request(w.secret.id, "POST", "relayed");
+  await follower.getByRole("region", CARD).getByText("relayed").waitFor();
+
+  await leader.close();
+  await eventually(() => opened.includes(follower), { timeout: 12000, message: "the other tab to take over" });
+  await w.agent.request(w.secret.id, "PUT", "after takeover");
+  await follower.getByRole("region", CARD).getByText(/relayed|after takeover/).first().waitFor();
+  await eventually(async () => (await follower.getByRole("region", CARD).getByText(/of 2/).count()) === 1, {
+    message: "the new leader to deliver the second request",
+  });
+  await context.close();
+}
+
+test("several tabs share one stream, and another tab takes over (Web Locks)", async () => {
+  await oneStreamAndTakeover(BASE);
+});
+
+test("several tabs share one stream on a plain-HTTP LAN origin (lease)", async () => {
+  if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
+  const context = await newContext({}, LAN_BASE);
+  const page = await openPage(context, "/agent-sessions", LAN_BASE);
+  const env = await page.evaluate(() => ({ secure: window.isSecureContext, locks: !!navigator.locks }));
+  assert.deepEqual(env, { secure: false, locks: false }, "this origin must exercise the lease path");
+  await context.close();
+  await oneStreamAndTakeover(LAN_BASE);
+});
+
+test("two tabs raise one notification per request, without the agent's words", async () => {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext();
+  const shown = [];
+  await context.exposeBinding("__recordNotification", (_source, title, body, tag) => shown.push({ title, body, tag }));
+  await context.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", { get: () => "hidden" });
+    localStorage.setItem("forge-agent-notifications", "on");
+    class RecordingNotification {
+      constructor(title, options = {}) {
+        window.__recordNotification(title, options.body ?? "", options.tag ?? "");
+      }
+      close() {}
+      static get permission() {
+        return "granted";
+      }
+      static requestPermission() {
+        return Promise.resolve("granted");
+      }
+    }
+    window.Notification = RecordingNotification;
+  });
+  await openPage(context, "/agent-sessions");
+  await openPage(context, "/secrets");
+  await sleep(2000);
+  const grant = await w.agent.request(w.secret.id, "POST", "SECRET-PLAN do not show this");
+  await eventually(() => shown.length >= 1, { message: "a notification" });
+  await sleep(2000);
+  assert.equal(shown.length, 1, `one notification across both tabs (got ${shown.length})`);
+  assert.equal(shown[0].tag, grant.grant_id);
+  assert.ok(!shown[0].body.includes("SECRET-PLAN"), "the agent's reason is never in a notification");
+  await context.close();
+});
+
+test("on a phone the card is a bottom panel with 48px stacked buttons, Allow last", async () => {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext({ viewport: { width: 375, height: 740 } });
+  const page = await openPage(context, "/agent-sessions");
+  await w.agent.request(w.secret.id, "POST", "phone");
+  const card = page.getByRole("region", CARD);
+  await card.getByText("phone").waitFor();
+  const box = await card.boundingBox();
+  assert.ok(box.width >= 370 && box.y + box.height >= 735, `full-width bottom panel: ${JSON.stringify(box)}`);
+  const allow = await card.getByRole("button", { name: "Allow" }).boundingBox();
+  const brake = await card.getByRole("button", { name: "Deny & end session" }).boundingBox();
+  assert.ok(allow.height >= 48 && brake.height >= 48, "48px buttons");
+  assert.ok(allow.y >= brake.y + brake.height + 16, "Allow sits 16px below the deny buttons");
+  await context.close();
+});
+
+// ------------------------------------------------------------------- main --
+
+admin = await playwrightRequest.newContext({ baseURL: BASE });
+await unlock(admin);
+browser = await chromium.launch();
+let failed = 0;
+for (const { name, fn } of tests) {
+  const began = Date.now();
+  try {
+    const note = await fn();
+    console.log(`ok    ${name} (${Date.now() - began} ms)${typeof note === "string" ? ` — ${note}` : ""}`);
+  } catch (err) {
+    failed += 1;
+    console.log(`FAIL  ${name}\n      ${String(err.stack ?? err).split("\n").slice(0, 4).join("\n      ")}`);
+  }
+}
+await browser.close();
+await admin.dispose();
+console.log(`\n${tests.length - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

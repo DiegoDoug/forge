@@ -15,6 +15,9 @@
  *   `resync` signal and the leader fetches the pending queue and relays it, so
  *   nothing sent during a drop is missed (D29, D32).
  * - While the stream is down only the leader polls, every 5s (D35).
+ * - The leader reopens the stream itself, with backoff, when it closes for
+ *   good (an HTTP error such as nginx's 502 while the backend restarts ends
+ *   an EventSource without retrying) or goes silent past STALE_MS.
  * - Only the leader raises browser notifications, tagged by grant id (7A).
  *
  * This file is the only place in the frontend that opens an EventSource.
@@ -29,6 +32,14 @@ const LEASE_KEY = "forge-agent-live-lease";
 const LEASE_RENEW_MS = 2000;
 const LEASE_TTL_MS = 6000;
 const POLL_MS = 5000;
+// The server sends a `ping` after 10s of silence (PING_SECONDS in
+// backend/app/api/routes/agent_sessions.py). A stream silent for longer than
+// this is treated as dead and reopened: a proxy can keep the browser's side
+// open after the backend has gone (found by the browser E2E).
+const STALE_MS = 25000;
+const WATCHDOG_MS = 5000;
+const REOPEN_MIN_MS = 1000;
+const REOPEN_MAX_MS = 30000;
 const STREAM_URL = "/api/agent-sessions/stream";
 
 export type LiveStatus = "connecting" | "live" | "reconnecting";
@@ -57,6 +68,10 @@ export class LiveEvents {
   private channel: BroadcastChannel | null = null;
   private source: EventSource | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  private reopenDelay = REOPEN_MIN_MS;
+  private lastHeard = 0;
   private leaseTimer: ReturnType<typeof setInterval> | null = null;
   private releaseLock: (() => void) | null = null;
   private leader = false;
@@ -162,6 +177,9 @@ export class LiveEvents {
     if (this.leader || this.stopped) return;
     this.leader = true;
     this.openStream();
+    this.watchdogTimer = setInterval(() => {
+      if (this.source && Date.now() - this.lastHeard > STALE_MS) this.streamLost();
+    }, WATCHDOG_MS);
   }
 
   private resign(): void {
@@ -170,6 +188,10 @@ export class LiveEvents {
     this.source?.close();
     this.source = null;
     this.stopPolling();
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = null;
+    if (this.reopenTimer) clearTimeout(this.reopenTimer);
+    this.reopenTimer = null;
     this.releaseLock?.();
     this.releaseLock = null;
     try {
@@ -180,22 +202,53 @@ export class LiveEvents {
   }
 
   private openStream(): void {
-    this.setStatus("connecting");
+    if (this.status !== "reconnecting") this.setStatus("connecting");
+    this.source?.close();
     const source = new EventSource(STREAM_URL, { withCredentials: true });
     this.source = source;
+    this.lastHeard = Date.now();
+    const heard = () => {
+      if (this.source === source) this.lastHeard = Date.now();
+    };
     source.addEventListener("ready", () => {
+      heard();
+      this.reopenDelay = REOPEN_MIN_MS;
       this.stopPolling();
       this.setStatus("live");
       this.resync();
     });
+    source.addEventListener("ping", heard);
     for (const kind of ["grant", "event", "session", "token"] as const) {
-      source.addEventListener(kind, (e) => this.onServerMessage(kind, (e as MessageEvent<string>).data));
+      source.addEventListener(kind, (e) => {
+        heard();
+        this.onServerMessage(kind, (e as MessageEvent<string>).data);
+      });
     }
     source.addEventListener("error", () => {
-      // EventSource reconnects by itself; until it does, only the leader polls.
-      this.setStatus("reconnecting");
-      this.startPolling();
+      if (this.source !== source) return;
+      // A network drop retries by itself; an HTTP error closes the stream
+      // for good, so the leader reopens it. Until then, only it polls.
+      if (source.readyState === EventSource.CLOSED) this.streamLost();
+      else {
+        this.setStatus("reconnecting");
+        this.startPolling();
+      }
     });
+  }
+
+  /** Closes a dead or silent stream and reopens it after a backoff. */
+  private streamLost(): void {
+    this.source?.close();
+    this.source = null;
+    this.setStatus("reconnecting");
+    this.startPolling();
+    if (this.reopenTimer || !this.leader || this.stopped) return;
+    const delay = this.reopenDelay;
+    this.reopenDelay = Math.min(delay * 2, REOPEN_MAX_MS);
+    this.reopenTimer = setTimeout(() => {
+      this.reopenTimer = null;
+      if (this.leader && !this.stopped) this.openStream();
+    }, delay);
   }
 
   private onServerMessage(kind: "grant" | "event" | "session" | "token", raw: string): void {
@@ -237,9 +290,11 @@ export class LiveEvents {
     if (!this.leader) return;
     try {
       const grants = await agentSessionsApi.pendingGrants();
-      this.broadcast({ type: "pending", grants });
+      // Before broadcasting: delivering the queue to this tab marks every
+      // grant as known, which left nothing to notify about (found by the
+      // browser E2E).
       const fresh = grants.filter((g) => !this.knownPending.has(g.id));
-      this.knownPending = new Set(grants.map((g) => g.id));
+      this.broadcast({ type: "pending", grants });
       if (fresh.length) notifyNewRequests(fresh);
     } catch {
       // Next resync or poll tries again.

@@ -6,6 +6,7 @@ and the live stream. Every route needs the logged-in browser session
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterable
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -38,18 +39,30 @@ def _no_transform(response: Response) -> None:
     response.headers["Cache-Control"] = "no-cache, no-transform"
 
 
+# A named event the page can see (keep-alive comments are invisible to
+# EventSource): the client's watchdog reopens a stream that has gone silent,
+# which is what a proxy that keeps the browser side open after the backend
+# died looks like (found by the browser E2E). Keep it well under the
+# client's STALE_MS in frontend/features/agent-sessions/live-events.ts.
+PING_SECONDS = 10.0
+
+
 @router.get("/stream", response_class=EventSourceResponse, dependencies=[Depends(_no_transform)])
 async def stream(request: Request) -> AsyncIterable[ServerSentEvent]:
     """Live updates for the browser's one shared connection (D28). The first
     event, ``ready``, tells the client the subscription is open, so it can
     refetch the pending queue and the open timeline without a gap (D29, D32).
     Messages carry ids and states only; the client fetches details. FastAPI
-    sends a keep-alive comment when the stream is idle (D1: heartbeat at least
-    every 30 seconds)."""
+    sends keep-alive comments, and a ``ping`` event goes out after
+    PING_SECONDS of silence (D1: heartbeat at least every 30 seconds)."""
     async with agent_sessions.subscribe() as queue:
         yield ServerSentEvent(event="ready", data={}, retry=3000)
         while not await request.is_disconnected():
-            message = await queue.get()
+            try:
+                message = await asyncio.wait_for(queue.get(), timeout=PING_SECONDS)
+            except TimeoutError:
+                yield ServerSentEvent(event="ping", data={})
+                continue
             if (
                 message is None
             ):  # fell too far behind: end; the client reconnects and resyncs

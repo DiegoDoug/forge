@@ -359,6 +359,21 @@ def test_agent_access_says_why_it_is_unavailable(client):
     assert "abc" not in view["unavailable_reason"]
 
 
+def test_an_idle_stream_sends_a_ping_the_page_can_see(client, monkeypatch):
+    """Keep-alive comments are invisible to EventSource; the client watchdog
+    needs a named event to tell a silent stream from a dead one."""
+    from app.api.routes import agent_sessions as routes
+
+    monkeypatch.setattr(routes, "PING_SECONDS", 0.05)
+    with client.stream("GET", "/api/agent-sessions/stream") as stream:
+        lines = []
+        for line in stream.iter_lines():
+            lines.append(line)
+            if line == "event: ping":
+                break
+    assert lines[0] == "event: ready" and "event: ping" in lines
+
+
 def test_the_stream_says_ready_then_carries_grant_events(client, agent):
     with client.stream("GET", "/api/agent-sessions/stream") as stream:
         assert stream.headers["content-type"].startswith("text/event-stream")
