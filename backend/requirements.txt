@@ -49,3 +49,7 @@ mcp>=2.1,<3
 # Agent Sessions call-through (forge_http_call): the broker's outbound HTTPS
 # transport, app/services/agent_sessions/_http.py (eng review F1). Was dev-only.
 httpx>=0.27,<1
+# Decodes Brotli responses before the broker scrubs them: Forge advertises
+# "Accept-Encoding: gzip, deflate, br" (eng review D15), so it must read br
+# (app/services/agent_sessions/_scrub.py).
+brotli>=1.1,<2
