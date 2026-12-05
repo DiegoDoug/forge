@@ -92,7 +92,7 @@ A `.forge.toml` in each repo names its Forge project and needed secrets; a Claud
   - Query-parameter placement is **not supported in v1** (it puts the key in URLs, which end up in logs).
   - Only secrets with a non-null `project_id` can be agent-enabled.
   - Only secrets whose value is at least 16 characters can be agent-enabled (eng review D9), so redaction never hits ordinary response text; the Secrets UI says why.
-- **AgentEvent** — the timeline. One row per session action: `session_bound`, `grant_requested/approved/denied/expired/revoked`, `http_call` (method, host, path **without query string**, status code, duration — never headers, query strings or bodies), `memory_written`, `prompt_fetched`, `search`. Stored in its own `agent_events` table, indexed by `(session_id, created_at, id)` so the timeline pages by keyset (eng review D7; composite index from the re-run, finding 6). `activity_log` is unchanged and keeps recording entity changes for the Workbench feed; it is not the timeline.
+- **AgentEvent** — the timeline. One row per session action: `session_bound`, `grant_requested/approved/denied/expired/revoked`, `http_call` (method, host, path **without query string**, status code, duration — never headers, query strings or bodies), `memory_written`, `prompt_fetched`, `search`. Stored in its own `agent_events` table, with a `seq` INTEGER assigned inside the write transaction (SQLite's single writer makes it follow commit order) and indexed by `(session_id, seq)`, so the timeline pages and catches up by `seq` without skipping late-committing events (eng review D7; finding 6; D34). `activity_log` is unchanged and keeps recording entity changes for the Workbench feed; it is not the timeline.
 
 ### Invariants (each one gets a test)
 
@@ -134,7 +134,7 @@ A `.forge.toml` in each repo names its Forge project and needed secrets; a Claud
 
 Secrets and prompts are always addressed **by id**; names are display-only (they are not unique in the schema). Scopes: the four secret tools need `forge:secrets`; the others need `forge:read`. All new tools need a project-bound token.
 
-- **Sessions are created automatically:** the first call of any tool by a project-bound token with no live session creates one (`client_name` = "unknown" until set). After End session, the next tool call creates a fresh session with no grants. **Paused tokens (eng review D27):** after "Deny & end session", the token is paused (`mcp_tokens.paused_at`); while paused, the check where a session would be auto-created refuses every call with `[agent_paused]`, until the user clicks "Resume agent" on the session page. The token and the client's config stay valid. Every grant and AgentEvent therefore always has a session. **A token has at most one live session, shared by all its connections**: two clients on the same token share one session, its grants and its timeline. The token-creation UI recommends one token per client.
+- **Sessions are created automatically:** the first call of any tool by a project-bound token with no live session creates one (`client_name` = "unknown" until set). After End session, the next tool call creates a fresh session with no grants. **Paused tokens (eng review D27):** after "Deny & end session", the token is paused (`mcp_tokens.paused_at`); while paused, the check where a session would be auto-created refuses every call with `[agent_paused]`, until the user clicks "Resume agent" on the session page. The token and the client's config stay valid. A paused token shows a "Paused" badge with Resume agent on the MCP tokens page, and its last session is pinned in a PAUSED group above RECENT in the session list (eng review D33). Every grant and AgentEvent therefore always has a session. **A token has at most one live session, shared by all its connections**: two clients on the same token share one session, its grants and its timeline. The token-creation UI recommends one token per client.
 - `forge_start_session(client_name)` → optional; sets `client_name` on the live session (creating it if needed) and returns session id + the token's project + context summary (counts of grantable secrets, memories, prompts).
 - `forge_list_grantable_secrets()` → id, name, allowed hosts, auth style. **Never values, and never the secret's encrypted metadata** (username / url / notes). `forge:secrets`.
 - `forge_request_secret(secret_id, method, host, reason)` → grant id + status (`approved` immediately if a live grant with the same scope exists). `forge:secrets`.
@@ -147,7 +147,7 @@ Secrets and prompts are always addressed **by id**; names are display-only (they
 ### UI (v1)
 
 - **Agent Sessions page** (new nav entry in `frontend/lib/nav-registry.ts`): a list of live and recent sessions; the detail view is the live timeline + an "Active grants" card (with Revoke) + a "Project context" card.
-- **Older timeline events (design review 7B):** the newest 50 events load first. A "Load 50 older" button at the bottom pages backwards with a cursor on (created_at, id), while live events keep arriving at the top. Each time the live stream (re)connects, the page fetches events newer than the newest one shown (`after` cursor) and merges them by id, so the timeline has no gaps (eng review D29).
+- **Older timeline events (design review 7B):** the newest 50 events load first. A "Load 50 older" button at the bottom pages backwards with a cursor on `seq` (D34), while live events keep arriving at the top. Each time the live stream (re)connects, the page fetches events newer than the newest one shown (`after` cursor) and merges them by id, so the timeline has no gaps (eng review D29).
 - **Liveness and timeline rows (design review 4B):** liveness is a static dot plus text, "Live · last activity 12s ago" (no pulsing). Each timeline row is a log line: time in Geist Mono with tabular numerals (`.data-meta`), an event label as `StatusBadge` text + 14px lucide icon, a one-line summary (`.data-primary`), and secrets as a 🔒 chip in mono. New rows appear with a 150ms ease-out fade, or no animation under `prefers-reduced-motion`. No letter-in-circle icon tiles.
 - **Project context (design review 4A):** no card. One muted line under the session title: "<project> · N grantable secrets · N memories · N prompts", each count a link to its filtered list. The right rail holds only Active grants.
 - **Agent Sessions page structure (design review 1C):** at ≥1024px, two panes: the left list shows live sessions pinned on top, then recent ones; the right pane shows the selected session's timeline with the grants rail. Each session has its own URL, `/agent-sessions/[id]`. Below 1024px, the list page pushes to a full-width detail page.
@@ -168,17 +168,17 @@ Secrets and prompts are always addressed **by id**; names are display-only (they
 - **Browser notifications (design review 7A):** never requested on page load. After the first project-bound token is created, an inline prompt asks "Get a browser notification when an agent asks for a key?" with Enable / Not now. A matching toggle lives in Settings.
 - **Several pending requests (design review 1B):** the card shows one request at a time, oldest first, with "1 of 3" and previous/next controls; deciding one reveals the next. The same pending count appears as a badge on the Agent Sessions nav item.
 - **Backend contract for the approval card and timeline (eng review re-run, findings 4–8; necessary implementation of 1B, 2A, 3A, 7A and 7B):**
-  - `GET /api/agent-sessions/pending-grants` returns every pending request across projects, oldest first by `(requested_at, id)`; it fills the card queue and the nav badge on page load, and SSE keeps them current.
+  - `GET /api/agent-sessions/pending-grants` returns every pending request across projects, oldest first by `(requested_at, id)`; it fills the card queue and the nav badge on page load, and SSE keeps them current. On every (re)connect and after a leader hand-off, the leader fetches it again, replaces the queue and badge, and relays the result to the other tabs, so a request sent during a drop is never missed (eng review D32).
   - Every decision (Allow, Deny only, Deny & end session, revoke) is a conditional update `WHERE status = 'pending'`; a lost race (another tab, the session page, the expiry sweeper) returns 409 `already_decided` with the current state, and the card shows it ("Expired" + Dismiss, or the other tab's decision).
-  - `POST /api/agent-sessions/grants/{id}/deny-and-end` runs in one `BEGIN IMMEDIATE` transaction: deny this and every other pending request of the session, end the session, revoke its grants, pause the token (D27), write the events, then publish on the bus after commit. `POST /api/agent-sessions/tokens/{id}/resume` clears the pause.
-  - `GET /api/agent-sessions/{id}/events?before=<cursor>|after=<cursor>&limit=50` with the cursor on `(created_at, id)`; the client merges live and fetched events by `id`.
+  - `POST /api/agent-sessions/grants/{id}/deny-and-end` runs in one `BEGIN IMMEDIATE` transaction: deny this and every other pending request of the session, end the session, revoke its grants, pause the token (D27), write the events, then publish on the bus after commit. Only the denial of each request uses the `status = 'pending'` guard; ending the session, revoking grants and pausing the token happen whatever state the clicked request is in, so the brake works on an expired card too, which keeps the button (eng review D31). `POST /api/agent-sessions/tokens/{id}/resume` clears the pause.
+  - `GET /api/agent-sessions/{id}/events?before=<seq>|after=<seq>&limit=50` with the cursor on `seq` (D34); the client merges live and fetched events by `id`.
   - Browser notifications use `tag = grant id`, carry the same fixed text as the screen-reader announcement (never the agent's reason), and the Enable / Not now choice and the Settings toggle are stored per browser in `localStorage`. They fire only while a Forge tab is open.
 - **Approval request**: a real-time overlay anywhere in the app, plus an optional browser notification so the request is seen when Forge isn't the active tab. It shows client, project, secret name, method + host, the agent's reason (marked as agent-supplied), past-use count, a duration choice (5 min / 15 min / 1 hour), Deny / Allow.
 - **Where Agent access lives (design review 7C):** its own "Agent access" section in the secret detail sheet (`frontend/features/secrets/secret-detail-sheet.tsx`), not in the create/edit dialog. The section holds a Switch (off by default), allowed hosts, auth style (plus header name, or basic role and username), the key-minting warning, and a "Recent agent use" list. It is disabled, with the reason shown, when the secret has no project or is under 16 characters.
 - **Secrets page**: per-secret "Agent access" settings — allowed hosts, auth style (and header name / basic role) — off by default, only for secrets that belong to a project.
 - **MCP token creation**: choose a project (recommended) to make a project-bound token; `forge:secrets` only offered for project-bound tokens.
 - **Session controls**: "End session" and "Revoke token" as separate, clearly labeled actions.
-- Real-time delivery: Server-Sent Events from the backend; polling fallback. **One stream per browser (eng review D28):** Forge is served over HTTP/1.1, where browsers allow about 6 connections per host, so tabs must not each hold a stream. The tab holding a Web Lock opens the SSE stream and relays events to the other tabs over BroadcastChannel; when it closes, another tab takes the lock and reconnects. Only that tab raises browser notifications. The SSE route gets its own `docker/nginx.conf` location with `proxy_http_version 1.1`, `proxy_buffering off` and a longer `proxy_read_timeout`, and the server sends a heartbeat at least every 30 seconds.
+- Real-time delivery: Server-Sent Events from the backend; polling fallback. **One stream per browser (eng review D28):** Forge is served over HTTP/1.1, where browsers allow about 6 connections per host, so tabs must not each hold a stream. The tab holding a Web Lock opens the SSE stream and relays events to the other tabs over BroadcastChannel; when it closes, another tab takes the lock and reconnects. Only that tab raises browser notifications. While the stream is down, only the leader polls (pending requests and the open timeline, every 5s) and relays the results (eng review D35). Web Locks exists only on HTTPS or localhost, so on a plain-HTTP LAN origin the leader is elected with BroadcastChannel plus a `localStorage` lease (renewed every 2s, taken over after 6s of silence) (eng review D30). Browser notifications likewise need a secure context: on plain HTTP the 7A prompt and toggle are hidden and Settings says "Browser notifications need HTTPS or localhost". The SSE route gets its own `docker/nginx.conf` location with `proxy_http_version 1.1`, `proxy_buffering off` and a longer `proxy_read_timeout`, and the server sends a heartbeat at least every 30 seconds.
 - Wireframe: `~/.gstack/projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-sketch-20261205-031951.png` (gstack state directory, not the repository) (rough layout; visual design to come from /plan-design-review).
 
 States to design: no sessions yet (show the MCP setup snippet), agent disconnected, grant expired mid-task, denied request, secret not agent-enabled, approval waiting while the user is away.
@@ -1588,7 +1588,7 @@ Scope Challenge result: scope accepted as-is (no cuts). Decisions D27–D29 appr
 - [INFORMATIONAL] (confidence: 8/10) docs/designs/agent-home-base.md:169 — pending-grants list endpoint (finding 4). Carried (1B).
 - [INFORMATIONAL] (confidence: 8/10) docs/designs/agent-home-base.md:204 — conditional decisions, 409 `already_decided`, deny-and-end in one transaction (finding 5). Carried (2A, 3A).
 - Design-twice: no new module, service or package; the additions are routes in the planned `agent_sessions` routes file and one frontend module (`live-events.ts`), so a second shape is not needed. Red flags: `live-events.ts` must be the only place that opens an `EventSource` (flag 6, two ways to do one task); T9 adds a lint/grep check that fails on any other `EventSource` in `frontend/`.
-- Production failure per new path: lock-holding tab is frozen by the browser (background throttling) → others see no events; covered by D1's polling fallback, which each non-leader tab runs at 5s when no relayed event or heartbeat arrives for 45s.
+- Production failure per new path: lock-holding tab is frozen by the browser (background throttling) → others see no events; with Web Locks, Chrome does not freeze a tab that holds a lock [estimated, browser documentation]; with the lease (D30), a leader that stops renewing for 6s loses leadership and another tab takes over; during an outage only the leader polls (D35).
 
 Dispositions: 1 accepted (D27); 2 accepted (D28); 4 and 5 carried; red-flag check carried into T9.
 
@@ -1638,17 +1638,372 @@ Dispositions: all gaps carried as required proof of approved decisions.
 
 Dispositions: 6 carried.
 
+## Outside voice (re-run, Claude subagent, native fallback)
+
+Codex is not installed (`CODEX_MODE: not_installed`); a native Plan subagent reviewed the UI section and this re-run within the 5-minute limit. Six findings (3 High, 2 Medium, 1 Low), VERDICT: FINDINGS. Evidence for O1 checked: `docker-compose.yml:34` publishes `${FORGE_PORT:-8585}:80` on all interfaces; `docs/Deployment.md:49-50` names plain-HTTP LAN use as the common case.
+
+Factual correction (no question, the API is absent): `Notification` exists only in secure contexts, so the 7A Enable prompt and Settings toggle are shown only when `window.isSecureContext`; otherwise the Settings row reads "Browser notifications need HTTPS or localhost".
+
+### R26: Live updates when Web Locks is unavailable (O1)
+Finding: O1, High, docs/designs/agent-home-base.md (D28 bullet) + docker-compose.yml:34, outside voice
+Plan baseline: D28 approved: Web Lock holder opens the SSE stream, relays over BroadcastChannel.
+Runtime evidence: `navigator.locks` is secure-context only; default Forge is plain HTTP on the LAN (docker-compose.yml:34, docs/Deployment.md:49-50).
+Comparison grid:
+
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R26 leader election without `navigator.locks` | undefined: no tab may hold the stream | BroadcastChannel + `localStorage` lease (leader renews every 2s, others take over after 6s) used when `navigator.locks` is missing; Web Locks used otherwise | unchanged (Web Locks only) | investigate ≤1h on a LAN HTTP origin, then ask again; D28 unchanged meanwhile | deferred; D28 unchanged |
+| Test | — | two-tab Playwright test on a non-localhost HTTP origin | none | none | none |
+
+Question D30:
+D30 — How should tabs share one live connection when the browser has no Web Locks (plain HTTP on the LAN)?
+
+Project: Forge, Agent Sessions v1 (eng re-run, outside voice).
+
+ELI10: The plan picks one "leader" tab using a browser feature called Web Locks. Browsers only offer it on HTTPS or localhost. Forge usually runs as plain http://<lan-ip>:8585, where that feature doesn't exist, so no tab becomes leader and no tab gets live approval requests.
+
+Stakes: on the default LAN install the approval card would never appear live; agents' requests expire unseen.
+
+Recommendation: A because a localStorage lease works on any origin and keeps D28's one-connection benefit exactly where it matters (HTTP/1.1 LAN installs).
+
+Pros / cons:
+A) Apply: lease fallback — ✅ works on every origin; ✅ keeps D28; ❌ ~40 more lines and a lease test.
+B) Keep current — ✅ no work; ❌ LAN installs get no live updates.
+C) Investigate first — ✅ confirms on a real LAN origin; ❌ delays the fix.
+D) Defer — ❌ ships the broken default.
+
+Net: A is the only option that makes D28 work on the default install.
+Header: No Web Locks
+Options:
+A) Apply this change (recommended)
+When navigator.locks is missing, elect the leader with BroadcastChannel plus a localStorage lease (renewed every 2s, taken over after 6s of silence); use Web Locks otherwise. Add a two-tab Playwright test on a non-localhost HTTP origin. Human ~3h / CC ~15min. Low upkeep.
+B) Keep this row's current value
+Web Locks only. No work. On plain-HTTP LAN installs no tab holds the stream, so no live updates.
+C) Investigate before choosing
+Spend up to 1h reproducing on a LAN HTTP origin, then ask again. D28 stays as approved and this fix stays pending.
+D) Defer this proposed change only
+Leave the row unresolved; D28 stays as approved; the gap stays open until revisited.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D30
+Accepted scope: When navigator.locks is missing, leader election uses BroadcastChannel + localStorage lease (renew 2s, take over after 6s); Web Locks otherwise; two-tab Playwright test on a non-localhost HTTP origin
+History: none
+
+### R27: Deny & end session when the grant is no longer pending (O2)
+Finding: O2, High, docs/designs/agent-home-base.md (backend contract bullet, deny-and-end), outside voice
+Plan baseline: D27 approved (pause on Deny & end session); carried finding 5: every decision is `WHERE status='pending'`, 409 `already_decided` on a lost race.
+Runtime evidence: not built; plan text applies the guard to the whole deny-and-end transaction.
+Comparison grid:
+
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R27 deny-and-end on an expired/decided grant | 409, session not ended, token not paused | the pending guard applies only to denying this grant; the session is ended, its grants revoked and the token paused regardless; the Expired card keeps "Deny & end session" | unchanged | investigate, then ask | deferred |
+
+Question D31:
+D31 — Should "Deny & end session" still stop the agent when the request already expired?
+
+Project: Forge, Agent Sessions v1 (eng re-run, outside voice).
+
+ELI10: If you look away, the request expires after 5 minutes. When you come back and hit "Deny & end session", the plan as written answers "already decided" and does nothing else: the session keeps running and the token isn't paused. The emergency brake fails exactly when you're late.
+
+Stakes: a suspicious agent keeps running after you pressed the brake.
+
+Recommendation: A because the stop part must not depend on the request's state.
+
+Pros / cons:
+A) Apply — ✅ the brake always works; ❌ a slightly different code path for this one route.
+B) Keep — ❌ brake fails on expired requests.
+C) Investigate — ❌ nothing to learn; the plan text is clear.
+D) Defer — ❌ ships the failure.
+
+Net: A is a small fix to a safety control.
+Header: Brake on 409
+Options:
+A) Apply this change (recommended)
+Only "deny this grant" uses the pending guard; ending the session, revoking its grants and pausing the token always happen. The Expired card keeps the Deny & end session button. One test: expire, then deny-and-end → session ended, token paused. Human ~1h / CC ~5min.
+B) Keep this row's current value
+Deny & end session on an expired or already-decided request returns 409 and stops nothing.
+C) Investigate before choosing
+Look into it further (≤30min) and ask again; the route stays as planned meanwhile.
+D) Defer this proposed change only
+Leave unresolved; route stays as planned.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D31
+Accepted scope: Pending guard applies only to denying this grant; ending the session, revoking its grants and pausing the token always happen; Expired card keeps Deny & end session; test: expire then deny-and-end → session ended, token paused
+History: none
+
+### R28: Refetch the pending queue on reconnect and hand-off (O3)
+Finding: O3, High, docs/designs/agent-home-base.md (backend contract bullet, pending-grants; D29), outside voice
+Plan baseline: carried finding 4 (pending-grants on page load, SSE keeps current); D29 refetches only timeline events.
+Runtime evidence: not built.
+Comparison grid:
+
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R28 queue/badge after a stream drop or leader hand-off | not refetched; missed requests never shown | the leader refetches `GET /pending-grants` on every (re)connect and after taking over, replaces the queue and relays it to other tabs | unchanged | investigate, then ask | deferred |
+
+Question D32:
+D32 — Should the approval queue be reloaded every time the live connection comes back?
+
+Project: Forge, Agent Sessions v1 (eng re-run, outside voice).
+
+ELI10: D29 makes the timeline catch up after a dropped connection, but the approval queue doesn't. If a new request arrives in those few seconds (or while a new tab takes over as leader), the card never shows it; the agent waits and the request expires.
+
+Stakes: requests silently missed; the agent stalls up to 5 minutes.
+
+Recommendation: A because it's one extra request on reconnect, reusing an endpoint that already exists.
+
+Pros / cons:
+A) Apply — ✅ no missed requests; ❌ one fetch per reconnect.
+B) Keep — ❌ requests can be missed.
+C) Investigate — ❌ adds delay; the gap is clear.
+D) Defer — ❌ ships the gap.
+
+Net: A closes the gap for one request.
+Header: Queue resync
+Options:
+A) Apply this change (recommended)
+On every (re)connect and after a leader hand-off, the leader fetches GET /pending-grants, replaces the queue and badge, and relays the result to other tabs. One reconnect test. Human ~1h / CC ~5min.
+B) Keep this row's current value
+Queue and badge rely on SSE only after page load; requests sent during a drop are not shown.
+C) Investigate before choosing
+Look into it further (≤30min) and ask again; behavior stays as planned meanwhile.
+D) Defer this proposed change only
+Leave unresolved; behavior stays as planned.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D32
+Accepted scope: On every (re)connect and after a leader hand-off the leader fetches GET /pending-grants, replaces queue and badge, relays to other tabs; one reconnect test
+History: none
+
+### R29: Where a paused token is shown and resumed (O4)
+Finding: O4, Medium, docs/designs/agent-home-base.md:137 and :165 (D27), outside voice
+Plan baseline: D27 approved: Resume agent on the session page.
+Runtime evidence: not built; the session is ended when the token is paused, so it sits under RECENT.
+Comparison grid:
+
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R29 where paused state + Resume appear | only the ended session's page | also on the MCP tokens page ("Paused" badge + Resume agent), and the paused token's last session is pinned in a PAUSED group above RECENT | unchanged | investigate, then ask | deferred |
+
+Question D33:
+D33 — Should a paused agent be easy to find and resume?
+
+Project: Forge, Agent Sessions v1 (eng re-run, outside voice).
+
+ELI10: After "Deny & end session", the token is paused, but Resume lives on the page of a session that has already ended and moved down to RECENT. Nothing else in Forge says the token is paused; the agent just keeps getting [agent_paused].
+
+Stakes: an accidental click quietly stops an agent and you have to hunt for why.
+
+Recommendation: A because the pause is a state on the token, so it should show wherever tokens and sessions are listed.
+
+Pros / cons:
+A) Apply — ✅ obvious paused state and one-click resume; ❌ a small extra group in the list and a badge on the tokens page.
+B) Keep — ❌ hard to find.
+C) Investigate — ❌ little to learn.
+D) Defer — ❌ leaves the confusion.
+
+Net: A is cheap and fixes discoverability.
+Header: Paused state
+Options:
+A) Apply this change (recommended)
+Show "Paused" + Resume agent on the MCP tokens page, and pin the paused token's last session in a PAUSED group above RECENT in the session list. Human ~2h / CC ~10min.
+B) Keep this row's current value
+Resume only on the ended session's page.
+C) Investigate before choosing
+Look into it further (≤30min) and ask again; D27 UI stays as approved meanwhile.
+D) Defer this proposed change only
+Leave unresolved; D27 UI stays as approved.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D33
+Accepted scope: Paused badge + Resume agent on the MCP tokens page; paused token's last session pinned in a PAUSED group above RECENT in the session list
+History: none
+
+### R30: Events committed out of created_at order (O5)
+Finding: O5, Medium, backend/app/models/base.py:11 (`return datetime.now(timezone.utc)`) and D29, outside voice
+Plan baseline: D29 approved: refetch events after the newest shown, merge by id.
+Runtime evidence: `utcnow()` is set in Python before commit (base.py:11); D5 writes run in separate short sessions, so commit order can differ from created_at order.
+Comparison grid:
+
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R30 ordering key for after-cursor and merge | (created_at, id) | `agent_events.seq` INTEGER assigned inside the write transaction (SQLite single writer makes it monotonic in commit order); `after`/`before` cursors and sort use `seq` | (created_at, id) | investigate, then ask | deferred |
+| Index (finding 6) | (session_id, created_at, id) | (session_id, seq) | (session_id, created_at, id) | unchanged | unchanged |
+
+Question D34:
+D34 — Should timeline events get a commit-ordered sequence number for paging and catch-up?
+
+Project: Forge, Agent Sessions v1 (eng re-run, outside voice).
+
+ELI10: Each event's timestamp is taken a moment before it's saved, and two saves can overlap. So an event can be saved after a newer-looking one. If the page catches up with "give me everything after the newest I have", it can skip that event forever, breaking D29's "no gaps" promise.
+
+Stakes: rare but silent holes in the record of what the agent did.
+
+Recommendation: A because a sequence number given inside the write (SQLite has one writer) is ordered by commit, so "after N" can never skip; it's simpler than time overlaps.
+
+Pros / cons:
+A) Apply: seq column — ✅ exact, no gaps; ✅ simpler cursors; ❌ one column and index change.
+B) Keep (created_at, id) — ❌ rare skipped events.
+C) Investigate — ❌ race is clear from the code.
+D) Defer — ❌ leaves the hole.
+
+Net: A makes the D29 guarantee true.
+Header: Event order
+Options:
+A) Apply this change (recommended)
+Add agent_events.seq (INTEGER) assigned inside the write transaction; before/after cursors and sorting use seq; index (session_id, seq) replaces (session_id, created_at, id). Test: concurrent writes, reconnect, nothing skipped. Human ~2h / CC ~10min.
+B) Keep this row's current value
+Cursor and sort on (created_at, id); a late-committing event can be skipped after a reconnect.
+C) Investigate before choosing
+Look into it further (≤1h) and ask again; cursors stay as planned meanwhile.
+D) Defer this proposed change only
+Leave unresolved; cursors stay as planned.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D34
+Accepted scope: agent_events.seq INTEGER assigned inside the write transaction; before/after cursors and sorting use seq; index (session_id, seq) replaces (session_id, created_at, id); test: concurrent writes + reconnect, nothing skipped
+History: none
+
+### R31: Who polls in the fallback (O6)
+Finding: O6, Low, docs/designs/agent-home-base.md:207 (2A "updates every 5s"), outside voice
+Plan baseline: D1 polling fallback; D28 one stream per browser.
+Runtime evidence: not built.
+Comparison grid:
+
+| Choice | Current | A | B | C | D |
+|---|---|---|---|---|---|
+| R31 polling during SSE outage | unspecified (every tab may poll) | only the leader polls (pending-grants + open timeline) every 5s and relays results; other tabs do nothing extra | unspecified | investigate, then ask | deferred |
+
+Question D35:
+D35 — During an outage, should only the leader tab poll?
+
+Project: Forge, Agent Sessions v1 (eng re-run, outside voice).
+
+ELI10: When the live connection is down, Forge falls back to asking every 5 seconds. The plan doesn't say which tabs ask. If every tab does, 10 tabs make 20 requests every 5 seconds, which is the same pile-up D28 avoided.
+
+Stakes: needless load and a return of the connection limit during outages.
+
+Recommendation: A because it matches D28: one tab talks to the server, others listen.
+
+Pros / cons:
+A) Apply — ✅ bounded load; ✅ consistent with D28; ❌ none notable.
+B) Keep unspecified — ❌ builders may poll per tab.
+C) Investigate — ❌ nothing to learn.
+D) Defer — ❌ leaves it open.
+
+Net: A writes down the obvious rule.
+Header: Fallback poll
+Options:
+A) Apply this change (recommended)
+Only the leader polls pending-grants and the open timeline every 5s during an outage and relays results over BroadcastChannel. Human ~30min / CC ~5min.
+B) Keep this row's current value
+Leave unspecified.
+C) Investigate before choosing
+Look into it further (≤30min) and ask again.
+D) Defer this proposed change only
+Leave unresolved.
+
+State: approved
+Actual answer: A) Apply this change (recommended) — user answer to D35
+Accepted scope: During an SSE outage only the leader polls pending-grants and the open timeline every 5s and relays results over BroadcastChannel
+History: none
+
+Cross-model tension: the native outside voice and this review agreed on the shape (pause, shared stream, refetch) and the reviewer found six gaps inside it; all six were put to the user (D30–D35) and accepted. No remaining disagreements.
+
+Approval readiness: PASS — R23 (D27 A), R24 (D28 A), R25 (D29 A), R26 (D30 A), R27 (D31 A), R28 (D32 A), R29 (D33 A), R30 (D34 A), R31 (D35 A); carried findings 4–8 cite approved design decisions 1B, 2A, 3A, 7A, 7B; notification secure-context rule is a factual correction.
+
+## Re-run TODO decisions
+None proposed. Web push with no Forge tab open is listed under NOT in scope instead of as a TODO, because v1 targets a developer with Forge open.
+
+## Re-run NOT in scope
+- Web push (service worker) notifications when no Forge tab is open: needs VAPID keys and HTTPS; v1 notifies only while a tab is open.
+- HTTP/2 or TLS in the default docker setup: D28/D30 make one connection per browser work on HTTP/1.1 instead.
+- Automatic resume of a paused token (timer): the user chose manual resume (D27).
+
+## Re-run what already exists
+- Session end, grant revoke, sweeper and SSE bus from the first review (T4, T8) carry deny-and-end, pause and resync; no new backend module.
+- `DataList`, `StatusBadge`, `EmptyState`, sonner and the MCP tokens page (`frontend/features/mcp-tokens/`) host the Paused state (D33).
+- BroadcastChannel, Web Locks, `localStorage` and `Notification` are browser built-ins; no new dependency.
+
+## Re-run diagram — live updates in one browser
+
+```
+ tab A (leader)                         tabs B, C …
+ ┌──────────────────────────┐           ┌───────────────────────────┐
+ │ navigator.locks ? lock   │           │ listen on BroadcastChannel│
+ │   : localStorage lease   │◀─ lease ─▶│ take over if lease stale  │
+ │ EventSource /api/…/stream│           │ (6s) or lock released     │
+ │  on open/reconnect:      │  relay    │                           │
+ │   GET pending-grants  ───┼──────────▶│ replace queue + badge     │
+ │   GET events?after=seq ──┼──────────▶│ merge by id, sort by seq  │
+ │  on event ───────────────┼──────────▶│ update card/timeline      │
+ │  stream down: poll 5s ───┼──────────▶│ (no own polling, D35)     │
+ │  Notification (secure    │           │                           │
+ │   context only, tag=id)  │           │                           │
+ └──────────────────────────┘           └───────────────────────────┘
+
+ Deny & end session (one BEGIN IMMEDIATE):
+   deny pending grants WHERE status='pending' ─┐
+   end session, revoke grants, set paused_at ──┴─▶ commit ─▶ publish
+   (stop steps run even if the clicked grant already expired, D31)
+```
+
+## Re-run failure modes
+
+| Path | Realistic failure | Handling / test | User sees |
+|---|---|---|---|
+| Leader election | LAN HTTP origin, no Web Locks | lease fallback (D30), LAN-origin two-tab test | live card works |
+| Reconnect | request sent during drop | pending-grants refetch (D32), test | card shows it |
+| Timeline catch-up | out-of-order commit | `seq` cursor (D34), concurrency test | complete timeline |
+| Deny & end | grant expired first | stop steps unconditional (D31), test | session ended, Paused |
+| Paused token | user forgets why agent stops | Paused badge + PAUSED group (D33); agent gets `[agent_paused]` | clear state + Resume |
+| Decision race | two tabs decide | 409 `already_decided` (finding 5), test | card shows real state |
+
+Critical gaps: 0.
+
+## Re-run parallelization
+Unchanged lanes from the first review, plus T12 in the frontend lane: Lane A backend (T2 → T4 → T7/T8), Lane B transport (T5, T6), Lane C frontend (T12 → T9) after T8's API shapes are fixed, docs T1 any time, tests T10 last. 3 parallel lanes, sequential inside each.
+
+## Re-run Implementation Tasks
+T1–T11 carried from the first run (updated titles in the task list: T2 adds `paused_at` and `seq`; T4 adds pause/resume, deny-and-end, conditional decisions; T7 adds `agent_paused`; T8 adds pending-grants, deny-and-end, resume and seq paging; T9 adds the queue and Paused UI; T10 adds the re-run backend tests). New:
+
+- [ ] **T12 (P1, human: ~1d / CC: ~30min)** — frontend/live-events — Shared live-events module: one SSE per browser (Web Locks, else `localStorage` lease), relay over BroadcastChannel, refetch pending-grants and events after `seq` on every (re)connect and hand-off, leader-only 5s polling, secure-context notifications tagged by grant id, the only `EventSource` in `frontend/`
+  - Surfaced by: D28, D29, D30, D32, D35; finding 7
+  - Files: frontend/features/agent-sessions/live-events.ts
+  - Verify: two-tab Playwright tests on localhost and on a non-localhost HTTP origin; grep check that no other file opens an EventSource
+
+## Re-run unresolved decisions
+None.
+
+## Re-run completion summary
+- Step 0: Scope Challenge — scope accepted as-is
+- Reality rows: 7/7 applicable rows emitted (PLAN_REALITY: complete), 0 unverified premises
+- Architecture Review: 5 issues found (2 decided: D27, D28; 3 carried/flagged)
+- Code Quality Review: 3 issues found (1 decided: D29; 2 carried)
+- Test Review: diagram produced, 17 gaps identified (all required proof of approved decisions; outside-voice decisions add 5 more cases to the test plan)
+- Performance Review: 1 issue found (carried; superseded by D34's seq index)
+- NOT in scope: written
+- What already exists: written
+- TODOS.md updates: 0 items proposed to user
+- Failure modes: 0 critical gaps flagged
+- Unresolved decisions: 0 in this review
+- Outside voice: codex not installed; native Claude Plan subagent completed (6 findings, all accepted as D30–D35); not counted as outside coverage
+- Parallelization: 3 lanes, 3 parallel / sequential within lanes
+- Lake Score: 9/9 = answers picking the complete option / answers scored
+
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
 |--------|---------|-----|------|--------|----------|
 | CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | — | — |
-| Outside Review | native Claude subagent (codex not installed), via `/plan-eng-review` | Independent 2nd opinion | 1 | unavailable (native fallback completed) | 11 findings, all accepted |
-| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN (mapped to approved tasks) | 47 issues, 0 critical gaps |
+| Outside Review | native Claude subagent (codex not installed), via `/plan-eng-review` | Independent 2nd opinion | 2 | unavailable (native fallback completed) | latest: 6 findings, all accepted (D30–D35) |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 2 | ISSUES OPEN (mapped to approved tasks) | 26 issues, 0 critical gaps |
 | Design Review | `/plan-design-review` | UI/UX gaps | 1 | CLEAR | score: 2/10 → 8/10, 13 decisions |
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
-- **OUTSIDE COVERAGE:** plan-review phase — codex not installed; native Claude subagent completed (11 findings), not counted as outside coverage. Design phase — outside design voices declined by the user (skipped).
+- **OUTSIDE COVERAGE:** plan-review phase (both eng runs): codex not installed; native Claude subagent completed (11 then 6 findings), not counted as outside coverage. Design phase: outside design voices declined by the user (skipped).
 - **VERDICT:** DESIGN CLEARED; Eng Review has open (mapped, approved) issues — eng review required.
 
 NO UNRESOLVED DECISIONS
