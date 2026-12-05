@@ -141,7 +141,7 @@ async def update_secret(session: AsyncSession, secret_id: str, data: SecretUpdat
     # D16: a move to another project, or a new value agents can't use, turns
     # agent access off and revokes the secret's live grants.
     moved = secret.project_id != project_before
-    unusable_value = data.value is not None and _agent_value_problem(data.value) is not None
+    unusable_value = data.value is not None and _agent_value_problem(secret, data.value) is not None
     if secret.agent_enabled and (moved or unusable_value):
         await _turn_off_agent_access(session, secret.id)
     return await _get_secret_or_404(session, secret.id)
@@ -166,7 +166,6 @@ async def delete_secret(session: AsyncSession, secret_id: str) -> None:
 # the vault (Invariant 7, enforced by the static isolation test). Nothing else
 # outside this module may import it.
 
-_AGENT_MIN_VALUE_LENGTH = 16
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 # Headers Forge sets or refuses itself (eng review D15); a secret can't be
 # attached under any of these names.
@@ -194,15 +193,18 @@ class InvalidAgentAccessError(AppError):
         super().__init__(message, status_code=400, code="invalid_agent_access")
 
 
-def _agent_value_problem(value: str) -> str | None:
-    """Why a value can't be sent by the broker, or None. At least 16
-    characters (D9, so redaction never hits ordinary text) and valid in an
-    HTTP header value (D14): no control characters."""
-    if len(value) < _AGENT_MIN_VALUE_LENGTH:
-        return f"Agents can only use secrets of at least {_AGENT_MIN_VALUE_LENGTH} characters"
-    if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in value):
-        return "This value contains characters that can't be sent in an HTTP header"
-    return None
+def _agent_value_problem(secret: Secret, value: str) -> str | None:
+    """Why the broker couldn't send this value with the secret's current agent
+    settings, or None: the transport's own header check (D9, D14)."""
+    from app.services.agent_sessions.service import agent_access_problem
+
+    return agent_access_problem(
+        value=value,
+        auth_style=secret.agent_auth_style,
+        auth_header=secret.agent_auth_header,
+        basic_role=secret.agent_basic_role,
+        basic_username=secret.agent_basic_username,
+    )
 
 
 async def decrypt_for_broker(session: AsyncSession, secret_id: str) -> str:
@@ -273,7 +275,13 @@ async def set_agent_access(session: AsyncSession, secret_id: str, data: AgentAcc
                 raise InvalidAgentAccessError("Add at least one allowed host")
             if data.auth_style is None:
                 raise InvalidAgentAccessError("Choose how the key is sent")
-            problem = _agent_value_problem(get_vault_crypto().decrypt_str(secret.encrypted_value))
+            problem = agent_sessions.agent_access_problem(
+                value=get_vault_crypto().decrypt_str(secret.encrypted_value),
+                auth_style=data.auth_style,
+                auth_header=(data.auth_header or "").strip() or None,
+                basic_role=data.basic_role,
+                basic_username=data.basic_username,
+            )
             if problem:
                 raise InvalidAgentAccessError(problem)
 

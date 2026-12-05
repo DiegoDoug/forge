@@ -35,6 +35,7 @@ from app.models.mcp_token import McpToken
 from app.models.secrets import Secret
 from app.services.secrets.service import decrypt_for_broker
 
+from . import _http
 from ._events import Message, bus, wait_for_grant_change
 # Re-exported: secrets.service and the tests use service.normalize_host and
 # service.InvalidRequestError; _http shares them without importing this module.
@@ -1155,3 +1156,32 @@ async def run_expiry_sweeper(
         except Exception:
             logger.exception("Agent grant expiry sweep failed")
         await asyncio.sleep(interval_seconds)
+
+
+def agent_access_problem(
+    *,
+    value: str,
+    auth_style: str | None,
+    auth_header: str | None = None,
+    basic_role: str | None = None,
+    basic_username: str | None = None,
+) -> str | None:
+    """Why the broker could not send ``value`` with these settings, or None.
+
+    The Secrets UI runs this when agent access is saved and when the value
+    changes; it is the same header check the transport applies before every
+    call (D9, D14), so a secret can't be turned on and then fail every call.
+    The message never includes the value."""
+    if len(value) < MIN_SECRET_LENGTH:
+        return f"Agents can only use secrets of at least {MIN_SECRET_LENGTH} characters"
+    config = _http.AuthConfig(
+        style=auth_style or "", header_name=auth_header, basic_role=basic_role, basic_username=basic_username
+    )
+    try:
+        _http.auth_header(config, value)
+    except _http.SecretNotSendableError:
+        return (
+            "This value can't be sent in an HTTP header with these settings: it must be visible ASCII "
+            "with no spaces at either end, and the header name and username must be valid"
+        )
+    return None

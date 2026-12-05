@@ -636,3 +636,38 @@ async def test_no_public_broker_result_contains_the_secret_value(sm):
         results.append(await broker.list_events(db, pending.session_id))
     results.append(await broker.grant_status(sm, token_id, pending.id))
     assert all(KEY not in repr(r) for r in results)
+
+
+# Saving agent access uses the transport's own header check (T5 report: the
+# rules used to differ, so a secret could be turned on and then fail every
+# call with not_grantable).
+@pytest.mark.parametrize(
+    ("value", "access"),
+    [
+        (KEY + " ", AgentAccessIn(enabled=True, allowed_hosts=["api.github.com"], auth_style="bearer")),
+        ("ключ-" + KEY, AgentAccessIn(enabled=True, allowed_hosts=["api.github.com"], auth_style="bearer")),
+        (
+            KEY,
+            AgentAccessIn(
+                enabled=True, allowed_hosts=["api.github.com"], auth_style="header", auth_header="Proxy-Foo"
+            ),
+        ),
+    ],
+    ids=["trailing-space", "non-ascii", "proxy-header-name"],
+)
+async def test_access_the_transport_would_refuse_cannot_be_turned_on(sm, value, access):
+    project_id = await _project(sm)
+    secret_id = await _secret(sm, project_id, value=value, enable=False)
+    async with sm() as db:
+        with pytest.raises(InvalidAgentAccessError) as exc:
+            await secrets_service.set_agent_access(db, secret_id, access)
+    assert value.strip() not in exc.value.message
+
+
+async def test_a_new_value_the_transport_would_refuse_turns_access_off(sm):
+    project_id, _, secret_id = await _setup(sm)
+    async with sm() as db:
+        await secrets_service.update_secret(db, secret_id, SecretUpdateIn(value=KEY + "\n"))
+    async with sm() as db:
+        secret = (await db.execute(select(Secret).where(Secret.id == secret_id))).scalar_one()
+    assert not secret.agent_enabled
