@@ -431,6 +431,9 @@ test("several tabs share one stream on a plain-HTTP LAN origin (lease)", async (
   await oneStreamAndTakeover(LAN_BASE);
 });
 
+// Regression: ISSUE-003 — a hidden leader with throttled timers lost the 6s lease: a second stream opened
+// Found by /qa on 2026-12-06
+// Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
 test("a leader tab whose timers are throttled keeps the stream on a LAN origin (lease)", async () => {
   if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
   await clearQueue();
@@ -470,6 +473,9 @@ test("a leader tab whose timers are throttled keeps the stream on a LAN origin (
   await context.close();
 });
 
+// Regression: ISSUE-002 — every copy button failed on plain HTTP, where navigator.clipboard is undefined
+// Found by /qa on 2026-12-06
+// Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
 test("copy buttons work on a plain-HTTP LAN origin (no Clipboard API)", async () => {
   if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
   const context = await newContext({}, LAN_BASE);

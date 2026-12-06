@@ -496,6 +496,9 @@ def test_a_paused_agent_is_refused_even_right_after_a_call(client, agent):
     _ok(client.post(f"/api/agent-sessions/tokens/{agent['token']['id']}/resume"), 204)
 
 
+# Regression: ISSUE-005 — the session page counted all secrets, not the grantable ones the agent sees
+# Found by /qa on 2026-12-06
+# Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
 def test_the_session_context_gives_the_counts_the_agent_gets(client, agent):
     """Design review 4A: the session page's project line and forge_start_session
     report the same grantable secrets / memories / prompts."""
