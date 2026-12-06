@@ -64,7 +64,15 @@ export const EVENTS_PAGE = 50;
 
 const base = "/api/agent-sessions";
 
+/** What the session's project offers its agent (design review 4A). */
+export interface SessionContext {
+  grantable_secrets: number;
+  memories: number;
+  prompts: number;
+}
+
 export const agentSessionsApi = {
+  context: (id: string) => api.get<SessionContext>(`${base}/${id}/context`),
   list: () => api.get<AgentSession[]>(base),
   get: (id: string) => api.get<AgentSession>(`${base}/${id}`),
   end: (id: string) => api.post<AgentSession>(`${base}/${id}/end`),
@@ -90,6 +98,7 @@ export const agentKeys = {
   sessions: ["agent-sessions", "list"] as const,
   session: (id: string) => ["agent-sessions", "session", id] as const,
   events: (id: string) => ["agent-sessions", "events", id] as const,
+  context: (id: string) => ["agent-sessions", "session", id, "context"] as const,
   grants: (id: string) => ["agent-sessions", "grants", id] as const,
   pending: ["agent-sessions", "pending"] as const,
 };

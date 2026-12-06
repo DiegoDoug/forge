@@ -494,3 +494,24 @@ def test_a_paused_agent_is_refused_even_right_after_a_call(client, agent):
     text, error = agent["tool"]("forge_get_project", {"project_id": project_id})
     assert error and "[agent_paused]" in text
     _ok(client.post(f"/api/agent-sessions/tokens/{agent['token']['id']}/resume"), 204)
+
+
+def test_the_session_context_gives_the_counts_the_agent_gets(client, agent):
+    """Design review 4A: the session page's project line and forge_start_session
+    report the same grantable secrets / memories / prompts."""
+    project_id = agent["project"]["id"]
+    _ok(
+        client.post(
+            "/api/secrets/secrets",
+            json={"name": "NOT_FOR_AGENTS", "value": "n" * 40, "project_id": project_id},
+        ),
+        201,
+    )
+    _ok(client.post("/api/notes", json={"title": "Decision: x", "content": "y", "project_id": project_id}), 201)
+    started, error = agent["tool"]("forge_start_session", {"client_name": "Claude Code"})
+    assert not error, started
+    context = _ok(client.get(f"/api/agent-sessions/{started['session_id']}/context"))
+    assert context == started["counts"]
+    assert context["grantable_secrets"] == 1
+    listed = {s["name"]: s["agent_enabled"] for s in _ok(client.get(f"/api/secrets/secrets?project_id={project_id}"))}
+    assert listed["NOT_FOR_AGENTS"] is False and listed["GITHUB_TOKEN"] is True

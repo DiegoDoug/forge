@@ -71,6 +71,8 @@ class SecretSummaryOut(BaseModel):
     project_id: str | None
     tags: list[TagOut]
     favorite: bool
+    # Whether agents may ask for it (Agent Sessions); never the settings.
+    agent_enabled: bool = False
     created_at: datetime
     updated_at: datetime
 

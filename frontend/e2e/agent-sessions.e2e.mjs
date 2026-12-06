@@ -250,6 +250,47 @@ test("a request that leaves the queue while the stream is down stays on screen, 
   await context.close();
 });
 
+// Regression: ISSUE-005 — the project line counted all secrets and linked every count to the project page
+// Found by /qa on 2026-12-06
+// Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
+test("the session's project line counts what the agent can use, each count linking to its list", async () => {
+  const w = await world();
+  // One more secret in the project, without agent access: not grantable.
+  await api("POST", "/api/secrets/secrets", {
+    name: `NOT_FOR_AGENTS_${worldCount}`,
+    type: "api_key",
+    value: "n".repeat(40),
+    project_id: w.project.id,
+  });
+  await api("POST", "/api/notes", { title: "Decision: e2e", content: "memo", project_id: w.project.id });
+  const reported = await w.agent.tool("forge_start_session", { client_name: "Claude Code" });
+  const context = await newContext();
+  const page = await openPage(context, `/agent-sessions/${w.sessionId}`);
+  const line = page.locator("p", { hasText: w.project.name }).filter({ has: page.locator("a") }).first();
+  await line.getByText(/grantable secret/).waitFor();
+  const text = (await line.innerText()).replace(/\s+/g, " ");
+  const { grantable_secrets: g, memories: m, prompts: p } = reported.counts;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  assert.equal(
+    text,
+    `${w.project.name} · ${plural(g, "grantable secret")} · ${m === 1 ? "1 memory" : `${m} memories`} · ${plural(p, "prompt")}`,
+    "same counts the agent gets from forge_start_session (design review 4A)",
+  );
+  const hrefs = await line.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
+  assert.deepEqual(hrefs.slice(1), [
+    `/secrets?project_id=${w.project.id}&agent=on`,
+    `/notes?project_id=${w.project.id}`,
+    `/prompt-studio?project_id=${w.project.id}`,
+  ]);
+
+  await line.getByRole("link", { name: /grantable secret/ }).click();
+  await page.waitForURL(/\/secrets\?/);
+  await page.getByText(w.secret.name).first().waitFor();
+  assert.equal(await page.getByText(`NOT_FOR_AGENTS_${worldCount}`).count(), 0, "the list shows only agent-enabled secrets");
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
 test("Deny & end session pauses the agent until Resume, which starts a new session", async () => {
   await clearQueue();
   const w = await world();
@@ -422,7 +463,12 @@ admin = await playwrightRequest.newContext({ baseURL: BASE });
 await unlock(admin);
 browser = await chromium.launch();
 let failed = 0;
+// FORGE_E2E_ONLY=<text> runs only the flows whose name contains it.
+const only = process.env.FORGE_E2E_ONLY ?? "";
+let ran = 0;
 for (const { name, fn } of tests) {
+  if (only && !name.includes(only)) continue;
+  ran += 1;
   const began = Date.now();
   try {
     const note = await fn();
@@ -434,5 +480,5 @@ for (const { name, fn } of tests) {
 }
 await browser.close();
 await admin.dispose();
-console.log(`\n${tests.length - failed} passed, ${failed} failed`);
+console.log(`\n${ran - failed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

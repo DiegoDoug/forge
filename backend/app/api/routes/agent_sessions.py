@@ -18,6 +18,7 @@ from app.schemas.agent_sessions import (
     AgentSessionOut,
     ApproveIn,
     GrantOut,
+    SessionContextOut,
 )
 from app.services.agent_sessions import service as agent_sessions
 from app.services.agent_sessions.service import EVENTS_PAGE_LIMIT
@@ -149,6 +150,15 @@ async def end_session(session_id: str, session: SessionDep) -> dict:
     """ "End session": ends it and revokes its grants; no pause."""
     ended = await agent_sessions.end_session(session, session_id)
     return (await agent_sessions.session_views(session, [ended]))[0]
+
+
+@router.get("/{session_id}/context", response_model=SessionContextOut)
+async def context(session_id: str, session: SessionDep) -> dict:
+    """The project line on the session page (design review 4A): the same
+    counts forge_start_session gives the agent (zeros once the project is
+    deleted: the session keeps its id)."""
+    info = await agent_sessions.get_session(session, session_id)
+    return await agent_sessions.project_context_counts(session, info.project_id)
 
 
 @router.get("/{session_id}/events", response_model=list[AgentEventOut])

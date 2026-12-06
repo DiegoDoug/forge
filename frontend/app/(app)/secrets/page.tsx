@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { KeyRound, Plus, Star } from "lucide-react";
+import { KeyRound, Plus, Star, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,8 @@ export default function SecretsPage() {
   const [folderId, setFolderId] = useState<string | null>(null);
   const [tagId, setTagId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(() => searchParams.get("project_id"));
+  // ?agent=on (from an agent session's project line): only secrets agents may ask for.
+  const [agentOnly, setAgentOnly] = useState(() => searchParams.get("agent") === "on");
   const [query, setQuery] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [editSecret, setEditSecret] = useState<SecretDetail | null>(null);
@@ -55,13 +57,17 @@ export default function SecretsPage() {
     setFormOpen(true);
   }
 
-  const secrets = useMemo(() => secretsQuery.data ?? [], [secretsQuery.data]);
-  const hasActiveFilters = Boolean(folderId || tagId || projectId || query);
+  const secrets = useMemo(() => {
+    const all = secretsQuery.data ?? [];
+    return agentOnly ? all.filter((s) => s.agent_enabled) : all;
+  }, [secretsQuery.data, agentOnly]);
+  const hasActiveFilters = Boolean(folderId || tagId || projectId || query || agentOnly);
 
   function clearFilters() {
     setFolderId(null);
     setTagId(null);
     setProjectId(null);
+    setAgentOnly(false);
     setQuery("");
   }
 
@@ -100,6 +106,12 @@ export default function SecretsPage() {
       <Toolbar>
         <SearchField value={query} onChange={setQuery} placeholder="Search secrets…" className="max-w-sm flex-1" />
         <ProjectPicker value={projectId} onChange={setProjectId} className="w-48" />
+        {agentOnly ? (
+          <Button variant="outline" size="sm" onClick={() => setAgentOnly(false)} aria-label="Show all secrets, not only agent access on">
+            Agent access on
+            <X className="h-3.5 w-3.5" aria-hidden />
+          </Button>
+        ) : null}
       </Toolbar>
 
       <div className="flex flex-col lg:flex-row">

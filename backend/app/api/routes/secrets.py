@@ -36,6 +36,7 @@ def _summary(secret) -> SecretSummaryOut:
         project_id=secret.project_id,
         tags=[TagOut(id=t.id, name=t.name, color=t.color) for t in secret.tags],
         favorite=secret.favorite,
+        agent_enabled=secret.agent_enabled,
         created_at=secret.created_at,
         updated_at=secret.updated_at,
     )

@@ -15,36 +15,47 @@ import { SessionLiveness } from "@/features/agent-sessions/sessions-list";
 import { SessionTimeline } from "@/features/agent-sessions/timeline";
 import { formatCountdown, parseServerTime, useNow } from "@/features/agent-sessions/time";
 import { mcpTokensApi } from "@/features/mcp-tokens/api";
-import { useProject } from "@/features/projects/api";
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-/** "<project> · N secrets · N notes · N prompts", each a link (design review 4A). */
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * "<project> · N grantable secrets · N memories · N prompts" (design review
+ * 4A): the counts forge_start_session gives the agent, each linking to that
+ * list filtered to the project.
+ */
 function ProjectContextLine({ session }: { session: AgentSession }) {
-  const project = useProject(session.project_name ? session.project_id : null).data;
+  const context = useQuery({
+    queryKey: agentKeys.context(session.id),
+    queryFn: () => agentSessionsApi.context(session.id),
+    enabled: Boolean(session.project_name),
+  }).data;
   if (!session.project_name) return <p className="data-meta">The project was deleted; the history is kept.</p>;
-  const href = `/projects/${session.project_id}`;
+  const project = encodeURIComponent(session.project_id);
   const link = "underline-offset-4 hover:text-foreground hover:underline";
   return (
     <p className="data-meta flex flex-wrap gap-x-1.5">
-      <Link href={href} className={link}>
+      <Link href={`/projects/${project}`} className={link}>
         {session.project_name}
       </Link>
-      {project ? (
+      {context ? (
         <>
           <span aria-hidden>·</span>
-          <Link href={href} className={link}>
-            {project.secret_count} secrets
+          <Link href={`/secrets?project_id=${project}&agent=on`} className={link}>
+            {plural(context.grantable_secrets, "grantable secret", "grantable secrets")}
           </Link>
           <span aria-hidden>·</span>
-          <Link href={href} className={link}>
-            {project.note_count} notes
+          <Link href={`/notes?project_id=${project}`} className={link}>
+            {plural(context.memories, "memory", "memories")}
           </Link>
           <span aria-hidden>·</span>
-          <Link href={href} className={link}>
-            {project.prompt_count} prompts
+          <Link href={`/prompt-studio?project_id=${project}`} className={link}>
+            {plural(context.prompts, "prompt", "prompts")}
           </Link>
         </>
       ) : null}

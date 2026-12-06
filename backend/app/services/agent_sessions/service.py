@@ -669,6 +669,36 @@ async def _check_grantable(
         raise NotGrantableError()
 
 
+def _is_grantable(secret: Secret) -> bool:
+    return bool(secret.agent_enabled and allowed_hosts(secret) and secret.agent_auth_style)
+
+
+async def project_context_counts(db: AsyncSession, project_id: str) -> dict[str, int]:
+    """What an agent bound to the project can use, by count (design review
+    4A): grantable secrets, memories (the project's notes, what
+    forge_capture_* writes and forge_search/forge_context read) and prompts.
+    One definition for forge_start_session and the session page."""
+    from app.models.note import Note
+    from app.models.prompt_studio import Prompt
+
+    secrets = (
+        await db.execute(
+            select(Secret).where(Secret.project_id == project_id, Secret.agent_enabled.is_(True))
+        )
+    ).scalars().all()
+    memories = (
+        await db.execute(select(func.count()).select_from(Note).where(Note.project_id == project_id))
+    ).scalar_one()
+    prompts = (
+        await db.execute(select(func.count()).select_from(Prompt).where(Prompt.project_id == project_id))
+    ).scalar_one()
+    return {
+        "grantable_secrets": sum(1 for s in secrets if _is_grantable(s)),
+        "memories": memories,
+        "prompts": prompts,
+    }
+
+
 async def list_grantable_secrets(
     db: AsyncSession, token_id: str
 ) -> list[GrantableSecret]:
@@ -698,7 +728,7 @@ async def list_grantable_secrets(
                 auth_style=s.agent_auth_style,
             )
             for s in secrets
-            if allowed_hosts(s) and s.agent_auth_style
+            if _is_grantable(s)
         ]
     return out
 

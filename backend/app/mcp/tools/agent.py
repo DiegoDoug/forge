@@ -69,18 +69,13 @@ def register(server: MCPServer) -> None:
             project_id = require_bound(scope)
             require_scope(scope, "forge:read")
             info = await agent_sessions.ensure_session(session, scope.token_id, client_name=client_name)
-            grantable = await agent_sessions.list_grantable_secrets(session, scope.token_id)
             project, counts = await projects_service.get_project(session, project_id)
             return {
                 "session_id": info.id,
                 "client_name": info.client_name,
                 "started_at": info.started_at,
                 "project": project_to_mcp_out(project, counts),
-                "counts": {
-                    "grantable_secrets": len(grantable),
-                    "memories": counts.note_count,
-                    "prompts": counts.prompt_count,
-                },
+                "counts": await agent_sessions.project_context_counts(session, project_id),
             }
 
     @server.tool(

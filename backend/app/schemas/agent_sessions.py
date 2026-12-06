@@ -84,3 +84,12 @@ class AgentUseOut(BaseModel):
     status_code: int | None
     outcome: str | None
     created_at: datetime
+
+
+class SessionContextOut(BaseModel):
+    """What the session's project offers its agent, by count (design review
+    4A; the same numbers as forge_start_session's ``counts``)."""
+
+    grantable_secrets: int
+    memories: int
+    prompts: int

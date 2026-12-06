@@ -39,6 +39,8 @@ export interface SecretSummary {
   project_id: string | null;
   tags: Tag[];
   favorite: boolean;
+  /** Agents may ask for it (Agent Sessions). */
+  agent_enabled: boolean;
   created_at: string;
   updated_at: string;
 }
