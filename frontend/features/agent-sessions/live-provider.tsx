@@ -13,6 +13,11 @@ interface LiveContext {
 
 const Context = createContext<LiveContext | null>(null);
 
+// Timeline events that change the sessions list's rows or groups; any other
+// event only moves a "last activity" time, so those refreshes are coalesced.
+const SESSION_LIST_EVENTS = new Set(["session_bound", "session_ended", "token_paused"]);
+const LIST_REFRESH_MS = 5000;
+
 /**
  * Wires the tab's shared live connection (T12) into react-query: the relayed
  * pending queue becomes query data (no fetch per tab, D35), and session,
@@ -27,7 +32,17 @@ export function AgentLiveProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!live) return;
     setStatus(live.status);
-    return live.subscribe((message) => {
+    let listTimer: ReturnType<typeof setTimeout> | null = null;
+    const refreshListNow = () => {
+      if (listTimer) clearTimeout(listTimer);
+      listTimer = null;
+      void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+    };
+    // An agent making many calls would otherwise refetch the list per call.
+    const refreshListSoon = () => {
+      listTimer ??= setTimeout(refreshListNow, LIST_REFRESH_MS);
+    };
+    const unsubscribe = live.subscribe((message) => {
       switch (message.type) {
         case "status":
           setStatus(message.status);
@@ -36,7 +51,7 @@ export function AgentLiveProvider({ children }: { children: React.ReactNode }) {
           queryClient.setQueryData<PendingGrant[]>(agentKeys.pending, message.grants);
           break;
         case "resync":
-          void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+          refreshListNow();
           void queryClient.invalidateQueries({ queryKey: ["agent-sessions", "session"] });
           void queryClient.invalidateQueries({ queryKey: ["agent-sessions", "grants"] });
           break;
@@ -45,17 +60,22 @@ export function AgentLiveProvider({ children }: { children: React.ReactNode }) {
           break;
         case "session":
         case "token":
-          void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+          refreshListNow();
           void queryClient.invalidateQueries({ queryKey: ["agent-sessions", "session"] });
           void queryClient.invalidateQueries({ queryKey: ["mcp-tokens"] });
           break;
         case "event":
           // New sessions and "last activity" times arrive as timeline
           // events; the open timeline fetches after its newest seq itself.
-          void queryClient.invalidateQueries({ queryKey: agentKeys.sessions });
+          if (SESSION_LIST_EVENTS.has(message.event_type)) refreshListNow();
+          else refreshListSoon();
           break;
       }
     });
+    return () => {
+      unsubscribe();
+      if (listTimer) clearTimeout(listTimer);
+    };
   }, [live, queryClient]);
 
   const value: LiveContext = {

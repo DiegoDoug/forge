@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Cookie, Depends
+from fastapi import Cookie, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -31,6 +31,37 @@ async def require_auth(
 
 
 AuthDep = Depends(require_auth)
+
+
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# What a browser sends for the app's own requests ("none": the user typed or
+# bookmarked the URL).
+_OWN_SITE = frozenset({"same-origin", "none"})
+
+
+class CrossSiteRequestError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "This request came from another site", status_code=403, code="cross_site_request"
+        )
+
+
+async def require_same_origin(request: Request) -> None:
+    """CSRF guard for state-changing routes that take no JSON body (Agent
+    Sessions' deny, deny & end, revoke, end and resume). JSON routes are
+    covered by their content type (docs/Security.md); a body-less POST is a
+    plain form post a browser sends without a preflight, and SameSite=Lax
+    still sends the cookie from another port on the same host. Browsers mark
+    every request with Sec-Fetch-Site; clients that send none (curl, scripts
+    holding the cookie) are not a browser being tricked and pass."""
+    if request.method not in _UNSAFE_METHODS:
+        return
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site.lower() not in _OWN_SITE:
+        raise CrossSiteRequestError()
+
+
+SameOriginDep = Depends(require_same_origin)
 
 
 def session_cookie_kwargs() -> dict:

@@ -290,6 +290,34 @@ async def test_agent_access_needs_a_project_a_long_value_and_valid_auth(sm):
                 await secrets_service.set_agent_access(db, secret_id, data)
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["Host", "Cookie", "Proxy-Anything", "X-Forwarded-For", "X-HTTP-Method-Override", "Forwarded"],
+)
+async def test_a_secret_header_forge_controls_is_refused_when_saved(sm, name):
+    """One rule for the header a key is sent under: the agent-access form
+    refuses exactly what the transport would refuse at call time, so a saved
+    setting never makes every call fail."""
+    from app.services.agent_sessions import _http
+
+    project_id = await _project(sm)
+    secret_id = await _secret(sm, project_id, enable=False)
+    async with sm() as db:
+        with pytest.raises(InvalidAgentAccessError):
+            await secrets_service.set_agent_access(
+                db,
+                secret_id,
+                AgentAccessIn(
+                    enabled=True,
+                    allowed_hosts=["api.github.com"],
+                    auth_style="header",
+                    auth_header=name,
+                ),
+            )
+    with pytest.raises(_http.SecretNotSendableError):
+        _http.auth_header(_http.AuthConfig(style="header", header_name=name), KEY)
+
+
 # ------------------------------------------------------------------- grants
 
 
@@ -487,6 +515,77 @@ async def test_deny_and_end_still_stops_the_agent_when_the_request_expired(sm):
             await broker.ensure_session(db, token_id)
 
 
+async def test_deny_and_end_on_an_old_session_still_ends_the_live_one(sm):
+    """Deny & end on a card whose session already ended (decided elsewhere)
+    must still stop the agent's current session and revoke its grants."""
+    _, token_id, secret_id = await _setup(sm)
+    old = await _request(sm, token_id, secret_id, method="GET")
+    async with sm() as db:
+        await broker.end_session(db, old.session_id)
+    new = await _request(sm, token_id, secret_id, method="POST")
+    assert new.session_id != old.session_id
+    async with sm() as db:
+        await broker.approve_grant(db, new.id, methods=["POST"], duration_minutes=60)
+
+    async with sm() as db:
+        await broker.deny_and_end(db, old.id)
+    async with sm() as db:
+        live = (
+            await db.execute(
+                select(AgentSession).where(AgentSession.id == new.session_id)
+            )
+        ).scalar_one()
+        status = (
+            await db.execute(select(SecretGrant.status).where(SecretGrant.id == new.id))
+        ).scalar_one()
+    assert live.ended_at is not None
+    assert status == GrantStatus.revoked
+
+    async with sm() as db:
+        await broker.resume_token(db, token_id)
+    async with sm() as db:
+        fresh = await broker.ensure_session(db, token_id)
+    assert fresh.id not in (old.session_id, new.session_id)
+
+
+@pytest.mark.parametrize("action", ["end_session", "deny_and_end", "agent_access_off"])
+async def test_closing_a_lapsed_request_records_it_as_expired(sm, action):
+    """A request past its 5-minute TTL that the sweeper hasn't reached yet
+    already expired: closing it must not relabel it as a denial."""
+    _, token_id, secret_id = await _setup(sm)
+    lapsed = await _request(sm, token_id, secret_id, method="GET")
+    await _age_grant(sm, lapsed.id, 6)
+    pending = await _request(sm, token_id, secret_id, method="POST")
+
+    async with sm() as db:
+        if action == "end_session":
+            await broker.end_session(db, lapsed.session_id)
+        elif action == "deny_and_end":
+            await broker.deny_and_end(db, pending.id)
+        else:
+            await secrets_service.set_agent_access(
+                db, secret_id, AgentAccessIn(enabled=False)
+            )
+    async with sm() as db:
+        by_id = {
+            g.id: g.status for g in (await db.execute(select(SecretGrant))).scalars()
+        }
+        types = [
+            e.type
+            for e in (
+                await db.execute(
+                    select(AgentEvent).where(AgentEvent.session_id == lapsed.session_id)
+                )
+            ).scalars()
+            if e.grant_id == lapsed.id
+        ]
+    assert by_id[lapsed.id] == GrantStatus.expired
+    assert by_id[pending.id] == GrantStatus.denied
+    assert "grant_denied" not in types and "grant_expired" in types
+    status = await broker.grant_status(sm, token_id, lapsed.id)
+    assert status.status == "expired"
+
+
 async def test_plain_end_session_never_pauses_the_token(sm):
     _, token_id, _ = await _setup(sm)
     async with sm() as db:
@@ -549,6 +648,32 @@ async def test_moving_or_shortening_a_secret_turns_off_access_and_revokes_grants
         not secrets[secret_id].agent_enabled and not secrets[short_secret].agent_enabled
     )
     assert grants[g1.id] == grants[g2.id] == GrantStatus.denied
+
+
+async def test_a_move_and_its_agent_access_shutoff_commit_together(sm, monkeypatch):
+    """D16: a secret is never agent-enabled in its new project, not even
+    between two commits. If turning access off fails, the move fails too."""
+    project_id, _, secret_id = await _setup(sm)
+    other = await _project(sm, "other")
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(broker, "revoke_grants_for_secret", fail)
+    async with sm() as db:
+        with pytest.raises(RuntimeError):
+            await secrets_service.update_secret(
+                db, secret_id, SecretUpdateIn(project_id=other, name="RENAMED")
+            )
+    async with sm() as db:
+        secret = (
+            await db.execute(select(Secret).where(Secret.id == secret_id))
+        ).scalar_one()
+    assert (secret.project_id, secret.agent_enabled, secret.name) == (
+        project_id,
+        True,
+        "GITHUB_TOKEN",
+    )
 
 
 async def test_removing_a_host_revokes_only_that_hosts_grants(sm):
@@ -687,3 +812,227 @@ async def test_a_new_value_the_transport_would_refuse_turns_access_off(sm):
     async with sm() as db:
         secret = (await db.execute(select(Secret).where(Secret.id == secret_id))).scalar_one()
     assert not secret.agent_enabled
+
+
+# ------------------------------------------------------------ backup -------
+
+
+async def test_backup_keeps_agent_access_settings_but_restores_them_off(sm):
+    """A backup carries each secret's agent access (hosts, how the key is
+    sent), but not its project, and agent access needs a project: a restore
+    brings the settings back turned off, for the user to turn on again."""
+    from app.services.settings import backup
+
+    _, _, secret_id = await _setup(sm)
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db,
+            secret_id,
+            AgentAccessIn(
+                enabled=True,
+                allowed_hosts=["api.github.com", "uploads.github.com"],
+                auth_style="header",
+                auth_header="X-Api-Key",
+            ),
+        )
+    async with sm() as db:
+        bundle = await backup.export_backup(db)
+    [exported] = [s for s in bundle["secrets"] if s["id"] == secret_id]
+    assert exported["agent_access"]["allowed_hosts"] == [
+        "api.github.com",
+        "uploads.github.com",
+    ]
+
+    async with sm() as db:
+        await backup.import_backup(db, bundle)
+        await db.commit()
+    async with sm() as db:
+        restored = (
+            await db.execute(select(Secret).where(Secret.id == secret_id))
+        ).scalar_one()
+    assert restored.agent_enabled is False
+    assert (restored.agent_auth_style, restored.agent_auth_header) == (
+        "header",
+        "X-Api-Key",
+    )
+    assert broker.allowed_hosts(restored) == ("api.github.com", "uploads.github.com")
+
+
+# --------------------------------------------------- bus after commit -------
+
+
+async def test_messages_are_published_only_after_the_commit(sm):
+    """A subscriber that reads the database on a message must see the new
+    state: nothing is on the bus while the transaction is open, and nothing
+    at all if it rolls back."""
+    _, token_id, secret_id = await _setup(sm)
+    async with broker.subscribe() as queue:
+        grant = await _request(sm, token_id, secret_id)
+        while not queue.empty():
+            queue.get_nowait()
+
+        # Rolled back: the decision's message never goes out.
+        async with sm() as db:
+            with pytest.raises(RuntimeError):
+                async with broker.write_transaction(db) as txn:
+                    txn.publish({"kind": "grant", "grant_id": grant.id, "status": "x"})
+                    raise RuntimeError("boom")
+        assert queue.empty()
+
+        # Committed: published after the commit, and the row is readable then.
+        seen_during = []
+        async with sm() as db:
+            async with broker.write_transaction(db) as txn:
+                await broker._close_live_grant(db, txn, await db.get(SecretGrant, grant.id), utcnow())
+                seen_during.append(queue.qsize())
+        assert seen_during == [0]
+        published = [await asyncio.wait_for(queue.get(), 1)]
+        while not queue.empty():
+            published.append(queue.get_nowait())
+        [message] = [m for m in published if m.get("kind") == "grant"]
+        assert message["grant_id"] == grant.id and message["status"] == "denied"
+        async with sm() as db:
+            assert (await db.get(SecretGrant, grant.id)).status == GrantStatus.denied
+
+
+# ------------------------------------------------------- state matrix -------
+# Rows the state-machines review found untested. A "lapsed" request is
+# pending past its 5-minute TTL that the sweeper hasn't reached yet.
+
+
+async def _in_state(sm, state):
+    project_id, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id, method="POST")
+    if state == "approved":
+        async with sm() as db:
+            await broker.approve_grant(db, grant.id, methods=["POST"], duration_minutes=15)
+    elif state == "lapsed":
+        await _age_grant(sm, grant.id, 6)
+    return project_id, token_id, secret_id, grant
+
+
+async def _grant_row(sm, grant_id):
+    async with sm() as db:
+        return await db.get(SecretGrant, grant_id)
+
+
+@pytest.mark.parametrize(
+    ("state", "action", "reported"),
+    [
+        ("pending", "revoke", "pending"),
+        ("lapsed", "approve", "expired"),
+        ("lapsed", "deny", "expired"),
+        ("lapsed", "revoke", "expired"),
+        ("approved", "approve", "approved"),
+        ("approved", "deny", "approved"),
+    ],
+)
+async def test_a_decision_on_the_wrong_state_reports_it_and_changes_nothing(
+    sm, state, action, reported
+):
+    _, _, _, grant = await _in_state(sm, state)
+    before = await _grant_row(sm, grant.id)
+    async with sm() as db:
+        with pytest.raises(broker.AlreadyDecidedError) as caught:
+            if action == "approve":
+                await broker.approve_grant(db, grant.id, methods=["POST"], duration_minutes=5)
+            elif action == "deny":
+                await broker.deny_grant(db, grant.id)
+            else:
+                await broker.revoke_grant(db, grant.id)
+    assert caught.value.current_status == reported
+    after = await _grant_row(sm, grant.id)
+    assert (after.status, after.decided_at, after.expires_at) == (
+        before.status,
+        before.decided_at,
+        before.expires_at,
+    )
+    async with sm() as db:
+        assert len((await db.execute(select(SecretGrant))).scalars().all()) == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "action", "expected"),
+    [
+        ("pending", "end_session", "denied"),
+        ("approved", "end_session", "revoked"),
+        ("pending", "token_revoked", "denied"),
+        ("approved", "token_revoked", "revoked"),
+        ("lapsed", "token_revoked", "expired"),
+        ("pending", "project_deleted", "denied"),
+        ("approved", "project_deleted", "revoked"),
+        ("lapsed", "project_deleted", "expired"),
+        ("approved", "agent_access_off", "revoked"),
+        ("approved", "secret_moved", "revoked"),
+        ("lapsed", "secret_moved", "expired"),
+    ],
+)
+async def test_a_lifecycle_change_closes_the_grant_as_its_state_requires(
+    sm, state, action, expected
+):
+    project_id, token_id, secret_id, grant = await _in_state(sm, state)
+    async with sm() as db:
+        if action == "end_session":
+            await broker.end_session(db, grant.session_id)
+        elif action == "token_revoked":
+            await tokens_service.revoke(db, token_id)
+        elif action == "project_deleted":
+            await projects_service.delete_project(db, project_id)
+        elif action == "agent_access_off":
+            await secrets_service.set_agent_access(db, secret_id, AgentAccessIn(enabled=False))
+        else:
+            other = await _project(sm, "elsewhere")
+            await secrets_service.update_secret(db, secret_id, SecretUpdateIn(project_id=other))
+    row = await _grant_row(sm, grant.id)
+    assert row.status == expected
+    async with sm() as db:
+        types = [
+            e.type
+            for e in (await db.execute(select(AgentEvent))).scalars()
+            if e.grant_id == grant.id
+        ]
+        session = await db.get(AgentSession, grant.session_id)
+    assert types[-1] == f"grant_{expected}"
+    if action in ("end_session", "token_revoked", "project_deleted"):
+        assert session.ended_at is not None
+    if action == "token_revoked":
+        assert session.revoked_at is not None
+
+
+async def test_deleting_a_secret_records_its_approved_grant_as_revoked(sm):
+    _, _, secret_id, grant = await _in_state(sm, "approved")
+    async with sm() as db:
+        await secrets_service.delete_secret(db, secret_id)
+    assert await _grant_row(sm, grant.id) is None
+    async with sm() as db:
+        types = [
+            e.type
+            for e in (await db.execute(select(AgentEvent))).scalars()
+            if e.grant_id == grant.id
+        ]
+    assert types[-1] == "grant_revoked"
+
+
+async def test_ending_an_ended_session_again_records_nothing(sm):
+    _, _, _, grant = await _in_state(sm, "pending")
+    async with sm() as db:
+        await broker.end_session(db, grant.session_id)
+    async with broker.subscribe() as queue:
+        async with sm() as db:
+            await broker.end_session(db, grant.session_id)
+        assert queue.empty()
+    async with sm() as db:
+        ended = [
+            e
+            for e in (await db.execute(select(AgentEvent))).scalars()
+            if e.type == "session_ended"
+        ]
+    assert len(ended) == 1
+
+
+async def test_resuming_a_token_that_is_not_paused_does_nothing(sm):
+    _, token_id, _, _ = await _in_state(sm, "pending")
+    async with broker.subscribe() as queue:
+        async with sm() as db:
+            await broker.resume_token(db, token_id)
+        assert queue.empty()

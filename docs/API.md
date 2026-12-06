@@ -17,9 +17,15 @@ full reference.
   { "error": { "code": "not_found", "message": "Secret not found", "details": null } }
   ```
   `code` is machine-readable (`not_found`, `unauthorized`, `setup_required`,
-  `conflict`, `validation_error`, `app_error`, `internal_error`,
-  `http_error`); `message` is human-readable; `details` is present for
-  validation errors (a list of Pydantic error objects).
+  `forbidden`, `conflict`, `validation_error`, `app_error`,
+  `internal_error`, `http_error`, plus feature codes such as
+  `already_decided` and `cross_site_request`); `message` is human-readable;
+  `details` is present for validation errors (a list of Pydantic error
+  objects) and for some feature errors (`already_decided` carries
+  `{"current_status": ...}`).
+- State-changing routes take JSON. The Agent Sessions routes that take no
+  body also refuse a browser request whose `Sec-Fetch-Site` isn't
+  `same-origin` (403 `cross_site_request`, see [Security.md](Security.md)).
 - List endpoints return arrays directly (not wrapped in `{data: [...]}`) —
   there's no pagination yet (see [Roadmap.md](Roadmap.md)).
 
@@ -29,7 +35,8 @@ full reference.
 |---|---|
 | `/health`, `/version`, `/system/status` | Unauthenticated health/version/storage info |
 | `/api/setup`, `/api/auth` | First-run setup, unlock/lock, session check, password change |
-| `/api/secrets` | Secrets, folders, tags, version history (`/api/vault` still resolves as a temporary compatibility alias, see [DecisionLog.md](DecisionLog.md)) |
+| `/api/secrets` | Secrets, folders, tags, version history (`/api/vault` still resolves as a temporary compatibility alias, see [DecisionLog.md](DecisionLog.md)); `GET`/`PUT /api/secrets/secrets/{id}/agent-access` reads and sets a secret's agent access (allowed hosts, how the key is sent, recent agent use, and `unavailable_reason` when it can't be turned on) |
+| `/api/agent-sessions` | Agent Sessions: sessions (live first) and one session's grants and timeline (`/{id}/events`, 50 per page, `before=<seq>` to page back, `after=<seq>` to catch up); the approval queue (`/pending-grants`) and decisions (`/grants/{id}/approve` with methods and 5/15/60 minutes, `/deny`, `/deny-and-end`, `/revoke`); `/{id}/end`; `/tokens/{id}/resume`; and `/stream`, one Server-Sent Events stream per browser (`ready`, `grant`, `event`, `session`, `token`, and a `ping` after 10s of silence). Messages carry ids and states only. |
 | `/api/generators` | Password/UUID/NanoID/random-bytes/API-key/JWT-secret generation, entropy estimate |
 | `/api/crypto` | Base64, hashing, AES-256-GCM, JWT decode/verify/build, RSA, ECDSA |
 | `/api/converters` | Cron expression parsing (other converters run client-side), plus a read-only `providers` listing of registered document-conversion providers |
@@ -42,7 +49,7 @@ full reference.
 | `/api/model-playground` | Provider listing, per-provider API-key credentials (OpenAI, Anthropic, DeepSeek, Kimi, GLM, Gemini, Custom OpenAI-compatible), a stateless provider connection test, and prompt-comparison runs/history — see [Security.md](Security.md) "Outbound network calls" |
 | `/api/projects` | Project CRUD (workspaces that Secrets/Notes/Documents optionally scope into via `project_id`), a per-project default AI provider/model, and a project-scoped AI quick-run that delegates to `/api/model-playground`'s run pipeline — no separate credential storage |
 | `/api/knowledge` | Unified query over Notes + Documents (reuses `/api/notes` and `/api/documents`'s existing FTS5 search — no new index, per ADR-0015), AND-only tag filtering, a fixed 100-item result cap (`total`/`truncated`, no page/offset/limit parameter anywhere), tag assignment (shared `tags` table), and explicit note/document links visible from both sides. Does not touch `/api/search` or `/api/notes`, `/api/documents` themselves. |
-| `/api/mcp/tokens` | Provisions/lists/revokes persistent MCP bearer tokens (never the tokens themselves as a resource Claude can read) — see [Security.md](Security.md#mcp-access-phase-11-off-by-default), or manage them from Settings → Claude / MCP access in the UI. Not part of the MCP surface itself; the MCP transport lives at `/mcp` (a Streamable HTTP endpoint, not a REST resource — 18 tools + 2 resources, see [`../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md`](../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md) for the full contract, or [MCP_Usage.md](MCP_Usage.md) for usage). Off by default (`FORGE_MCP_ENABLED`). |
+| `/api/mcp/tokens` | Provisions/lists/revokes persistent MCP bearer tokens (never the tokens themselves as a resource Claude can read) — see [Security.md](Security.md#mcp-access-phase-11-off-by-default), or manage them from Settings → Claude / MCP access in the UI. A token created with `project_id` is project-bound (Agent Sessions); `paused_at` is set while "Deny & end session" has paused it. Not part of the MCP surface itself; the MCP transport lives at `/mcp` (a Streamable HTTP endpoint, not a REST resource — 25 tools + 2 resources, of which an unbound token sees 18 tools and a project-bound token its own set, see [MCP_Usage.md](MCP_Usage.md#project-bound-tokens); see [`../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md`](../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md) for the full contract, or [MCP_Usage.md](MCP_Usage.md) for usage). Off by default (`FORGE_MCP_ENABLED`). |
 
 ## Example
 

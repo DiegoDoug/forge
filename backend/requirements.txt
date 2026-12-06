@@ -52,4 +52,4 @@ httpx>=0.27,<1
 # Decodes Brotli responses before the broker scrubs them: Forge advertises
 # "Accept-Encoding: gzip, deflate, br" (eng review D15), so it must read br
 # (app/services/agent_sessions/_scrub.py).
-brotli>=1.1,<2
+brotli>=1.2,<2

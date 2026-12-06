@@ -105,7 +105,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 ### T8. X5 (MCP) exfiltrates vault contents
 
-- Only `app/services/agent_sessions/` may reach the vault owner (`app/services/secrets/`) from MCP code, and only it calls `decrypt_for_broker`. Nothing else reachable from `app/mcp` imports the vault key (`get_vault_crypto`/`VaultCrypto`) or the Model Playground credential store. `tests/test_mcp_tools_static_checks.py` enforces this over the transitive import graph (function-level imports included), with planted direct and transitive violations proving the check fires.
+- Only `app/services/agent_sessions/` may reach the vault owner (`app/services/secrets/`) from MCP code, and only it calls `decrypt_for_broker`. Nothing else reachable from `app/mcp` imports the vault key (`get_vault_crypto`/`VaultCrypto`) or the Model Playground credential store. `tests/test_mcp_tools_static_checks.py` enforces this over the transitive import graph (function-level imports included), and over every module in `app/` for the broker's private modules and `decrypt_for_broker` (imported or used as an attribute), with planted violations proving each check fires.
 - No tool returns a value. Without a project-bound token, `forge:secrets` and a user-approved grant, no tool even uses one. `forge:secrets` can't be granted to an unbound token, and grants can be decided only from the browser session.
 - MCP token hashes are HMAC-keyed on the root key (crypto-design §6), so a dumped `mcp_tokens` table can't be checked offline without the key.
 - **Status:** **Mitigated** for reading values back. Using a key the user approved is by design; its misuse is T14–T18.
@@ -145,13 +145,14 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 ### T14. X7 misuses an approved key within the allowed hosts
 
 - A grant lets the agent send any request with that method to any path on that host until it ends. A steered agent can delete, publish or overspend with a key the user meant for something narrow, and Forge can't tell a good request from a bad one.
+- One method per grant holds at the HTTP layer only. Forge refuses the method-override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`), but an API that reads the method from a query or body parameter (`?_method=DELETE`) can still be told to act as another method, and the timeline records the request's own method.
 - Limits: per-secret allowed hosts; one method per grant (extra methods only if the user ticks them); 5, 15 or 60 minutes; one session; every call on the live timeline with method, host, path and status; Revoke on the grants rail; "Deny & end session" pauses the token at once. The agent's reason is shown marked as agent-written and unverified.
 - **Status:** **Accepted residual risk.** Choose narrowly scoped keys; the Agent access form says an agent can do anything the key can.
 
 ### T15. X7 wears the user down (approval fatigue)
 
 - An agent can ask repeatedly, with persuasive reasons, hoping for a reflexive Allow.
-- Limits: at most 3 pending requests per session, each lapsing after 5 minutes; requests for a scope already granted reuse it instead of asking again; the card has no default button and never takes focus, so Enter or a stray click can't approve; it shows past use of the secret and what is being granted before the reason; "Deny & end session" stops the agent in one click; denied requests tell the agent not to ask again.
+- Limits: at most 3 pending requests per session, each lapsing after 5 minutes; requests for a scope already granted reuse it instead of asking again; the card has no default button and never takes focus, so Enter or a stray click can't approve; it names the requester by the token's name, which only the user sets (the agent's self-reported name is shown marked unverified, and never in a browser notification), and shows past use of the secret and what is being granted before the reason; "Deny & end session" stops the agent in one click; denied requests tell the agent not to ask again.
 - **Status:** **Partial.** The UI resists accidents; it can't stop a user who approves without reading.
 
 ### T16. X7 or X8 points the call somewhere else (SSRF, DNS rebinding)
@@ -162,7 +163,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 ### T17. X8 reflects the key back to the agent
 
 - A host can echo the credential it received (debug endpoints, error pages, request echo services).
-- Forge strips credential headers (`Authorization`, `Set-Cookie`, …) from responses, decompresses the body (unknown encodings fail closed) and redacts every form of the value it can predict: raw, base64 (standard, URL-safe, padded or not), percent-encoded, hex, and the Basic `user:password` pair, before truncating. Secrets under 16 characters can't be agent-enabled, so short values aren't guessable from context.
+- Forge strips credential headers (`Authorization`, `Set-Cookie`, …) from responses, decompresses the body (unknown encodings fail closed) and redacts every form of the value it can predict: raw, base64 (standard, URL-safe, padded or not), percent-encoded (Python and JavaScript styles), JSON-string escaped (with or without `\/`), hex, and the Basic `user:password` pair, before truncating. Secrets under 16 characters can't be agent-enabled, so short values aren't guessable from context.
 - A host that transforms the key some other way (splits it, reverses it, hashes then reveals part of it, encrypts it to the agent) defeats redaction.
 - **Status:** **Partial / accepted residual risk.**
 

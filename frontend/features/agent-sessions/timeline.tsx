@@ -26,6 +26,9 @@ import { useAgentLive } from "@/features/agent-sessions/live-provider";
 import { formatClock, parseServerTime } from "@/features/agent-sessions/time";
 
 const ANNOUNCE_EVERY_MS = 5000;
+// Live rows kept while a busy agent adds to the top; older ones drop off and
+// come back with "Load older". Rows the user paged back to are kept.
+const LIVE_ROWS_KEPT = 500;
 
 interface RowStyle {
   label: string;
@@ -124,7 +127,8 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
   const [hasOlder, setHasOlder] = useState(false);
   const [olderState, setOlderState] = useState<"idle" | "loading" | "error">("idle");
   const [freshIds, setFreshIds] = useState<Set<string>>(() => new Set());
-  const [announcement, setAnnouncement] = useState("");
+  // A new id re-mounts the text, so a repeated message is announced again.
+  const [announcement, setAnnouncement] = useState({ text: "", id: 0 });
 
   const eventsRef = useRef<AgentEvent[]>([]);
   const catchingUp = useRef<Promise<void> | null>(null);
@@ -132,6 +136,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
   const unannounced = useRef(0);
   const lastAnnounced = useRef(0);
   const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowsKept = useRef(LIVE_ROWS_KEPT);
 
   const apply = useCallback((next: AgentEvent[]) => {
     eventsRef.current = next;
@@ -147,12 +152,13 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
       lastAnnounced.current = Date.now();
       const n = unannounced.current;
       unannounced.current = 0;
-      setAnnouncement(`${n} new event${n === 1 ? "" : "s"} in the timeline`);
+      setAnnouncement((prev) => ({ text: `${n} new event${n === 1 ? "" : "s"} in the timeline`, id: prev.id + 1 }));
     }, wait);
   }, []);
 
   const loadFirstPage = useCallback(async () => {
     setState("loading");
+    rowsKept.current = LIVE_ROWS_KEPT;
     try {
       const page = await agentSessionsApi.events(sessionId);
       apply(page);
@@ -178,7 +184,13 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
           const known = new Set(eventsRef.current.map((e) => e.id));
           const added = page.filter((e) => !known.has(e.id));
           if (added.length) {
-            apply(merge(eventsRef.current, page));
+            const merged = merge(eventsRef.current, page);
+            if (merged.length > rowsKept.current) {
+              apply(merged.slice(0, rowsKept.current));
+              setHasOlder(true);
+            } else {
+              apply(merged);
+            }
             setFreshIds(new Set(added.map((e) => e.id)));
             announce(added.length);
           }
@@ -223,7 +235,9 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
     setOlderState("loading");
     try {
       const page = await agentSessionsApi.events(sessionId, { before: oldest });
-      apply(merge(eventsRef.current, page));
+      const merged = merge(eventsRef.current, page);
+      rowsKept.current = Math.max(LIVE_ROWS_KEPT, merged.length);
+      apply(merged);
       setHasOlder(page.length === EVENTS_PAGE);
       setOlderState("idle");
     } catch {
@@ -233,7 +247,7 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
 
   const liveRegion = (
     <div aria-live="polite" aria-atomic="true" className="sr-only">
-      {announcement}
+      <span key={announcement.id}>{announcement.text}</span>
     </div>
   );
 

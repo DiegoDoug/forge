@@ -63,32 +63,6 @@ _INSTRUCTIONS = (
     "forge_request_secret -> forge_grant_status)."
 )
 
-# Agent Sessions v1, Invariant 4 (eng review D2, D17): the fail-closed
-# allowlist for project-bound tokens. ``ForgeMCPServer.call_tool`` refuses
-# every other tool for a bound token, so a tool registered later stays
-# refused until it is added here with its project filter and a test
-# (tests/test_mcp_bound_tokens.py iterates every registered tool).
-BOUND_TOKEN_TOOLS: frozenset[str] = frozenset(
-    {
-        # New tools, project-scoped by design (app/mcp/tools/agent.py, prompts.py).
-        "forge_start_session",
-        "forge_list_grantable_secrets",
-        "forge_request_secret",
-        "forge_grant_status",
-        "forge_http_call",
-        "forge_list_prompts",
-        "forge_get_prompt",
-        # Existing tools, filtered to the token's project for bound tokens.
-        "forge_capture_decision",
-        "forge_capture_session",
-        "forge_search",
-        "forge_context",
-        "forge_get_note",
-        "forge_get_document",
-        "forge_get_project",
-    }
-)
-
 # The new tools only a project-bound token can use. tools/list leaves them out
 # for unbound tokens, whose tool list stays exactly as before v1 (D10); an
 # unbound token calling one still gets bound_token_required.
@@ -101,6 +75,24 @@ AGENT_SESSION_TOOLS: frozenset[str] = frozenset(
         "forge_http_call",
         "forge_list_prompts",
         "forge_get_prompt",
+    }
+)
+
+# Agent Sessions v1, Invariant 4 (eng review D2, D17): the fail-closed
+# allowlist for project-bound tokens. ``ForgeMCPServer.call_tool`` refuses
+# every other tool for a bound token, so a tool registered later stays
+# refused until it is added here with its project filter and a test
+# (tests/test_mcp_bound_tokens.py iterates every registered tool).
+BOUND_TOKEN_TOOLS: frozenset[str] = AGENT_SESSION_TOOLS | frozenset(
+    {
+        # Existing tools, filtered to the token's project for bound tokens.
+        "forge_capture_decision",
+        "forge_capture_session",
+        "forge_search",
+        "forge_context",
+        "forge_get_note",
+        "forge_get_document",
+        "forge_get_project",
     }
 )
 

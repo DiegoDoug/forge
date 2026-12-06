@@ -128,10 +128,6 @@ export class LiveEvents {
     return () => this.listeners.delete(listener);
   }
 
-  isLeader(): boolean {
-    return this.leader;
-  }
-
   // ------------------------------------------------------------ lease (D30)
 
   private readLease(): { id: string; until: number } | null {

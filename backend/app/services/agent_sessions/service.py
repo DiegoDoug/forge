@@ -19,12 +19,13 @@ import base64
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
+import anyio
 from fastapi import status
 from sqlalchemy import func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +50,10 @@ PENDING_TTL = timedelta(minutes=5)
 MAX_PENDING_PER_SESSION = 3
 GRANT_DURATIONS_MINUTES = (5, 15, 60)
 MAX_WAIT_SECONDS = 20
+# Outbound calls in flight at once (D11 bounds each call's memory to tens of
+# MiB; these bound how many run together in the one Forge process).
+MAX_CALLS_PER_SESSION = 4
+MAX_CALLS_TOTAL = 16
 MIN_SECRET_LENGTH = 16
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 EVENTS_PAGE_LIMIT = 50
@@ -117,6 +122,15 @@ class GrantExpiredError(AppError):
             "This grant has expired",
             status_code=status.HTTP_403_FORBIDDEN,
             code="grant_expired",
+        )
+
+
+class TooManyCallsError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Too many forge_http_call requests are running; wait for one to finish and try again",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="busy",
         )
 
 
@@ -444,6 +458,36 @@ async def record_tool_event(
     return _event_info(event)
 
 
+async def _close_live_grant(
+    db: AsyncSession, txn: WriteTxn, grant: SecretGrant, now: datetime
+) -> GrantStatus:
+    """Closes a pending or approved grant on the user's or Forge's behalf: a
+    pending request is denied, an approved grant revoked. One that already
+    lapsed (the sweeper hasn't reached it yet) is recorded as expired, as the
+    sweeper would, never as a decision nobody made."""
+    current = _effective_status(grant, now)
+    if current == GrantStatus.expired:
+        new_status = GrantStatus.expired
+    elif current == GrantStatus.pending:
+        new_status = GrantStatus.denied
+        grant.decided_at = now
+    else:
+        new_status = GrantStatus.revoked
+        grant.decided_at = now
+    grant.status = new_status
+    db.add(grant)
+    await add_event(
+        db,
+        txn,
+        grant.session_id,
+        f"grant_{new_status.value}",
+        grant_id=grant.id,
+        secret_id=grant.secret_id,
+    )
+    _grant_message(txn, grant, new_status)
+    return new_status
+
+
 async def _end_session_in_txn(
     db: AsyncSession, txn: WriteTxn, row: AgentSession, *, revoked: bool = False
 ) -> None:
@@ -461,23 +505,7 @@ async def _end_session_in_txn(
         .all()
     )
     for grant in grants:
-        new_status = (
-            GrantStatus.denied
-            if grant.status == GrantStatus.pending
-            else GrantStatus.revoked
-        )
-        grant.status = new_status
-        grant.decided_at = now
-        db.add(grant)
-        await add_event(
-            db,
-            txn,
-            row.id,
-            f"grant_{new_status.value}",
-            grant_id=grant.id,
-            secret_id=grant.secret_id,
-        )
-        _grant_message(txn, grant, new_status)
+        await _close_live_grant(db, txn, grant, now)
     if row.ended_at is None:
         row.ended_at = now
         if revoked:
@@ -942,8 +970,8 @@ async def deny_grant(db: AsyncSession, grant_id: str) -> GrantInfo:
 
 async def deny_and_end(db: AsyncSession, grant_id: str) -> SessionInfo:
     """ "Deny & end session" (3A, D27, D31): denies every pending request of the
-    session, ends it, revokes its grants and pauses the token, in one
-    transaction. Only the denials depend on a request still being pending; the
+    session, ends it and the token's current session if that is a newer one,
+    revokes their grants and pauses the token, in one transaction. Only the denials depend on a request still being pending; the
     stop always happens, even on an expired card."""
     async with write_transaction(db) as txn:
         grant = await _load_grant(db, grant_id)
@@ -953,6 +981,12 @@ async def deny_and_end(db: AsyncSession, grant_id: str) -> SessionInfo:
             )
         ).scalar_one()
         await _end_session_in_txn(db, txn, session_row)
+        # The card may belong to a session that has already ended (decided
+        # elsewhere) while the agent works in a newer one: the brake stops
+        # that one too.
+        live = await _live_session_for_token(db, session_row.mcp_token_id)
+        if live is not None:
+            await _end_session_in_txn(db, txn, live)
         token = (
             await db.execute(
                 select(McpToken).where(McpToken.id == session_row.mcp_token_id)
@@ -1016,23 +1050,7 @@ async def revoke_grants_for_secret(
     for grant in rows:
         if grant.host in keep_hosts:
             continue
-        new_status = (
-            GrantStatus.denied
-            if grant.status == GrantStatus.pending
-            else GrantStatus.revoked
-        )
-        grant.status = new_status
-        grant.decided_at = now
-        db.add(grant)
-        await add_event(
-            db,
-            txn,
-            grant.session_id,
-            f"grant_{new_status.value}",
-            grant_id=grant.id,
-            secret_id=secret_id,
-        )
-        _grant_message(txn, grant, new_status)
+        await _close_live_grant(db, txn, grant, now)
         count += 1
     return count
 
@@ -1176,6 +1194,12 @@ async def run_expiry_sweeper(
             raise
         except Exception:
             logger.exception("Agent grant expiry sweep failed")
+
+
+def is_reserved_secret_header(name: str) -> bool:
+    """For the agent-access form: header names a key can't be sent under (the
+    transport's own rule, so a saved setting never fails every call)."""
+    return _http.is_reserved_secret_header(name)
 
 
 def agent_access_problem(
@@ -1322,6 +1346,68 @@ def _result_body(body: bytes, truncated: bool) -> tuple[str, str]:
     return base64.b64encode(body).decode("ascii"), "base64"
 
 
+_in_flight: dict[str, int] = {}
+
+
+def _calls_in_flight() -> int:
+    return sum(_in_flight.values())
+
+
+@contextmanager
+def _call_slot(session_id: str):
+    """Claims one of the session's and Forge's outbound call slots, or fails
+    at once with ``busy``. No await between the check and the claim, so the
+    event loop can't interleave two claims."""
+    if (
+        _calls_in_flight() >= MAX_CALLS_TOTAL
+        or _in_flight.get(session_id, 0) >= MAX_CALLS_PER_SESSION
+    ):
+        raise TooManyCallsError()
+    _in_flight[session_id] = _in_flight.get(session_id, 0) + 1
+    try:
+        yield
+    finally:
+        left = _in_flight[session_id] - 1
+        if left:
+            _in_flight[session_id] = left
+        else:
+            del _in_flight[session_id]
+
+
+async def _record_http_call(
+    sessionmaker: Callable[[], AsyncSession],
+    plan: _CallPlan,
+    *,
+    method: str,
+    path: str,
+    status_code: int | None,
+    duration_ms: int | None,
+    outcome: str,
+) -> None:
+    """Phase 3 of ``http_call``: the timeline event, in its own short write."""
+    async with sessionmaker() as db:
+        async with write_transaction(db) as txn:
+            await add_event(
+                db,
+                txn,
+                plan.session_id,
+                "http_call",
+                method=method,
+                host=plan.host,
+                path=path[:2048],
+                status_code=status_code,
+                duration_ms=duration_ms,
+                outcome=outcome[:20],
+                grant_id=plan.grant_id,
+                secret_id=plan.secret_id,
+            )
+            row = (
+                await db.execute(select(AgentSession).where(AgentSession.id == plan.session_id))
+            ).scalar_one()
+            row.last_seen_at = utcnow()
+            db.add(row)
+
+
 async def http_call(
     sessionmaker: Callable[[], AsyncSession],
     token_id: str,
@@ -1341,11 +1427,27 @@ async def http_call(
     host = _url_host(url)
     async with sessionmaker() as db:
         plan = await _plan_call(db, token_id, secret_id, method, host)
+    with _call_slot(plan.session_id):
+        return await _send_and_record(
+            sessionmaker, plan, method=method, url=url, headers=headers, body=body
+        )
 
+
+async def _send_and_record(
+    sessionmaker: Callable[[], AsyncSession],
+    plan: _CallPlan,
+    *,
+    method: str,
+    url: str,
+    headers: dict[str, str] | None,
+    body: str | None,
+) -> HttpCallResult:
+    """Phases 2 and 3 of ``http_call``."""
     path = urlsplit(url).path or "/"
     status_code: int | None = None
     duration_ms: int | None = None
-    outcome = "ok"
+    # Anything but a clean finish is recorded as a failure, never as "ok".
+    outcome = "error"
     try:
         raw = await _http.send(
             method=method,
@@ -1358,31 +1460,32 @@ async def http_call(
         )
         path, status_code, duration_ms = raw.path, raw.status_code, raw.duration_ms
         scrubbed = _scrub.scrub(raw, secret_id=plan.secret_id, secret_value=plan.secret_value, auth=plan.auth)
+        outcome = "ok"
     except AppError as exc:
         outcome = "timeout" if exc.code == "upstream_timeout" else exc.code
         raise
+    except anyio.get_cancelled_exc_class():
+        # An MCP client can cancel the tool call after the request went out.
+        outcome = "cancelled"
+        raise
     finally:
-        async with sessionmaker() as db:
-            async with write_transaction(db) as txn:
-                await add_event(
-                    db,
-                    txn,
-                    plan.session_id,
-                    "http_call",
+        # Shielded: a cancelled call is still recorded (the SDK's cancel
+        # scope would otherwise cancel this write too). A failed write is
+        # logged, not raised: on success the upstream call already ran, and
+        # an error would invite the agent to repeat it.
+        with anyio.CancelScope(shield=True):
+            try:
+                await _record_http_call(
+                    sessionmaker,
+                    plan,
                     method=method,
-                    host=plan.host,
-                    path=path[:2048],
+                    path=path,
                     status_code=status_code,
                     duration_ms=duration_ms,
-                    outcome=outcome[:20],
-                    grant_id=plan.grant_id,
-                    secret_id=plan.secret_id,
+                    outcome=outcome,
                 )
-                row = (
-                    await db.execute(select(AgentSession).where(AgentSession.id == plan.session_id))
-                ).scalar_one()
-                row.last_seen_at = utcnow()
-                db.add(row)
+            except Exception:
+                logger.exception("Could not record an http_call on the agent timeline")
 
     text_body, encoding = _result_body(scrubbed.body, scrubbed.truncated)
     return HttpCallResult(
@@ -1476,6 +1579,7 @@ async def grant_views(db: AsyncSession, grants: list[GrantInfo]) -> list[dict]:
     }
     secrets = await _name_map(db, Secret, (g.secret_id for g in grants))
     projects = await _name_map(db, Project, (s.project_id for s in sessions.values()))
+    tokens = await _name_map(db, McpToken, (s.mcp_token_id for s in sessions.values()))
     past_use: dict[tuple[str, str], int] = {}
     for g in grants:
         key = (g.secret_id, g.session_id)
@@ -1499,6 +1603,7 @@ async def grant_views(db: AsyncSession, grants: list[GrantInfo]) -> list[dict]:
                 "secret_id": g.secret_id,
                 "secret_name": secrets.get(g.secret_id),
                 "client_name": session.client_name if session else None,
+                "token_name": tokens.get(session.mcp_token_id) if session else None,
                 "project_id": session.project_id if session else None,
                 "project_name": projects.get(session.project_id) if session else None,
                 "status": g.status,

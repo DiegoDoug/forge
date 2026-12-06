@@ -70,11 +70,20 @@ _FORGE_CONTROLLED_HEADERS = frozenset(
         "transfer-encoding",
         "content-length",
         "forwarded",
+        # Method overrides: a grant is for one method, and many APIs treat a
+        # POST carrying one of these as DELETE, PUT or PATCH.
+        "x-http-method-override",
+        "x-http-method",
+        "x-method-override",
     }
 )
 _FORGE_CONTROLLED_PREFIXES = ("proxy-", "x-forwarded-")
 
 _NAT64 = IPv6Network("64:ff9b::/96")
+# Deprecated IPv4-compatible addresses: judged by the IPv4 address they carry.
+_IPV4_COMPATIBLE = IPv6Network("::/96")
+# Deprecated site-local addresses, which Python's tables call global.
+_SITE_LOCAL = IPv6Network("fec0::/10")
 
 Resolver = Callable[[str], Awaitable[Sequence[str]]]
 
@@ -209,6 +218,17 @@ def parse_url(url: str, expected_host: str) -> Target:
 # ------------------------------------------------------- headers (D14/D15) ---
 
 
+# A key is never sent as a cookie: a cookie jar along the way would keep and
+# replay it. Agents may still send their own Cookie header.
+_NOT_FOR_SECRETS = frozenset({"cookie"})
+
+
+def is_reserved_secret_header(name: str) -> bool:
+    """Header names a secret can't be attached under: the single rule for the
+    agent-access form and the transport."""
+    return _is_forge_controlled(name) or name.lower() in _NOT_FOR_SECRETS
+
+
 def _is_forge_controlled(name: str) -> bool:
     lowered = name.lower()
     return lowered in _FORGE_CONTROLLED_HEADERS or lowered.startswith(
@@ -232,7 +252,7 @@ def auth_header(auth: AuthConfig, secret_value: str) -> tuple[str, str]:
         name, value = "Authorization", f"Bearer {secret_value}"
     elif auth.style == "header":
         name = auth.header_name or ""
-        if not _TOKEN.fullmatch(name) or _is_forge_controlled(name):
+        if not _TOKEN.fullmatch(name) or is_reserved_secret_header(name):
             raise SecretNotSendableError()
         value = secret_value
     elif auth.style == "basic":
@@ -293,9 +313,10 @@ def request_headers(
 
 
 def is_public_address(address: str) -> bool:
-    """``is_global``, after unwrapping IPv4-mapped and NAT64 (64:ff9b::/96)
-    IPv6 to the IPv4 address they carry (eng review D19). Multicast is refused
-    too: Python counts some multicast ranges as global."""
+    """``is_global``, after unwrapping IPv4-mapped, IPv4-compatible (::/96) and
+    NAT64 (64:ff9b::/96) IPv6 to the IPv4 address they carry (eng review D19).
+    Multicast and site-local fec0::/10 are refused too: Python counts some of
+    those as global."""
     try:
         ip: IPv4Address | IPv6Address = ip_address(address)
     except ValueError:
@@ -303,8 +324,10 @@ def is_public_address(address: str) -> bool:
     if isinstance(ip, IPv6Address):
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        elif ip in _NAT64:
+        elif ip in _NAT64 or ip in _IPV4_COMPATIBLE:
             ip = IPv4Address(int(ip) & 0xFFFFFFFF)
+        elif ip in _SITE_LOCAL:
+            return False
     return ip.is_global and not ip.is_multicast
 
 

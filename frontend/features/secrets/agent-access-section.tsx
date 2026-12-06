@@ -126,11 +126,14 @@ function AgentAccessForm({ secretId, access }: { secretId: string; access: Agent
           Agent access
         </span>
         <div className="flex items-center gap-2">
-          <Label htmlFor={switchId} className="text-xs">
+          {/* The switch announces its own state; its name is the section's. */}
+          <span className="text-xs" aria-hidden>
             {draft.enabled ? "On" : "Off"}
-          </Label>
+          </span>
           <Switch
             id={switchId}
+            aria-labelledby={`${switchId}-title`}
+            aria-describedby={unavailable && !access.enabled ? `${switchId}-unavailable` : undefined}
             checked={draft.enabled}
             disabled={Boolean(unavailable) && !draft.enabled}
             onCheckedChange={(checked) => setDraft((d) => ({ ...d, enabled: checked }))}
@@ -139,7 +142,9 @@ function AgentAccessForm({ secretId, access }: { secretId: string; access: Agent
       </div>
 
       {unavailable && !access.enabled ? (
-        <p className="text-xs text-muted-foreground">{unavailable}.</p>
+        <p id={`${switchId}-unavailable`} className="text-xs text-muted-foreground">
+          {unavailable}.
+        </p>
       ) : access.enabled ? (
         <p className="text-xs">
           Agents can request this key for <span className="font-mono">{access.allowed_hosts.join(", ")}</span>. Each
@@ -202,9 +207,14 @@ function AgentAccessForm({ secretId, access }: { secretId: string; access: Agent
                 placeholder="X-Api-Key"
                 value={draft.auth_header ?? ""}
                 aria-invalid={Boolean(errors.header)}
+                aria-describedby={errors.header ? `${switchId}-header-error` : undefined}
                 onChange={(e) => setDraft((d) => ({ ...d, auth_header: e.target.value }))}
               />
-              {errors.header ? <p className="text-xs text-destructive">{errors.header}</p> : null}
+              {errors.header ? (
+                <p id={`${switchId}-header-error`} className="text-xs text-destructive">
+                  {errors.header}
+                </p>
+              ) : null}
             </div>
           ) : null}
 

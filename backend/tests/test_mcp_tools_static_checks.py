@@ -244,3 +244,76 @@ def test_guard_catches_the_old_projects_to_playground_path():
         }
     )
     assert any("app.services.model_playground.credentials" in v for v in violations), violations
+
+
+# ------------------------------------------- app-wide broker boundary -------
+#
+# The walk above starts at app/mcp. These rules hold for every module under
+# app/, reachable from MCP or not, so a new path can't be opened elsewhere
+# and wired to MCP later:
+# - the broker's private modules are imported only inside the broker;
+# - decrypt_for_broker is named (imported or used as an attribute) only by
+#   the broker and the module that defines it;
+# - the broker takes nothing but decrypt_for_broker from the vault owner's
+#   service module.
+
+_BROKER_PRIVATE_PREFIX = _BROKER + "._"
+_VAULT_OWNER_SERVICE = _VAULT_OWNER + ".service"
+
+
+def _app_wide_violations(sources) -> list[str]:
+    violations = []
+    for module, (source, is_package) in sources.items():
+        in_broker = module == _BROKER or module.startswith(_BROKER + ".")
+        for base, name, line in _imports(module, source, is_package):
+            for target in _targets(base, name, sources) or [base]:
+                if target.startswith(_BROKER_PRIVATE_PREFIX) and not in_broker:
+                    violations.append(f"{module}:{line}: imports the broker's private {target}")
+            if in_broker and base == _VAULT_OWNER_SERVICE and name != _BROKER_ENTRY:
+                violations.append(
+                    f"{module}:{line}: the broker imports {base}.{name}; only {_BROKER_ENTRY} is its way in"
+                )
+            if in_broker and base == _VAULT_OWNER and name in (None, "service", "*"):
+                violations.append(f"{module}:{line}: the broker imports {base} whole; import {_BROKER_ENTRY} only")
+        if in_broker or module == _VAULT_OWNER_SERVICE:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            named = (isinstance(node, ast.Attribute) and node.attr == _BROKER_ENTRY) or (
+                isinstance(node, ast.Name) and node.id == _BROKER_ENTRY
+            )
+            if named:
+                violations.append(f"{module}:{node.lineno}: uses {_BROKER_ENTRY} outside {_BROKER}")
+    return violations
+
+
+def test_the_broker_boundary_holds_across_all_of_app():
+    violations = _app_wide_violations(_module_sources())
+    assert not violations, "Broker boundary broken:\n" + "\n".join(violations)
+
+
+def test_app_wide_guard_catches_a_private_broker_module_imported_elsewhere():
+    violations = _app_wide_violations(
+        _planted(**{"app.services.planted": "def f():\n    from app.services.agent_sessions import _http\n"})
+    )
+    assert any("app.services.planted" in v and "_http" in v for v in violations), violations
+
+
+def test_app_wide_guard_catches_decrypt_for_broker_used_through_the_module():
+    violations = _app_wide_violations(
+        _planted(
+            **{
+                "app.api.planted": (
+                    "from app.services.secrets import service as secrets\n"
+                    "async def leak(db, sid):\n    return await secrets.decrypt_for_broker(db, sid)\n"
+                )
+            }
+        )
+    )
+    assert any("app.api.planted" in v and "decrypt_for_broker" in v for v in violations), violations
+
+
+def test_app_wide_guard_catches_the_broker_taking_more_from_the_vault_owner():
+    violations = _app_wide_violations(
+        _planted(**{"app.services.agent_sessions.planted": "from app.services.secrets.service import get_secret\n"})
+    )
+    assert any("only decrypt_for_broker is its way in" in v for v in violations), violations

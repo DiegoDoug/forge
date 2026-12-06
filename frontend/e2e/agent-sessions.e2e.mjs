@@ -162,14 +162,14 @@ test("the card arrives without taking focus, queues, and decides one at a time",
   assert.equal(await page.evaluate(() => document.activeElement?.outerHTML), focused, "focus stayed put");
   assert.match(await page.getByRole("navigation", { name: "Primary" }).innerText(), /3\s*pending approvals/);
 
-  await page.keyboard.press("Enter");
-  await sleep(300);
-  assert.equal((await api("GET", "/api/agent-sessions/pending-grants")).length, 3, "Enter decided nothing");
-
   await page.keyboard.press("Control+Shift+A");
   await eventually(() => page.evaluate(() => !!document.activeElement?.closest('[aria-label="Agent approval request"]')), {
     message: "Ctrl+Shift+A to focus the card",
   });
+  // No default button and no form: Enter on the focused card decides nothing.
+  await page.keyboard.press("Enter");
+  await sleep(300);
+  assert.equal((await api("GET", "/api/agent-sessions/pending-grants")).length, 3, "Enter decided nothing");
   const order = await card.locator("input[type=radio], [role=checkbox], button").evaluateAll((els) =>
     els.map((el) => el.getAttribute("role") ?? el.textContent?.trim() ?? el.tagName),
   );
@@ -190,6 +190,10 @@ test("the card arrives without taking focus, queues, and decides one at a time",
   await card.focus();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /1 approval waiting/ }).waitFor();
+  await eventually(
+    () => page.evaluate(() => /1 approval waiting/.test(document.activeElement?.textContent ?? "")),
+    { message: "focus moves to the collapsed card, not the page body" },
+  );
   assert.equal((await api("GET", "/api/agent-sessions/pending-grants")).length, 1, "Esc decided nothing");
   await page.getByRole("button", { name: /1 approval waiting/ }).click();
   await card.getByRole("button", { name: "Deny only" }).click();
@@ -218,6 +222,31 @@ test("a request decided in another tab shows its real state, then dismisses", as
   assert.equal(await cardB.getByRole("button", { name: "Allow" }).count(), 0, "no Allow on a settled request");
   await cardB.getByRole("button", { name: "Dismiss" }).click();
   await cardB.waitFor({ state: "detached" });
+  await context.close();
+});
+
+test("a request that leaves the queue while the stream is down stays on screen, not the next one", async () => {
+  await clearQueue();
+  const w = await world();
+  const context = await newContext();
+  // No live stream: the card learns of changes only from the 5s poll, which
+  // brings no grant message (a resync).
+  await context.route("**/api/agent-sessions/stream", (route) => route.abort());
+  const page = await openPage(context, "/secrets");
+  const first = await w.agent.request(w.secret.id, "POST", "first in line");
+  await w.agent.request(w.secret.id, "DELETE", "second in line");
+  const card = page.getByRole("region", CARD);
+  await card.getByText("first in line").waitFor({ timeout: 20000 });
+
+  await api("POST", `/api/agent-sessions/grants/${first.grant_id}/deny`);
+  await card.getByText("No longer waiting").waitFor({ timeout: 20000 });
+  assert.equal(await card.getByText("first in line").count(), 1, "the decided request stays shown");
+  assert.equal(await card.getByText("second in line").count(), 0, "the next request isn't swapped in");
+  assert.equal(await card.getByRole("button", { name: "Allow" }).count(), 0);
+
+  await card.getByRole("button", { name: "Dismiss" }).click();
+  await card.getByText("second in line").waitFor();
+  assert.deepEqual(page.errors, []);
   await context.close();
 });
 
@@ -300,7 +329,9 @@ async function oneStreamAndTakeover(base) {
   const opened = streamRequests(context);
   const first = await openPage(context, "/agent-sessions", base);
   const second = await openPage(context, "/secrets", base);
-  await sleep(3000);
+  // Past a full lease (6s TTL + a 2s renewal): a lease that lapsed while its
+  // holder was alive would show up here as a second stream.
+  await sleep(8000);
   const holders = new Set(opened);
   assert.equal(holders.size, 1, `one tab holds the stream (got ${holders.size})`);
   const leader = [...holders][0];

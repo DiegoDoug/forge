@@ -25,7 +25,12 @@ class GrantOut(BaseModel):
     session_id: str
     secret_id: str
     secret_name: str | None
-    client_name: str | None
+    client_name: str | None = Field(
+        description="Agent-supplied (forge_start_session) and untrusted"
+    )
+    token_name: str | None = Field(
+        description="The name the user gave the MCP token: who is asking"
+    )
     project_id: str | None
     project_name: str | None
     status: str

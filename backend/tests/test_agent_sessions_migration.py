@@ -177,6 +177,7 @@ def test_upgrade_path_and_fresh_install_build_the_same_schema():
         _upgraded_from_0011(upgraded_db)
         upgraded = _schema(upgraded_db)
         upgraded_live_index = _live_session_index_sql(upgraded_db)
+        upgraded_secret_index = _index(upgraded_db, "agent_events", "ix_agent_events_secret_seq")
 
     with _temp_data_dir("forge-agent-migration-fresh-") as fresh_db:
         command.upgrade(
@@ -185,8 +186,13 @@ def test_upgrade_path_and_fresh_install_build_the_same_schema():
         fresh = _schema(fresh_db)
         fresh_live_index = _live_session_index_sql(fresh_db)
         seq_index = _index(fresh_db, "agent_events", "ix_agent_events_session_seq")
+        fresh_secret_index = _index(fresh_db, "agent_events", "ix_agent_events_secret_seq")
 
     assert upgraded == fresh
+    # "Recent agent use" on a secret's sheet reads events by secret, newest
+    # first: both paths index it.
+    for index in (upgraded_secret_index, fresh_secret_index):
+        assert index is not None and index["column_names"] == ["secret_id", "seq"]
     assert {"project_id", "paused_at"} <= upgraded["mcp_tokens"]
     assert "seq" in upgraded["agent_events"]
     for sql in (upgraded_live_index, fresh_live_index):
@@ -257,6 +263,40 @@ def test_event_seq_is_unique_and_grants_are_deleted_with_their_secret():
                 == 1
             )
         engine.dispose()
+
+
+def test_downgrade_revokes_bound_and_paused_tokens_instead_of_widening_them():
+    """Before 0012 every token is unbound (cross-project). Dropping
+    project_id would turn a project-bound token into one, and dropping
+    paused_at would silently resume a token the user stopped: the downgrade
+    revokes both kinds instead, and leaves plain unbound tokens alone."""
+    with _temp_data_dir("forge-agent-migration-downgrade-") as db_path:
+        cfg = _upgraded_from_0011(db_path)
+        engine = _engine(db_path)
+        with engine.begin() as conn:
+            for token_id, project_id, paused in (
+                ("t-bound", "p1", None),
+                ("t-paused", None, "2026-12-01 00:00:00"),
+            ):
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO mcp_tokens (id, name, token_hash, scopes, created_at, project_id, paused_at) "
+                        "VALUES (:id, :id, :id, 'forge:read', '2026-12-01 00:00:00', :project, :paused)"
+                    ),
+                    {"id": token_id, "project": project_id, "paused": paused},
+                )
+        engine.dispose()
+
+        command.downgrade(cfg, "0011")
+        engine = _engine(db_path)
+        with engine.connect() as conn:
+            revoked = dict(
+                conn.execute(sa.text("SELECT id, revoked_at FROM mcp_tokens")).all()
+            )
+        engine.dispose()
+        assert revoked["t-bound"] is not None
+        assert revoked["t-paused"] is not None
+        assert revoked["t1"] is None
 
 
 def test_downgrade_removes_only_0012_and_upgrade_again_is_clean():

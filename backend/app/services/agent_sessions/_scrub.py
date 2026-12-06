@@ -23,6 +23,7 @@ secret has its own short host allow-list.
 from __future__ import annotations
 
 import base64
+import json
 import re
 import zlib
 from dataclasses import dataclass
@@ -151,7 +152,12 @@ def _b64_forms(data: bytes) -> set[bytes]:
 
 def _percent_forms(value: str) -> set[bytes]:
     forms = set()
-    for encoded in (quote(value, safe=""), quote_plus(value, safe="")):
+    for encoded in (
+        quote(value, safe=""),
+        quote_plus(value, safe=""),
+        # JavaScript's encodeURIComponent leaves !*'() unescaped.
+        quote(value, safe="-_.!~*'()"),
+    ):
         forms.add(encoded.encode("ascii"))
         # Percent escapes are case-insensitive (%2F == %2f).
         forms.add(
@@ -162,14 +168,28 @@ def _percent_forms(value: str) -> set[bytes]:
     return forms
 
 
+def _json_forms(value: str) -> set[bytes]:
+    """The key inside a JSON string: escaped quotes, backslashes and control
+    characters, non-ASCII as is or as \\u escapes, and / as \\/ (PHP and
+    others)."""
+    forms = set()
+    for ensure_ascii in (True, False):
+        escaped = json.dumps(value, ensure_ascii=ensure_ascii)[1:-1]
+        forms.add(escaped.encode("utf-8"))
+        forms.add(escaped.replace("/", "\\/").encode("utf-8"))
+    return forms
+
+
 def redaction_forms(secret_value: str, auth: AuthConfig) -> set[bytes]:
     """Every form of the key Forge replaces: raw; base64 (standard and
-    URL-safe, padded and unpadded); URL-encoded; hex (both cases); and, for
-    basic auth, the base64 of the exact ``user:pass`` Forge sent."""
+    URL-safe, padded and unpadded); URL-encoded (Python and JavaScript
+    styles); JSON-string escaped (with and without \\/); hex (both cases);
+    and, for basic auth, the base64 of the exact ``user:pass`` Forge sent."""
     raw = secret_value.encode("utf-8")
     forms = {raw, raw.hex().encode("ascii"), raw.hex().upper().encode("ascii")}
     forms |= _b64_forms(raw)
     forms |= _percent_forms(secret_value)
+    forms |= _json_forms(secret_value)
     _, value = auth_header(auth, secret_value)
     if value.startswith("Basic "):
         token = value.removeprefix("Basic ").encode("ascii")
@@ -198,6 +218,10 @@ def _content_encodings(headers: tuple[tuple[str, str], ...]) -> list[str]:
 
 def _decode_body(headers: tuple[tuple[str, str], ...], body: bytes) -> bytes:
     codings = _content_encodings(headers)
+    # HEAD, 204 and 304 responses keep Content-Encoding with no body, and an
+    # empty stream is not a valid compressed one.
+    if not body:
+        return body
     if not codings:
         if len(body) > MAX_DECODED_BODY_BYTES:
             raise ResponseTooLargeError()

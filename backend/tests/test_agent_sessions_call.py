@@ -291,3 +291,121 @@ async def test_a_binary_body_comes_back_as_base64(sm, start_twin, route_to):  # 
     token_id, secret_id, _ = await _granted(sm)
     result = await _call(sm, token_id, secret_id)
     assert result.body_encoding == "base64" and base64.b64decode(result.body) == blob
+
+
+# ------------------------------------------------ phase 3 always records --
+
+
+def _stub_send(monkeypatch, *, block=None, status=200, body=b'{"ok": true}'):
+    """Replaces the transport: returns a canned reply, or waits on ``block``
+    after the request would have gone out."""
+    sent = asyncio.Event()
+
+    async def send(**_kwargs):
+        sent.set()
+        if block is not None:
+            await block.wait()
+        return _http.RawResponse(
+            status_code=status, headers=(), body=body, duration_ms=3, path="/v1/items"
+        )
+
+    monkeypatch.setattr(broker._http, "send", send)
+    return sent
+
+
+async def test_a_call_cancelled_after_sending_is_still_on_the_timeline(sm, monkeypatch):  # noqa: F811
+    """An MCP client can cancel a tool call (notifications/cancelled) once the
+    key-bearing request is out: the timeline must still show it."""
+    import anyio
+
+    sent = _stub_send(monkeypatch, block=asyncio.Event())
+    token_id, secret_id, _ = await _granted(sm)
+
+    with anyio.CancelScope() as scope:
+
+        async def cancel_once_sent():
+            await sent.wait()
+            scope.cancel()
+
+        canceller = asyncio.create_task(cancel_once_sent())
+        await _call(sm, token_id, secret_id)
+    await canceller
+    assert scope.cancelled_caught
+    [event] = await _events(sm)
+    assert event.outcome == "cancelled"
+
+
+async def test_a_crash_after_sending_is_recorded_as_error_not_ok(sm, monkeypatch):  # noqa: F811
+    _stub_send(monkeypatch)
+    token_id, secret_id, _ = await _granted(sm)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("scrubber bug")
+
+    monkeypatch.setattr(broker._scrub, "scrub", boom)
+    with pytest.raises(RuntimeError):
+        await _call(sm, token_id, secret_id)
+    [event] = await _events(sm)
+    assert (event.outcome, event.status_code) == ("error", 200)
+
+
+async def test_a_failed_timeline_write_does_not_hide_a_successful_call(sm, monkeypatch):  # noqa: F811
+    """The upstream request already ran: reporting a failure would invite the
+    agent to repeat a POST that succeeded."""
+    _stub_send(monkeypatch)
+    token_id, secret_id, _ = await _granted(sm)
+    real_add_event = broker.add_event
+
+    async def failing_add_event(db, txn, session_id, type_, **kwargs):
+        if type_ == "http_call":
+            raise RuntimeError("database is locked")
+        return await real_add_event(db, txn, session_id, type_, **kwargs)
+
+    monkeypatch.setattr(broker, "add_event", failing_add_event)
+    result = await _call(sm, token_id, secret_id)
+    assert result.status_code == 200 and result.body == '{"ok": true}'
+
+
+# ----------------------------------------------- concurrent call limit ------
+
+
+async def _hold_calls(sm, monkeypatch, n):  # noqa: F811
+    """Starts n calls that stay in flight until the returned event is set."""
+    release = asyncio.Event()
+    _stub_send(monkeypatch, block=release)
+    token_id, secret_id, _ = await _granted(sm)
+    tasks = [asyncio.create_task(_call(sm, token_id, secret_id)) for _ in range(n)]
+    for _ in range(200):
+        if broker._calls_in_flight() == n:
+            break
+        await asyncio.sleep(0.01)
+    assert broker._calls_in_flight() == n
+    return token_id, secret_id, release, tasks
+
+
+async def test_a_session_runs_at_most_4_calls_at_once(sm, monkeypatch):  # noqa: F811
+    """D11 bounds one call's memory; this bounds how many run together."""
+    token_id, secret_id, release, tasks = await _hold_calls(
+        sm, monkeypatch, broker.MAX_CALLS_PER_SESSION
+    )
+    with pytest.raises(broker.TooManyCallsError) as caught:
+        await _call(sm, token_id, secret_id)
+    assert caught.value.code == "busy"
+    release.set()
+    await asyncio.gather(*tasks)
+    assert broker._calls_in_flight() == 0
+    result = await _call(sm, token_id, secret_id)  # a slot is free again
+    assert result.status_code == 200
+    # Refused calls never reached the network, so they aren't on the timeline.
+    assert len(await _events(sm)) == broker.MAX_CALLS_PER_SESSION + 1
+
+
+async def test_forge_runs_at_most_16_calls_at_once(sm, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(broker, "MAX_CALLS_PER_SESSION", 100)
+    monkeypatch.setattr(broker, "MAX_CALLS_TOTAL", 3)
+    token_id, secret_id, release, tasks = await _hold_calls(sm, monkeypatch, 3)
+    with pytest.raises(broker.TooManyCallsError):
+        await _call(sm, token_id, secret_id)
+    release.set()
+    await asyncio.gather(*tasks)
+    assert broker.MAX_CALLS_TOTAL == 3 and broker._calls_in_flight() == 0

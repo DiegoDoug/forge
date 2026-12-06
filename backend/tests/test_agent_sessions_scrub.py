@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import json
 import re
 import zlib
 from urllib.parse import quote, quote_plus
@@ -74,6 +75,30 @@ def test_every_known_form_of_the_key_is_redacted_in_the_body(form):
     assert _FORMS[form] not in result.body
     assert result.body == b'{"echo": "' + MARK + b'", "ok": true}'
     assert result.redactions == 1
+
+
+# A value with the characters the forms below treat differently: JSON escapes
+# " and \ (and some encoders /), encodeURIComponent leaves !*'() alone.
+_ODD_VALUE = 'sk/live"(Qx7)!Zr*Mn\'Kp\\Wd42'
+_ODD_FORMS = {
+    "json-escaped": json.dumps(_ODD_VALUE)[1:-1],
+    "json-escaped-slashes": json.dumps(_ODD_VALUE)[1:-1].replace("/", "\\/"),
+    "encodeURIComponent": quote(_ODD_VALUE, safe="-_.!~*'()"),
+}
+
+
+@pytest.mark.parametrize("form", list(_ODD_FORMS), ids=list(_ODD_FORMS))
+def test_json_escaped_and_js_uri_component_forms_are_redacted(form):
+    encoded = _ODD_FORMS[form].encode()
+    assert encoded != _ODD_VALUE.encode()
+    result = scrub(
+        _raw(b'{"echo": "' + encoded + b'"}'),
+        secret_id=SECRET_ID,
+        secret_value=_ODD_VALUE,
+        auth=BEARER,
+    )
+    assert encoded not in result.body
+    assert result.body == b'{"echo": "' + MARK + b'"}'
 
 
 def test_basic_auth_user_pass_pair_is_redacted_as_sent():
@@ -149,6 +174,15 @@ def test_multi_member_gzip_is_fully_decoded():
 def test_unknown_or_stacked_encodings_fail_the_call(headers):
     with pytest.raises(UnsupportedEncodingError):
         _scrub(_raw(gzip.compress(_RAW), headers=headers))
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate", "br"])
+@pytest.mark.parametrize("status", [200, 204, 304])
+def test_an_empty_body_with_a_content_encoding_is_empty(coding, status):
+    # HEAD responses, 204 and 304 keep Content-Encoding with no body.
+    result = _scrub(_raw(b"", headers=[("Content-Encoding", coding)], status=status))
+    assert result.body == b""
+    assert result.status_code == status
 
 
 def test_identity_encoding_is_plain():

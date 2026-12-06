@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ChevronUp, KeyRound, Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -69,10 +69,16 @@ export function ApprovalRequestCard() {
   const [errors, setErrors] = useState<Record<string, { action: Action; message: string }>>({});
   const [busy, setBusy] = useState<Action | null>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
+  // A new id re-mounts the text, so a repeated message is announced again.
+  const [announcement, setAnnouncement] = useState({ text: "", id: 0 });
+  const announceText = (text: string) => setAnnouncement((prev) => ({ text, id: prev.id + 1 }));
 
   const regionRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  // The control that collapsed or expanded the card disappears with it:
+  // where focus goes next, so it doesn't fall back to the page body.
+  const focusAfterToggle = useRef<"toggle" | "region" | null>(null);
   const shownIdRef = useRef<string | null>(null);
   const announcedRef = useRef<Set<string>>(new Set());
   const minuteWarnedRef = useRef<Set<string>>(new Set());
@@ -89,6 +95,31 @@ export function ApprovalRequestCard() {
   useEffect(() => {
     shownIdRef.current = current?.id ?? null;
   }, [current?.id]);
+
+  // The request on screen can leave the queue without a grant message (a
+  // resync while the stream was down): keep it on screen as decided
+  // elsewhere rather than putting the next request under the user's cursor.
+  // A layout effect, so the other request is never painted in its place.
+  const shownGrantRef = useRef<PendingGrant | null>(null);
+  // Requests this card removed itself (decided or found settled here); a ref
+  // because the query cache can re-render before the matching state lands.
+  const closedHereRef = useRef<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    const shownBefore = shownGrantRef.current;
+    if (
+      shownBefore &&
+      shownBefore.id !== current?.id &&
+      !pending.some((g) => g.id === shownBefore.id) &&
+      !settled[shownBefore.id] &&
+      !dismissed.has(shownBefore.id) &&
+      !closedHereRef.current.has(shownBefore.id)
+    ) {
+      setSettled((prev) => ({ ...prev, [shownBefore.id]: { grant: shownBefore, status: "decided" } }));
+      setCurrentId(shownBefore.id);
+      return;
+    }
+    shownGrantRef.current = current;
+  }, [current, pending, settled, dismissed]);
 
   // A request decided elsewhere while shown keeps its card, with its state.
   useEffect(
@@ -110,7 +141,7 @@ export function ApprovalRequestCard() {
   useEffect(() => {
     const fresh = pending.filter((g) => !announcedRef.current.has(g.id));
     for (const g of pending) announcedRef.current.add(g.id);
-    if (fresh.length) setAnnouncement(`Approval needed: ${approvalSummary(fresh[0])}`);
+    if (fresh.length) announceText(`Approval needed: ${approvalSummary(fresh[0])}`);
   }, [pending]);
 
   // The countdown is announced once, at one minute left (6B).
@@ -119,7 +150,7 @@ export function ApprovalRequestCard() {
     const left = pendingExpiry - now;
     if (left <= 60_000 && left > 0 && !minuteWarnedRef.current.has(current.id)) {
       minuteWarnedRef.current.add(current.id);
-      setAnnouncement("The approval request expires in 1 minute");
+      announceText("The approval request expires in 1 minute");
     }
   }, [current, settledStatus, pendingExpiry, now]);
 
@@ -134,6 +165,23 @@ export function ApprovalRequestCard() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  useEffect(() => {
+    const target = focusAfterToggle.current;
+    focusAfterToggle.current = null;
+    if (target === "toggle") toggleRef.current?.focus();
+    else if (target === "region") regionRef.current?.focus();
+  }, [collapsed]);
+
+  function collapse() {
+    if (regionRef.current?.contains(document.activeElement)) focusAfterToggle.current = "toggle";
+    setCollapsed(true);
+  }
+
+  function expand() {
+    focusAfterToggle.current = "region";
+    setCollapsed(false);
+  }
 
   const shown = Boolean(current);
   // Toasts sit bottom-right too: lift them above the card while it shows,
@@ -170,6 +218,7 @@ export function ApprovalRequestCard() {
   }
 
   function removeFromQueue(id: string) {
+    closedHereRef.current.add(id);
     queryClient.setQueryData<PendingGrant[]>(agentKeys.pending, (prev) => prev?.filter((g) => g.id !== id));
   }
 
@@ -219,7 +268,7 @@ export function ApprovalRequestCard() {
 
   const liveRegion = (
     <div aria-live="polite" aria-atomic="true" className="sr-only">
-      {announcement}
+      <span key={announcement.id}>{announcement.text}</span>
     </div>
   );
 
@@ -245,8 +294,9 @@ export function ApprovalRequestCard() {
             className="outline-none"
           >
             <button
+              ref={toggleRef}
               type="button"
-              onClick={() => setCollapsed(false)}
+              onClick={expand}
               className="flex h-12 w-full items-center gap-2 border-t border-border bg-popover px-4 text-sm font-medium shadow-[var(--elevation-3)] md:h-10 md:rounded-[var(--radius-lg)] md:border"
             >
               <KeyRound className="h-4 w-4 text-primary" />
@@ -271,7 +321,7 @@ export function ApprovalRequestCard() {
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.stopPropagation();
-              setCollapsed(true);
+              collapse();
             }
           }}
           className="flex max-h-[85dvh] flex-col gap-3 overflow-y-auto border-t border-border bg-popover p-4 text-popover-foreground shadow-[var(--elevation-3)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:rounded-[var(--radius-lg)] md:border"
@@ -307,7 +357,7 @@ export function ApprovalRequestCard() {
                   </Button>
                 </>
               ) : null}
-              <Button variant="ghost" size="xs" onClick={() => setCollapsed(true)}>
+              <Button variant="ghost" size="xs" onClick={collapse}>
                 Hide
               </Button>
             </div>
@@ -316,13 +366,18 @@ export function ApprovalRequestCard() {
           {/* (1) who and what */}
           <div>
             <p className="data-primary">
-              {current.client_name ?? "An agent"} wants{" "}
+              {current.token_name ?? "An agent"} wants{" "}
               <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 font-mono text-[0.9em]">
                 <Lock className="h-3 w-3" aria-hidden />
                 {current.secret_name ?? "a secret"}
               </span>
             </p>
-            <p className="data-meta">Project {current.project_name ?? "(deleted)"}</p>
+            <p className="data-meta">
+              Project {current.project_name ?? "(deleted)"}
+              {current.client_name && current.client_name !== current.token_name ? (
+                <> · calls itself &ldquo;{current.client_name}&rdquo; (unverified)</>
+              ) : null}
+            </p>
           </div>
 
           {/* (2) the scope being granted */}

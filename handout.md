@@ -73,7 +73,7 @@ python -m venv .venv && ./.venv/Scripts/activate   # Windows; `source .venv/bin/
 pip install -r requirements.txt
 export FORGE_MASTER_KEY="dev-only-key-change-me"
 export FORGE_DATA_DIR=./.dev-data
-python -m uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 5
 ```
 Migrations run automatically on startup. After changing a model in `app/models/`:
 ```bash

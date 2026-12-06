@@ -48,14 +48,14 @@ cat >"$RESTART" <<SCRIPT
 #!/usr/bin/env bash
 set -e
 if [ "\$1" = stop ]; then
-  # SIGKILL, like a crash: a graceful stop waits on the open stream.
+  # SIGKILL: the test drops the connection the way a crash does.
   kill -9 "\$(cat "$DATA_DIR/backend.pid")" 2>/dev/null || true
   for _ in \$(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null || exit 0; sleep 0.25; done
   exit 1
 fi
 cd "$BACKEND_DIR"
 FORGE_DATA_DIR="$DATA_DIR" FORGE_MCP_ENABLED=true FORGE_MASTER_KEY="$MASTER_KEY" \
-  nohup uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 >>"$LOGS/backend.log" 2>&1 &
+  nohup uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 5 >>"$LOGS/backend.log" 2>&1 &
 echo \$! >"$DATA_DIR/backend.pid"
 for _ in \$(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null && exit 0; sleep 0.5; done
 exit 1

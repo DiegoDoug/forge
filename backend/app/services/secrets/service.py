@@ -111,40 +111,45 @@ async def create_secret(session: AsyncSession, data: SecretCreateIn) -> Secret:
 
 
 async def update_secret(session: AsyncSession, secret_id: str, data: SecretUpdateIn) -> Secret:
-    secret = await _get_secret_or_404(session, secret_id)
+    """One write transaction (D16): a move to another project, or a new value
+    agents can't use, turns agent access off and revokes the secret's live
+    grants in the same commit, so the secret is never agent-enabled where it
+    shouldn't be, not even between two commits."""
+    from app.services.agent_sessions import service as agent_sessions
+
     crypto = get_vault_crypto()
+    async with agent_sessions.write_transaction(session) as txn:
+        secret = await _get_secret_or_404(session, secret_id)
+        if data.name is not None:
+            secret.name = data.name
+        if data.type is not None:
+            secret.type = data.type
+        if "folder_id" in data.model_fields_set:
+            secret.folder_id = data.folder_id
+        project_before = secret.project_id
+        if "project_id" in data.model_fields_set:
+            secret.project_id = data.project_id
+        if data.favorite is not None:
+            secret.favorite = data.favorite
+        if data.tag_ids is not None:
+            secret.tags = await _resolve_tags(session, data.tag_ids)
+        if data.metadata is not None:
+            secret.encrypted_metadata = _encrypt_metadata(data.metadata)
+        if data.value is not None:
+            session.add(SecretVersion(secret_id=secret.id, encrypted_value=secret.encrypted_value))
+            secret.encrypted_value = crypto.encrypt_str(data.value)
 
-    if data.name is not None:
-        secret.name = data.name
-    if data.type is not None:
-        secret.type = data.type
-    if "folder_id" in data.model_fields_set:
-        secret.folder_id = data.folder_id
-    project_before = secret.project_id
-    if "project_id" in data.model_fields_set:
-        secret.project_id = data.project_id
-    if data.favorite is not None:
-        secret.favorite = data.favorite
-    if data.tag_ids is not None:
-        secret.tags = await _resolve_tags(session, data.tag_ids)
-    if data.metadata is not None:
-        secret.encrypted_metadata = _encrypt_metadata(data.metadata)
-    if data.value is not None:
-        session.add(SecretVersion(secret_id=secret.id, encrypted_value=secret.encrypted_value))
-        secret.encrypted_value = crypto.encrypt_str(data.value)
+        secret.updated_at = utcnow()
+        session.add(secret)
+        activity.record(session, ActivityAction.updated, "secret", secret.id, f'Updated "{secret.name}"')
 
-    secret.updated_at = utcnow()
-    session.add(secret)
-    activity.record(session, ActivityAction.updated, "secret", secret.id, f'Updated "{secret.name}"')
-    await session.commit()
-
-    # D16: a move to another project, or a new value agents can't use, turns
-    # agent access off and revokes the secret's live grants.
-    moved = secret.project_id != project_before
-    unusable_value = data.value is not None and _agent_value_problem(secret, data.value) is not None
-    if secret.agent_enabled and (moved or unusable_value):
-        await _turn_off_agent_access(session, secret.id)
-    return await _get_secret_or_404(session, secret.id)
+        moved = secret.project_id != project_before
+        unusable_value = data.value is not None and _agent_value_problem(secret, data.value) is not None
+        if secret.agent_enabled and (moved or unusable_value):
+            await agent_sessions.revoke_grants_for_secret(session, txn, secret.id)
+            agent_sessions.clear_agent_access(secret)
+            session.add(secret)
+    return await _get_secret_or_404(session, secret_id)
 
 
 async def delete_secret(session: AsyncSession, secret_id: str) -> None:
@@ -167,25 +172,6 @@ async def delete_secret(session: AsyncSession, secret_id: str) -> None:
 # outside this module may import it.
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-# Headers Forge sets or refuses itself (eng review D15); a secret can't be
-# attached under any of these names.
-_RESERVED_HEADER_NAMES = frozenset(
-    {
-        "host",
-        "content-length",
-        "transfer-encoding",
-        "connection",
-        "keep-alive",
-        "te",
-        "trailer",
-        "upgrade",
-        "proxy-authorization",
-        "proxy-connection",
-        "accept-encoding",
-        "forwarded",
-        "cookie",
-    }
-)
 
 
 class InvalidAgentAccessError(AppError):
@@ -253,12 +239,14 @@ def _validated_hosts(raw_hosts: list[str]) -> list[str]:
 
 
 def _validate_auth(data: AgentAccessIn) -> None:
+    from app.services.agent_sessions import service as agent_sessions
+
     if data.auth_style == "header":
         name = (data.auth_header or "").strip()
         if not _HEADER_NAME.fullmatch(name):
             raise InvalidAgentAccessError("Header name must be a valid HTTP header name, such as X-Api-Key")
-        if name.lower() in _RESERVED_HEADER_NAMES or name.lower().startswith("x-forwarded-"):
-            raise InvalidAgentAccessError(f"Forge sets {name} itself; choose another header")
+        if agent_sessions.is_reserved_secret_header(name):
+            raise InvalidAgentAccessError(f"Forge sets or refuses {name} itself; choose another header")
     if data.auth_style == "basic":
         if data.basic_role is None:
             raise InvalidAgentAccessError("Choose whether the secret is the username or the password")
@@ -312,16 +300,6 @@ async def set_agent_access(session: AsyncSession, secret_id: str, data: AgentAcc
             )
         activity.record(session, ActivityAction.updated, "secret", secret.id, f'Updated agent access for "{secret.name}"')
     return await _get_secret_or_404(session, secret_id)
-
-
-async def _turn_off_agent_access(session: AsyncSession, secret_id: str) -> None:
-    from app.services.agent_sessions import service as agent_sessions
-
-    async with agent_sessions.write_transaction(session) as txn:
-        secret = await _get_secret_or_404(session, secret_id)
-        await agent_sessions.revoke_grants_for_secret(session, txn, secret_id)
-        agent_sessions.clear_agent_access(secret)
-        session.add(secret)
 
 
 async def list_versions(session: AsyncSession, secret_id: str) -> list[SecretVersion]:

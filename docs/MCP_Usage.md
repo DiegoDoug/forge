@@ -16,7 +16,11 @@ control.
 | Knowledge graph | `forge_link_items`, `forge_unlink_items` | `forge:write` |
 | Memory | `forge_capture_decision`, `forge_capture_session` | `forge:write` |
 | Agent session (project-bound tokens only) | `forge_start_session` | `forge:read` |
+| Prompt Studio (project-bound tokens only) | `forge_list_prompts`, `forge_get_prompt` | `forge:read` |
 | Using a project secret (project-bound tokens only) | `forge_list_grantable_secrets`, `forge_request_secret`, `forge_grant_status`, `forge_http_call` | `forge:secrets` |
+
+25 tools in all. An unbound token sees the 18 it always had; a
+project-bound token sees a different set (below).
 
 Full contract for every tool (input/output/error shape) is
 [`06_API.md`](../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md).
@@ -110,9 +114,41 @@ forge_http_call(secret_id, method: "POST",
 Forge attaches the key itself and redacts it from the response. A grant
 covers one method on one host (any path) for the time the user picked; if
 the user clicks "Deny & end session", calls fail with `[agent_paused]` until
-they resume the agent. Error messages carry a `[code]` (for example
-`[grant_expired]`) so Claude can branch on it. Rules and limits:
+they resume the agent. A session runs at most 4 `forge_http_call`s at once
+(16 across Forge); more fail at once with `[busy]`. Rules and limits:
 [Security.md](Security.md#agent-sessions-agents-using-a-secret-without-seeing-it).
+
+## Project-bound tokens
+
+A token created with a project works only inside it, through a fixed
+allowlist that fails closed (a tool added later stays refused until it is
+added to the list):
+
+- `forge_start_session`, the prompt tools and, with `forge:secrets`, the
+  four secret tools above;
+- `forge_search`, `forge_context`, `forge_get_note`, `forge_get_document`,
+  `forge_get_project`, `forge_capture_decision` and `forge_capture_session`,
+  limited to the token's project.
+
+Every other tool fails with `[tool_not_allowed]`, and `tools/list` leaves it
+out. The `forge://projects` resource is hidden and refused;
+`forge://projects/{id}` answers only for the token's own project. An
+unbound token calling a project-bound tool gets `[bound_token_required]`.
+
+## Error codes
+
+Every tool error, for any token, reads `Error executing tool <name>:
+[<code>] <message>`, so Claude can branch on the code. The ones worth
+handling: `[grant_required]`, `[grant_denied]` (don't ask again),
+`[grant_expired]` (ask again if still needed), `[pending_limit]` (3 requests
+already waiting), `[agent_paused]`, `[busy]`, `[host_not_allowed]`,
+`[not_grantable]`, `[destination_blocked]` (the host resolved to a private
+address), `[upstream_timeout]`, `[upstream_error]`, `[response_too_large]`,
+`[unsupported_encoding]`, `[invalid_request]`, `[tool_not_allowed]`,
+`[bound_token_required]`, `[forbidden]` (missing scope) and `[not_found]`.
+Two kinds of failure carry no code: the
+MCP SDK's own argument validation (a wrong or missing argument type) and
+resource reads.
 
 ## What Claude cannot reach through this server
 

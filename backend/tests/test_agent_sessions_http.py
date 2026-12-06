@@ -365,6 +365,14 @@ async def test_any_non_public_address_blocks_the_call(addresses, client_ssl):
         ("::ffff:10.0.0.1", False),
         ("64:ff9b::5db8:d822", True),  # NAT64 of 93.184.216.34
         ("64:ff9b::a9fe:a9fe", False),  # NAT64 of 169.254.169.254
+        # IPv4-compatible (deprecated ::/96) is judged the same way, and the
+        # deprecated site-local fec0::/10 is never public; Python's tables
+        # call both global.
+        ("::127.0.0.1", False),
+        ("::10.0.0.1", False),
+        ("::93.184.216.34", True),
+        ("fec0::1", False),
+        ("feff::1", False),
         (PUBLIC_IP, True),
         ("2606:4700::1111", True),
     ],
@@ -566,6 +574,11 @@ async def test_forge_sets_host_and_accept_encoding(start_twin, client_ssl):
         "X-Forwarded-For",
         "X-Forwarded-Host",
         "Forwarded",
+        # A POST grant must not act as another method on APIs that honour
+        # method-override headers (Google APIs, Laravel, Express).
+        "X-HTTP-Method-Override",
+        "X-HTTP-Method",
+        "X-Method-Override",
         "Authorization",  # collides with the bearer auth header
         "AUTHORIZATION",
     ],

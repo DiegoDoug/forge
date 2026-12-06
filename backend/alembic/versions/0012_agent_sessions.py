@@ -130,6 +130,7 @@ def upgrade() -> None:
             sa.UniqueConstraint("seq", name="uq_agent_events_seq"),
         )
         op.create_index("ix_agent_events_session_seq", "agent_events", ["session_id", "seq"])
+        op.create_index("ix_agent_events_secret_seq", "agent_events", ["secret_id", "seq"])
 
 
 def downgrade() -> None:
@@ -153,6 +154,21 @@ def downgrade() -> None:
 
     if "mcp_tokens" in tables:
         columns = _columns(inspector, "mcp_tokens")
+        # Before 0012 every token is unbound (cross-project): dropping
+        # project_id would widen a project-bound token, and dropping paused_at
+        # would resume a token the user stopped. Revoke both kinds first.
+        stopped = [
+            f"{name} IS NOT NULL"
+            for name in ("project_id", "paused_at")
+            if name in columns
+        ]
+        if stopped:
+            op.execute(
+                sa.text(
+                    "UPDATE mcp_tokens SET revoked_at = CURRENT_TIMESTAMP "
+                    f"WHERE revoked_at IS NULL AND ({' OR '.join(stopped)})"
+                )
+            )
         if {"project_id", "paused_at"} & columns:
             with op.batch_alter_table("mcp_tokens") as batch_op:
                 if "project_id" in columns:

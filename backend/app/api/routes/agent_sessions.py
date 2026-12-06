@@ -12,7 +12,7 @@ from collections.abc import AsyncIterable
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
-from app.api.deps import AuthDep, SessionDep
+from app.api.deps import AuthDep, SameOriginDep, SessionDep
 from app.schemas.agent_sessions import (
     AgentEventOut,
     AgentSessionOut,
@@ -23,7 +23,9 @@ from app.services.agent_sessions import service as agent_sessions
 from app.services.agent_sessions.service import EVENTS_PAGE_LIMIT
 
 router = APIRouter(
-    prefix="/agent-sessions", tags=["agent-sessions"], dependencies=[AuthDep]
+    prefix="/agent-sessions",
+    tags=["agent-sessions"],
+    dependencies=[SameOriginDep, AuthDep],
 )
 
 

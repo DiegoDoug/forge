@@ -23,6 +23,8 @@ export interface PendingGrant {
   secret_id: string;
   secret_name: string | null;
   client_name: string | null;
+  /** The name the user gave the MCP token. client_name is the agent's own, unverified. */
+  token_name: string | null;
   project_id: string | null;
   project_name: string | null;
   status: GrantStatus;
@@ -58,7 +60,6 @@ export interface AgentEvent {
 }
 
 export const GRANT_DURATIONS = [5, 15, 60] as const;
-export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export const EVENTS_PAGE = 50;
 
 const base = "/api/agent-sessions";

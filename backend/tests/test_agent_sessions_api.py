@@ -203,6 +203,9 @@ def test_the_approval_card_gets_everything_it_shows(client, agent):
         if g["id"] == grant_id
     ]
     assert card["client_name"] == "unknown" and card["project_name"] == "forge"
+    # The name the user gave the token: the agent can't change it, unlike
+    # client_name, which forge_start_session overwrites at will.
+    assert card["token_name"] == "claude"
     assert card["secret_name"] == "GITHUB_TOKEN"
     assert (card["method"], card["host"], card["requested_methods"]) == (
         "POST",
@@ -255,6 +258,39 @@ def test_deny_and_end_pauses_the_agent_until_resumed(client, agent):
     assert not error and listed[0]["id"] == agent["secret"]["id"]
     tokens = _ok(client.get("/api/mcp/tokens"))
     assert [t["paused_at"] for t in tokens if t["id"] == agent["token"]["id"]] == [None]
+
+
+@pytest.mark.parametrize("site", ["same-site", "cross-site"])
+def test_a_form_post_from_another_site_cannot_resume_or_decide(client, agent, site):
+    """Security.md (CSRF): these routes take no JSON body, so a plain form
+    post (text/plain, no preflight) from another page on the same host, which
+    SameSite=Lax lets through, must be refused by Sec-Fetch-Site."""
+    grant_id = agent["request"]()
+    _ok(client.post(f"/api/agent-sessions/grants/{grant_id}/deny-and-end"))
+    token_id = agent["token"]["id"]
+    forged = {"Sec-Fetch-Site": site, "Content-Type": "text/plain"}
+
+    for path in (
+        f"/api/agent-sessions/tokens/{token_id}/resume",
+        f"/api/agent-sessions/grants/{grant_id}/deny",
+        f"/api/agent-sessions/grants/{grant_id}/deny-and-end",
+        f"/api/agent-sessions/grants/{grant_id}/revoke",
+    ):
+        response = client.post(path, content=b"x=1", headers=forged)
+        assert response.status_code == 403, (path, response.text)
+        assert response.json()["error"]["code"] == "cross_site_request"
+    tokens = _ok(client.get("/api/mcp/tokens"))
+    assert [t["paused_at"] is not None for t in tokens if t["id"] == token_id] == [True]
+
+    # The app's own same-origin requests, and clients that send no
+    # Sec-Fetch-Site at all (curl, older browsers), still work.
+    _ok(
+        client.post(
+            f"/api/agent-sessions/tokens/{token_id}/resume",
+            headers={"Sec-Fetch-Site": "same-origin"},
+        ),
+        204,
+    )
 
 
 def test_end_session_does_not_pause(client, agent):

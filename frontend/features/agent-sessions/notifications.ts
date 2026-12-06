@@ -73,8 +73,13 @@ export function markNotificationPromptSeen(): void {
   }
 }
 
+/**
+ * Who asks for what, from names the user chose: the token's name, never the
+ * agent's self-reported client_name, which it can set to anything (another
+ * agent's name included).
+ */
 export function approvalSummary(grant: PendingGrant): string {
-  return `${grant.client_name ?? "An agent"} wants ${grant.secret_name ?? "a secret"} for ${grant.host}`;
+  return `${grant.token_name ?? "An agent"} wants ${grant.secret_name ?? "a secret"} for ${grant.host}`;
 }
 
 export function notifyNewRequests(grants: PendingGrant[]): void {

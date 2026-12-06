@@ -10,6 +10,7 @@ through the same ORM writes normal requests use.
 from __future__ import annotations
 
 import base64
+import json
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import delete, select
@@ -59,6 +60,15 @@ async def export_backup(session: AsyncSession) -> dict:
                 "encrypted_value": _b64(s.encrypted_value),
                 "encrypted_metadata": _b64(s.encrypted_metadata),
                 "tag_ids": tags_by_secret.get(s.id, []),
+                # Agent access settings (no value, no grants). Restored turned
+                # off: a backup carries no project, and agent access needs one.
+                "agent_access": {
+                    "allowed_hosts": json.loads(s.agent_allowed_hosts or "[]"),
+                    "auth_style": s.agent_auth_style,
+                    "auth_header": s.agent_auth_header,
+                    "basic_role": s.agent_basic_role,
+                    "basic_username": s.agent_basic_username,
+                },
                 "versions": [
                     {"id": v.id, "encrypted_value": _b64(v.encrypted_value), "created_at": v.created_at.isoformat()}
                     for v in versions_by_secret.get(s.id, [])
@@ -108,6 +118,17 @@ async def import_backup(session: AsyncSession, bundle: dict) -> dict:
             encrypted_value=_unb64(s["encrypted_value"]),
             encrypted_metadata=_unb64(s.get("encrypted_metadata")),
         )
+        agent = s.get("agent_access") or {}
+        if isinstance(agent, dict):
+            hosts = agent.get("allowed_hosts") or []
+            secret.agent_allowed_hosts = json.dumps(
+                [h for h in hosts if isinstance(h, str)][:20]
+            )
+            secret.agent_auth_style = agent.get("auth_style")
+            secret.agent_auth_header = agent.get("auth_header")
+            secret.agent_basic_role = agent.get("basic_role")
+            secret.agent_basic_username = agent.get("basic_username")
+        secret.agent_enabled = False  # needs a project, which a backup doesn't carry
         session.add(secret)
         for tag_id in s.get("tag_ids", []):
             session.add(SecretTagLink(secret_id=secret.id, tag_id=tag_id))
