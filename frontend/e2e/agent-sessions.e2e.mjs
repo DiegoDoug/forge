@@ -395,8 +395,9 @@ async function oneStreamAndTakeover(base) {
   const opened = streamRequests(context);
   const first = await openPage(context, "/agent-sessions", base);
   const second = await openPage(context, "/secrets", base);
-  // Past a full lease (6s TTL + a 2s renewal): a lease that lapsed while its
-  // holder was alive would show up here as a second stream.
+  // Several lease renewals (every 2s): a lease that lapsed while its holder
+  // was alive would show up here as a second stream. The throttled-timer
+  // test below watches past a full 25s lease.
   await sleep(8000);
   const holders = new Set(opened);
   assert.equal(holders.size, 1, `one tab holds the stream (got ${holders.size})`);
@@ -428,6 +429,45 @@ test("several tabs share one stream on a plain-HTTP LAN origin (lease)", async (
   assert.deepEqual(env, { secure: false, locks: false }, "this origin must exercise the lease path");
   await context.close();
   await oneStreamAndTakeover(LAN_BASE);
+});
+
+test("a leader tab whose timers are throttled keeps the stream on a LAN origin (lease)", async () => {
+  if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
+  await clearQueue();
+  const context = await newContext({}, LAN_BASE);
+  // Chrome runs a hidden tab's timers about once a minute; an EventSource in
+  // that tab still delivers. Setting window.__throttle reproduces that.
+  await context.addInitScript(() => {
+    const real = window.setInterval.bind(window);
+    window.setInterval = (fn, ms, ...args) => {
+      let last = 0;
+      return real(() => {
+        if (window.__throttle) {
+          if (Date.now() - last < 60000) return;
+          last = Date.now();
+        }
+        fn(...args);
+      }, ms);
+    };
+  });
+  const opened = streamRequests(context);
+  const first = await openPage(context, "/agent-sessions", LAN_BASE);
+  const second = await openPage(context, "/secrets", LAN_BASE);
+  await eventually(() => opened.length > 0, { message: "a tab to open the stream" });
+  await sleep(3000);
+  assert.equal(new Set(opened).size, 1, "one tab holds the stream");
+  const leader = opened[0];
+  // Let the throttled tab's one tick of the minute pass, then watch longer
+  // than any lease: the server's 10s pings keep arriving the whole time.
+  await leader.evaluate(() => {
+    window.__throttle = true;
+  });
+  await sleep(30000);
+  const holders = new Set(opened);
+  assert.equal(holders.size, 1, `the stream stays with one tab (opened by ${holders.size})`);
+  assert.equal(opened.length, 1, "no stream was reopened");
+  assert.deepEqual([...first.errors, ...second.errors], []);
+  await context.close();
 });
 
 test("copy buttons work on a plain-HTTP LAN origin (no Clipboard API)", async () => {

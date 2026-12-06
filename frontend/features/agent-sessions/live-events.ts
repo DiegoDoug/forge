@@ -9,8 +9,11 @@
  *
  * - Leader election: Web Locks where available. Web Locks exists only on
  *   HTTPS or localhost; on a plain-HTTP LAN origin the leader holds a
- *   localStorage lease instead, renewed every 2s and taken over after 6s of
- *   silence (D30).
+ *   localStorage lease instead (D30). The leader renews it every 2s and on
+ *   everything the stream delivers (a ping comes at least every 10s), so a
+ *   hidden leader whose timers the browser throttles to once a minute keeps
+ *   it. Another tab takes over 25s after the renewals stop, or at once when
+ *   the leader's page goes away.
  * - On every (re)connect, and when a tab takes over as leader, consumers get a
  *   `resync` signal and the leader fetches the pending queue and relays it, so
  *   nothing sent during a drop is missed (D29, D32).
@@ -30,7 +33,8 @@ const CHANNEL = "forge-agent-live";
 const LOCK = "forge-agent-live-leader";
 const LEASE_KEY = "forge-agent-live-lease";
 const LEASE_RENEW_MS = 2000;
-const LEASE_TTL_MS = 6000;
+// Past two missed server pings (10s each): the stream alone keeps the lease.
+const LEASE_TTL_MS = 25000;
 const POLL_MS = 5000;
 // The server sends a `ping` after 10s of silence (PING_SECONDS in
 // backend/app/api/routes/agent_sessions.py). A stream silent for longer than
@@ -147,6 +151,15 @@ export class LiveEvents {
     }
   }
 
+  /** Renews the lease from stream activity; timers alone can be throttled. */
+  private renewLease(): void {
+    if (!this.leaseTimer || !this.leader || this.stopped) return;
+    const lease = this.readLease();
+    // Another tab's live lease means it took over: checkLease steps down.
+    if (lease && lease.id !== this.id && lease.until > Date.now()) return;
+    this.writeLease();
+  }
+
   private checkLease(): void {
     if (this.stopped) return;
     const lease = this.readLease();
@@ -204,7 +217,9 @@ export class LiveEvents {
     this.source = source;
     this.lastHeard = Date.now();
     const heard = () => {
-      if (this.source === source) this.lastHeard = Date.now();
+      if (this.source !== source) return;
+      this.lastHeard = Date.now();
+      this.renewLease();
     };
     source.addEventListener("ready", () => {
       heard();
