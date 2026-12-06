@@ -25,28 +25,32 @@ Two follow-ups to Agent Sessions v1 (TODOS.md, Agent Sessions section):
 | forge_create_note, forge_create_document | Always created in the token's project (`project_for_call`); another `project_id` is refused with `wrong_project`. |
 | forge_update_note, forge_update_document | The item must be in the token's project (`check_item_project`: anything else is "not found"); a `project_id` other than the token's is refused (no moving items out). |
 | forge_delete_note, forge_delete_document | The item must be in the token's project. Still needs `forge:delete` and `confirm`. |
-| forge_link_items | Both items must be in the token's project; either one outside it is "not found". |
-| forge_unlink_items | The link is loaded by id and both of its items are loaded; unless both are in the token's project the call fails with "Link not found", exactly as for an unknown id. |
+| forge_link_items | Both items must be in the token's project; either one outside it is "not found". Self-links stay refused (`knowledge_link_self`). Re-linking an existing pair returns the existing link and records no event; `items_linked` is recorded only when a link is created. |
+| forge_unlink_items | The link is loaded by id and both of its items are looked up. Deleting a note or document leaves its links behind (notes/service.py:94), so an end may be missing: the call is allowed when at least one end exists and every end that exists is in the token's project; otherwise "Link not found", exactly as for an unknown id. |
 | forge_list_projects | Returns only the token's own project. |
-| forge_update_project | Only the token's own project (another id is "Project not found"); every field the tool already accepts may change. |
+| forge_update_project | Only the token's own project (another id is "Project not found"). A bound token may change `name`, `description` and `color`; `archived` (alone or with other fields, the whole call is refused and nothing changes) is refused with code `bound_cannot_archive`: "Project-bound tokens can't archive their project; ask the user to archive it in Forge" (an agent must not hide its project from the user). Unbound tokens keep every field. |
 | forge_create_project | Stays refused: a bound agent can't create projects. |
 
-- Scopes are unchanged: writes need `forge:write` and deletes need `forge:delete`. A read-only project token stays read-only.
-- Every successful write by a bound token records a timeline event through `record_bound_event`, after its own commit: `note_created`, `note_updated`, `note_deleted`, `document_created`, `document_updated`, `document_deleted`, `items_linked`, `items_unlinked` and `project_updated`, each with `ref_type` (`note`, `document`, `link`, `project`) and `ref_id`. Events carry no titles or field values (no schema change); the timeline shows a fixed one-line summary per type, such as "Updated a note". If the event write fails after the item's own write committed, the error reaches the agent as for the existing bound tools (`forge_capture_*`); the item change stays.
+- Scopes are unchanged: writes need `forge:write` and deletes need `forge:delete`. A read-only project token stays read-only. A bound token with `forge:delete` can delete any note or document in its project, including ones a person wrote; docs/MCP_Usage.md and docs/Security.md say so and advise granting `forge:delete` only when needed (taste d2).
+- Every successful write by a bound token records a timeline event through `record_bound_event`, after its own commit: `note_created`, `note_updated`, `note_deleted`, `document_created`, `document_updated`, `document_deleted`, `items_linked`, `items_unlinked` and `project_updated`, each with `ref_type` (`note`, `document`, `link`, `project`) and `ref_id`. Events carry no titles or field values (no schema change); the timeline shows a fixed one-line summary per type, such as "Updated a note". If the event write fails after the item's own write committed, `record_bound_event` logs it at ERROR with the trace, tool name and item id, and the tool still returns its normal result, so an agent never retries a write that succeeded (applies to every bound tool that records events, the existing ones included).
 - Unbound tokens behave exactly as before: same arguments, same results, no events.
+- Agent-facing messages: `wrong_project` keeps its message, which already names the fix (omit project_id). A missing scope ("MCP token lacks required scope: X") gains "; ask the user for a token with this scope (Settings → MCP access)". When `check_item_project` hides another project's item, the server logs the real reason at DEBUG. Each re-added tool's description gains one sentence on its project-bound behaviour (for example "Project-bound tokens: always created in the token's project."), and forge_update_project's says bound tokens can't archive.
 - Approach: checks go inline in each tool, using the existing helpers (`project_for_call`, `check_item_project`, `record_bound_event`), the same way the current bound tools work. Each tool is added to `BOUND_TOKEN_TOOLS` with its own cross-project test. The existing test that iterates every registered tool keeps failing closed for anything not on the list.
 
 ### Timeline retention
 
-- New setting `agent_event_retention_days`, default 90, set with the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable: an integer ≥ 0, validated by Settings (a negative or non-numeric value stops startup with a clear error). `0` keeps everything.
-- `prune_agent_events(db, now)` deletes events whose `created_at` is older than the cutoff (`utcnow() - days`, both in UTC as all Forge timestamps are), inside `write_transaction`, but never the row with the highest `seq`. Event numbers are assigned as `max(seq) + 1` (D34), so deleting every row would restart numbering at 1, and live timelines that catch up "after seq N" would miss new events.
-- The existing lifespan sweeper (`run_expiry_sweeper`, every 5s) also runs the prune: first about one minute after startup (so frequent restarts still prune), then once an hour, timed with `time.monotonic()` in the loop. A failed prune is logged and the loop carries on, as the expiry sweep does.
+- New setting `agent_event_retention_days`, default 90, set with the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable: an integer from 0 to 36500, validated by Settings (a negative or non-numeric value stops startup; the error names `FORGE_AGENT_EVENT_RETENTION_DAYS`, the value given and "an integer from 0 to 36500", tested). `0` keeps everything.
+- `prune_agent_events(db, now)` deletes events whose `created_at` is older than the cutoff (`utcnow() - days`, both in UTC as all Forge timestamps are), in batches of 5,000 rows, one `write_transaction` per batch (so agent writes wait at most one batch), looping until a batch deletes fewer than 5,000, and never the row with the highest `seq` (seq is global, `uq_agent_events_seq`). A new migration adds index `ix_agent_events_created_at`. Event numbers are assigned as `max(seq) + 1` (D34), so deleting every row would restart numbering at 1, and live timelines that catch up "after seq N" would miss new events.
+- The existing lifespan sweeper (`run_expiry_sweeper`, every 5s) also runs the prune: first about one minute after startup (so frequent restarts still prune), then once an hour, timed with `time.monotonic()` in the loop. A failed prune is logged with `logger.exception` (trace plus the cutoff) and retried at the next hourly slot; the loop carries on, as the expiry sweep does.
+- `add_event` already computes `max(seq)+1` inside the same BEGIN IMMEDIATE transaction as its insert (service.py:338), so a prune batch and an insert serialize; a test interleaves them. `add_event` gets a comment stating the invariant: the prune never deletes the highest-seq row, and nothing else may delete agent_events rows without keeping it.
+- The timeline is best-effort: an event write that fails after the item's write is logged, not retried. docs/Security.md says so.
 - Only events are deleted; `agent_sessions` and `secret_grants` rows stay. "Used in N earlier sessions" counts grants, so it doesn't change. After pruning, an old session's timeline simply starts later.
 
 ### Timeline display, docs and logs
 
 - The session timeline (`frontend/features/agent-sessions/timeline.tsx`) gets a label, icon and one-line summary for each new event type, so none falls back to the raw type name. A row whose note or document was later deleted still renders: refs are loose ids and never fetched to draw a row.
-- Docs: `docs/MCP_Usage.md` (project-bound tokens: the tool list and rules above), `docs/API.md` (tool counts), `docs/Deployment.md` (the retention setting).
+- Docs: `docs/MCP_Usage.md` (project-bound tokens: the tool list and rules above, one example call per tool, the `wrong_project`, `bound_cannot_archive` and missing-scope responses, and that "not found" can mean another project's item), `docs/API.md` (tool counts), `docs/Deployment.md` (the retention setting with a sample `.env` line; `0` means keep forever).
+- The timeline shows one line, "Older events were removed after N days.", when it has paged to its oldest event, retention is on (`event_retention_days > 0`, a new field on the session detail response) and the session started before the cutoff. It shows nothing for retention 0 or a session newer than the cutoff, and the line alone for a session whose events were all removed.
 - Each prune that deletes rows logs one INFO line with the count and the cutoff; nothing is logged when nothing is deleted.
 
 ## Rejected approaches
@@ -57,8 +61,8 @@ Two follow-ups to Agent Sessions v1 (TODOS.md, Agent Sessions section):
 
 ## Tests
 
-- One cross-project test per re-added note/document/link tool: it works in the token's own project; another project's item and an unscoped item are "not found" (or `wrong_project` for creates and moves); and the timeline event is recorded. forge_list_projects returns exactly the token's project; forge_update_project changes it, records `project_updated`, and refuses another project as "not found". An unbound-token regression for each changed tool.
-- Retention, with injected time: rows past the cutoff are deleted and newer ones kept; the highest-seq row survives even when it's past the cutoff; the next event's seq is still `max + 1`; `0` disables pruning; a negative value is rejected by Settings; the sweeper prunes on its first pass after the startup delay and then not again within the hour, driven by keyword parameters `run_expiry_sweeper(..., clock=time.monotonic, prune_initial_delay=60, prune_interval=3600)` that the test sets to a fake clock.
+- One cross-project test per re-added note/document/link tool: it works in the token's own project; another project's item and an unscoped item are "not found" (or `wrong_project` for creates and moves); and the timeline event is recorded. forge_list_projects returns exactly the token's project; forge_update_project changes it, records `project_updated`, and refuses another project as "not found". An unbound-token regression for each changed tool. One table-driven test runs every BOUND_TOKEN_TOOLS entry that takes an item or project id with another project's id and with an unscoped item, and expects "not found" or `wrong_project`. forge_update_project with `archived` is refused for a bound token, also when sent with name, and changes nothing; an unbound token can still archive. The table-driven test compares the response for another project's id with the response for an id that doesn't exist (same code and message). forge_unlink_items with one end deleted: allowed when the other end is in the project. Re-linking an existing pair records no event.
+- Retention, with injected time: rows past the cutoff are deleted and newer ones kept; the highest-seq row survives even when it's past the cutoff; the next event's seq is still `max + 1`; `0` disables pruning; a negative value is rejected by Settings; the sweeper prunes on its first pass after the startup delay and then not again within the hour, a prune and an `add_event` interleaved keep seq increasing; 12,000 old rows are removed across three batches; stored `created_at` values written by `add_event` (not hand-built) are compared correctly with the cutoff; a value over 36500 is rejected; driven by keyword parameters `run_expiry_sweeper(..., clock=time.monotonic, prune_initial_delay=60, prune_interval=3600)` that the test sets to a fake clock.
 
 ## Out of scope
 
@@ -77,7 +81,30 @@ Two follow-ups to Agent Sessions v1 (TODOS.md, Agent Sessions section):
 - E2: docs/MCP_Usage.md, docs/API.md, docs/Deployment.md updated to the new tool set and setting.
 - E3: one INFO log line per prune that deletes rows (count, cutoff).
 - E4, E5, E6 deferred to TODOS.md.
+- CEO voice accepted: bound forge_update_project may change name/description/color only (archived refused, tested); one table-driven cross-project test over BOUND_TOKEN_TOOLS; timeline marker "Older events were removed after N days" (session detail gains event_retention_days); comment on add_event's seq invariant; delete risk documented in MCP_Usage.md and Security.md.
 <!-- /autoplan-accepted:ceo -->
+
+<!-- autoplan-accepted:dx -->
+- record_bound_event: an event-write failure is logged at ERROR (trace, tool, item id) and the tool returns its normal result; applies to all bound tools.
+- forge_update_project for bound tokens refuses archived with code bound_cannot_archive and message "Project-bound tokens can't archive their project; ask the user to archive it in Forge" (tested).
+- require_scope's message gains "; ask the user for a token with this scope (Settings → MCP access)" (tested for one tool).
+- check_item_project logs the hidden reason at DEBUG.
+- Each re-added tool's description states its project-bound behaviour; forge_update_project's says bound tokens can't archive.
+- Settings rejects a negative/non-integer FORGE_AGENT_EVENT_RETENTION_DAYS with an error naming the variable, value and "integer ≥ 0" (tested).
+- Prune failures logged with logger.exception and the cutoff.
+- docs/MCP_Usage.md: one example call per re-added tool, the wrong_project / bound_cannot_archive / missing-scope responses, and that "not found" can mean another project's item. docs/Deployment.md: sample .env line; 0 = keep forever.
+<!-- /autoplan-accepted:dx -->
+
+<!-- autoplan-accepted:eng -->
+- forge_link_items records items_linked only when a link is created; self-links stay refused.
+- forge_unlink_items allowed when ≥1 end exists and every existing end is in the token's project; else "Link not found" (tested with one end deleted).
+- forge_update_project: any call with archived from a bound token is refused whole (tested alone and with name); unbound archive still works (tested).
+- Retention setting range 0–36500 (36501 rejected, tested).
+- Prune deletes in 5,000-row batches, one write_transaction each, keeps the highest-seq row; new migration adds ix_agent_events_created_at; tests: 12,000 rows over 3 batches, interleaved prune/add_event, add_event-written created_at.
+- Pruned-events line shows only when retention > 0 and the session started before the cutoff; nothing for retention 0 or newer sessions.
+- Table-driven test compares another project's id with an unknown id (same code and message) and includes project_id=null.
+- docs/Security.md states the timeline is best-effort when an event write fails.
+<!-- /autoplan-accepted:eng -->
 ## Review record
 
 ### CEO review — Step 0 (autoplan, SELECTIVE EXPANSION)
@@ -137,7 +164,387 @@ HOLD checks: about 12 files (6 backend sources, 1 frontend, 3 docs, 2 test files
 - E2: docs/MCP_Usage.md, docs/API.md, docs/Deployment.md updated to the new tool set and setting.
 - E3: one INFO log line per prune that deletes rows (count, cutoff).
 - E4, E5, E6 deferred to TODOS.md.
+- CEO voice accepted: bound forge_update_project may change name/description/color only (archived refused, tested); one table-driven cross-project test over BOUND_TOKEN_TOOLS; timeline marker "Older events were removed after N days" (session detail gains event_retention_days); comment on add_event's seq invariant; delete risk documented in MCP_Usage.md and Security.md.
 <!-- /autoplan-accepted:ceo -->
 
 
-<!-- autoplan-baseline-edits:ceo {"sourceSha256":"179922b1ef2277b839733263ac1f87008b1cdf457814587c86916e94fffe62ee","replacements":[{"oldText":"| forge_unlink_items | Both ends of the link must be in the token's project; otherwise \"Link not found\". |\n","newText":"| forge_unlink_items | The link is loaded by id and both of its items are loaded; unless both are in the token's project the call fails with \"Link not found\", exactly as for an unknown id. |\n"},{"oldText":"| forge_update_project | Only the token's own project. |\n","newText":"| forge_update_project | Only the token's own project (another id is \"Project not found\"); every field the tool already accepts may change. |\n"},{"oldText":"- Every successful write by a bound token records a timeline event through `record_bound_event`, after its own commit: `note_created`, `note_updated`, `note_deleted`, `document_created`, `document_updated`, `document_deleted`, `items_linked`, `items_unlinked` and `project_updated`, each with `ref_type`/`ref_id`. The session timeline shows them.\n","newText":"- Every successful write by a bound token records a timeline event through `record_bound_event`, after its own commit: `note_created`, `note_updated`, `note_deleted`, `document_created`, `document_updated`, `document_deleted`, `items_linked`, `items_unlinked` and `project_updated`, each with `ref_type` (`note`, `document`, `link`, `project`) and `ref_id`. Events carry no titles or field values (no schema change); the timeline shows a fixed one-line summary per type, such as \"Updated a note\". If the event write fails after the item's own write committed, the error reaches the agent as for the existing bound tools (`forge_capture_*`); the item change stays.\n"},{"oldText":"- New setting `agent_event_retention_days`, default 90, set with the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable. `0` keeps everything.\n- `prune_agent_events(db, now)` deletes events whose `created_at` is older than the cutoff, inside `write_transaction`, but never the row with the highest `seq`. Event numbers are assigned as `max(seq) + 1` (D34), so deleting every row would restart numbering at 1, and live timelines that catch up \"after seq N\" would miss new events.\n- The existing lifespan sweeper (`run_expiry_sweeper`, every 5s) also runs the prune once an hour, counted by its own loop. Its first prune runs after the first hour, never at startup. A failed prune is logged and the loop carries on, as the expiry sweep does.\n","newText":"- New setting `agent_event_retention_days`, default 90, set with the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable: an integer ≥ 0, validated by Settings (a negative or non-numeric value stops startup with a clear error). `0` keeps everything.\n- `prune_agent_events(db, now)` deletes events whose `created_at` is older than the cutoff (`utcnow() - days`, both in UTC as all Forge timestamps are), inside `write_transaction`, but never the row with the highest `seq`. Event numbers are assigned as `max(seq) + 1` (D34), so deleting every row would restart numbering at 1, and live timelines that catch up \"after seq N\" would miss new events.\n- The existing lifespan sweeper (`run_expiry_sweeper`, every 5s) also runs the prune: first about one minute after startup (so frequent restarts still prune), then once an hour, timed with `time.monotonic()` in the loop. A failed prune is logged and the loop carries on, as the expiry sweep does.\n"},{"oldText":"- One cross-project test per re-added tool: it works in the token's own project; another project's item and an unscoped item are \"not found\" (or `wrong_project` for creates and moves); and the timeline event is recorded. An unbound-token regression for each changed tool.\n- Retention, with injected time: rows past the cutoff are deleted and newer ones kept; the highest-seq row survives even when it's past the cutoff; the next event's seq is still `max + 1`; `0` disables pruning; the sweeper's hourly cadence.\n","newText":"- One cross-project test per re-added note/document/link tool: it works in the token's own project; another project's item and an unscoped item are \"not found\" (or `wrong_project` for creates and moves); and the timeline event is recorded. forge_list_projects returns exactly the token's project; forge_update_project changes it, records `project_updated`, and refuses another project as \"not found\". An unbound-token regression for each changed tool.\n- Retention, with injected time: rows past the cutoff are deleted and newer ones kept; the highest-seq row survives even when it's past the cutoff; the next event's seq is still `max + 1`; `0` disables pruning; a negative value is rejected by Settings; the sweeper prunes on its first pass after the startup delay and then not again within the hour, driven by keyword parameters `run_expiry_sweeper(..., clock=time.monotonic, prune_initial_delay=60, prune_interval=3600)` that the test sets to a fake clock.\n"}]} -->
+
+**0H.** CEO plan saved at `~/.gstack/projects/DiegoDoug-forge/ceo-plans/2026-12-06-agent-tools-and-retention.md`. Spec review: 3 rounds (7 → 8 → 9/10, PASS), 12 issues found, 12 fixed, 0 remaining. Document approval: auto-decided A (approve; autoplan P6).
+
+**0I Temporal interrogation** (human team / CC+gstack)
+- Hour 1: allowlist entries and per-tool checks; `_common` helpers already cover create/item rules. Link/unlink need item loads (knowledge service has `_get_item_or_404`). ~2h / ~15min.
+- Hour 2–3: event types and the frontend labels; list/update project filtering. ~2h / ~15min.
+- Hour 4–5: prune function, setting, sweeper params; check `created_at` is stored naive-UTC like the rest (use `utcnow()` for the cutoff). ~2h / ~15min.
+- Hour 6+: tests (≈11 tool tests, 6 retention tests), docs. ~4h / ~25min.
+No feasibility blockers.
+
+**Step 0.5 dual voices.** Claude CEO subagent: completed (input hash 86062c30…). Codex: not installed → unavailable. Tag: [subagent-only].
+
+Dispositions of the CEO voice's findings:
+| Finding | Severity | Disposition |
+|---|---|---|
+| Inline checks drift; add a parametrized cross-project test | High | ACCEPTED (table-driven test over BOUND_TOKEN_TOOLS) |
+| Retention is hygiene, not 10x | Medium | Noted; framed as hygiene |
+| Bound deletes can remove human-written items | High | TASTE d2: keep scope-gated deletes + document risk (recommended); alt: restrict to agent-created items. Undo/trash stays E5 (deferred) |
+| update_project "every field" | High | ACCEPTED: name/description/color only; archived refused |
+| Events carry no content | Medium | TASTE d3: keep no-title events (no schema change); content snapshot added to E5's TODO |
+| Event-write failure → retry duplicates | Medium | TASTE d1: follow existing bound tools (error surfaces); alt: one transaction for item+event |
+| Pruned timelines look like data loss | — | ACCEPTED: "Older events were removed" marker |
+| Highest-seq row is fragile | — | ACCEPTED: invariant comment + existing survival test; a counter table is not needed now |
+| Agent-only tools / per-project retention dismissed fast | Medium | Noted; per-project retention listed in NOT in scope |
+| Competitive: undo/diff in timeline | Medium | Already deferred as E5/E6 |
+
+```
+CEO DUAL VOICES — CONSENSUS TABLE:
+  Dimension                            Claude  Codex  Consensus
+  1. Premises valid?                    mostly  N/A    N/A
+  2. Right problem to solve?            yes     N/A    N/A
+  3. Scope calibration correct?         yes*    N/A    N/A
+  4. Alternatives sufficiently explored?partial N/A    N/A
+  5. Competitive/market risks covered?  partial N/A    N/A
+  6. 6-month trajectory sound?          yes*    N/A    N/A
+  * with accepted changes. Outside unavailable: no CONFIRMED cells.
+```
+
+### CEO review sections
+
+**Section 1 Architecture.** Current scope: accepted E1–E3 + CEO-voice changes; deferred E4–E6; taste d1–d3 pending gate.
+```
+ MCP client ──Bearer──> ForgeMCPServer.call_tool ──allowlist (BOUND_TOKEN_TOOLS)──> tool fn
+                                                                                     │
+               _common.project_for_call / check_item_project  <──────────────────────┤
+               notes/documents/knowledge/projects services (unchanged) <─────────────┤
+               record_bound_event ──> agent_sessions.record_tool_event ──> agent_events (+ bus)
+ lifespan: run_expiry_sweeper ──every 5s──> expire_due
+                               └─after 60s, then hourly──> prune_agent_events ──> agent_events
+ frontend timeline.tsx <── SSE/bus + GET /sessions/{id}/events
+```
+Data flows: happy (item in own project → write → event); nil (no project_id on create → token's project); empty (unscoped item → not found); error (service raises AppError → ToolError with code; event write fails → error, item stays — d1). No new state machines. Security boundary unchanged: the allowlist + per-tool project checks. Scaling: prune is one indexed DELETE per hour (see S7). Rollback: revert the commit; tools return to refused, events stay. Findings: archived field (fixed), check drift (test added).
+
+**Section 2 Error & Rescue Map**
+```
+  CODEPATH                          | WHAT CAN GO WRONG                     | CLASS
+  bound create_note/document        | project_id ≠ token's                  | ProjectMismatchError (wrong_project)
+  bound update/delete note/document | item in other project / unscoped      | NotFoundError
+  bound link_items                  | either item elsewhere                 | NotFoundError
+  bound unlink_items                | link unknown or an end elsewhere      | NotFoundError ("Link not found")
+  bound update_project              | other id / archived given             | NotFoundError / AppError validation_error
+  record_bound_event after write    | DB locked / failure                   | OperationalError → masked crash (d1)
+  prune_agent_events                | DB locked                             | OperationalError
+  Settings                          | negative/non-int retention            | ValidationError at startup
+
+  CLASS              | RESCUED? | ACTION                                   | USER SEES
+  wrong_project      | Y        | ToolError "[wrong_project] …"            | agent gets coded error
+  NotFoundError      | Y        | ToolError, same text as unknown id       | no existence leak
+  validation_error   | Y        | ToolError                                | agent told field refused
+  event OperationalError | N (d1) | SDK masks + logs crash               | agent sees generic error; item saved
+  prune OperationalError | Y    | logged by sweeper loop, retried next hour| nothing; log line
+  Settings ValidationError| N   | startup fails with field name           | operator sees clear error
+```
+GAP noted under d1 only (surfaced at gate).
+
+**Section 3 Security.** Threats: (a) cross-project write via id guessing — mitigated by check_item_project, likelihood Med, impact High, tested by table test; (b) prompt-injected agent deletes human notes — likelihood Low–Med, impact High, mitigated only by opt-in forge:delete + docs (d2); (c) agent archives its project — fixed by allowlist; (d) link to another project's item leaks existence — "not found" for both. No new secrets, no new endpoints except a read-only field on session detail.
+
+**Section 4 Data flow & edge cases.** `INPUT → scope → project check → service write → commit → event`. Shadow paths: nil project_id → token's; wrong type in link → existing 422; duplicate link → existing idempotent path (returns existing link; event still recorded once per call — acceptable); concurrent delete + update of same note → service 404 for the loser. Async ordering: prune vs add_event both use BEGIN IMMEDIATE (single writer), so the "keep highest seq" check and the next insert cannot interleave; mechanism: SQLite write lock in write_transaction. Timeline: zero events after prune → "Older events…" marker only when oldest loaded ≠ session_bound.
+
+**Section 5 Code quality.** Inline checks follow capture tools' pattern. Risk of drift handled by the table test. No method > 5 branches expected; sweeper gains one elapsed-time branch.
+
+**Section 6 Tests.**
+```
+ NEW THING                         TEST TYPE     HAPPY / FAILURE / EDGE
+ 10 bound tool rules               integration   own project / other project / unscoped (table test)
+ update_project field allowlist    integration   name ok / archived refused / unbound unaffected
+ 9 event types                     integration   event row with ref_type/ref_id per write
+ prune_agent_events                unit          cutoff / keep highest seq / days=0
+ Settings validation               unit          negative and "abc" rejected
+ sweeper cadence                   unit          fake clock: 60s first, hourly after
+ timeline labels + pruned marker   E2E (browser) one new event type renders its label; marker shows
+```
+2am test: the table test. Hostile QA: unlink a link whose one end moved projects later. Chaos: prune while events stream (write lock serializes).
+
+**Section 7 Performance.** Prune: `DELETE … WHERE created_at < ? AND seq < (SELECT max(seq))` — created_at has no index; table scan hourly. At 100k rows that's milliseconds in SQLite; acceptable, noted. Table test adds ~11 calls; fine.
+
+**Section 8 Observability.** INFO line per prune with count/cutoff (E3); tool errors already logged by the SDK/AppError path. Debuggable from timeline + logs.
+
+**Section 9 Deployment.** No migration (event types are strings; new response field is computed). New env var with default. Rollback = revert; harmless. Post-deploy check: one bound write appears on the timeline.
+
+**Section 10 Trajectory.** Reversibility 4/5 (pruned events are gone; everything else reverts). Debt: inline checks (mitigated), no undo (E5). Path to undo/diff stays open.
+
+**Section 11** SKIPPED (no UI scope detected by Phase 0; the timeline label change is display text within an existing component).
+
+### Required outputs
+
+REALITY: premise-table pass unverified=0 backend/app/mcp/server.py:86
+REALITY: already-done pass no commits on origin/master touch BOUND_TOKEN_TOOLS (server.py has only 2992a71, pre-allowlist) backend/app/mcp/server.py:86
+REALITY: surface-check pass every named tool exists (`forge_*` list from backend/app/mcp/tools/*.py), run_expiry_sweeper exists backend/app/services/agent_sessions/service.py:1224
+REALITY: binding-decisions pass branch decisions D2/D17 (fail-closed allowlist) and D34 (seq) are kept backend/app/services/agent_sessions/service.py:338
+REALITY: numbers pass 90 days [measured: TODOS.md:19]; 5s sweep [measured: backend/app/services/agent_sessions/service.py:1221]; 60s/3600s [estimated]; ~12 files [estimated] TODOS.md:19
+REALITY: deferred-asks pass no linked issue TODOS.md:5
+REALITY: pr-count pass no .gstack/ship-policy.json → one PR docs/designs/agent-tools-and-retention.md:1
+
+**NOT in scope.** Deferred (TODOS.md): E4 Settings UI for retention; E5 undo/trash for agent writes + event content snapshots; E6 clickable timeline refs. Rejected: policy table abstraction; agent-only tools; per-project/per-session retention; grants and sessions retention; seq counter table.
+
+**What already exists.** Allowlist + enforcement (server.py:86/:194); project helpers (_common.py:119/:130); event helper (_common.py:137); link service (knowledge/service.py:267); sweeper (service.py:1224); bound-token tests (tests/test_mcp_bound_tokens.py). All reused.
+
+**Dream state delta.** After this plan: scoped agent writes with an audit line per change, bounded event storage. Remaining to the ideal: undo and content in the timeline (E5/E6).
+
+**Failure Modes Registry**
+```
+  CODEPATH            | FAILURE MODE            | RESCUED? | TEST? | USER SEES?           | LOGGED?
+  bound write tools   | cross-project id        | Y        | Y     | not found            | n/a
+  update_project      | archived by agent       | Y        | Y     | validation_error     | n/a
+  record_bound_event  | event write fails       | N (d1)   | N     | generic tool error   | Y (SDK)
+  prune               | DB error                | Y        | N     | nothing              | Y
+  prune               | deletes highest seq     | prevented| Y     | —                    | —
+  Settings            | bad retention value     | N        | Y     | startup error        | Y
+```
+No row is RESCUED=N + TEST=N + Silent → 0 CRITICAL GAPS.
+
+Stale diagram audit: docs/designs/agent-home-base.md describes the bound allowlist as v1-only; updated when MCP_Usage.md changes (E2). No ASCII diagrams in touched code files.
+
+## Implementation Tasks (CEO)
+- [ ] **T1 (P1, human ~3h / CC ~20min)** — mcp tools — re-add 10 tools with bound checks, field allowlist for update_project, events. Verify: pytest tests/test_mcp_bound_tokens.py.
+- [ ] **T2 (P1, human ~2h / CC ~15min)** — tests — table-driven cross-project test + per-tool tests. Verify: pytest.
+- [ ] **T3 (P1, human ~2h / CC ~15min)** — agent_sessions — prune + setting + sweeper params + seq comment + log. Verify: pytest tests/test_agent_sessions_service.py -k prune.
+- [ ] **T4 (P2, human ~1h / CC ~10min)** — frontend — timeline labels + pruned marker (+ session detail field). Verify: next build + E2E.
+- [ ] **T5 (P2, human ~1h / CC ~5min)** — docs — MCP_Usage, API, Deployment, Security. Verify: read-through.
+
+```
+  +====================================================================+
+  |            MEGA PLAN REVIEW — COMPLETION SUMMARY                   |
+  +====================================================================+
+  | Mode selected        | SELECTIVE EXPANSION                         |
+  | System Audit         | allowlist fail-closed; seq=max+1 hazard     |
+  | Step 0               | 6 proposals: 3 accepted, 3 deferred         |
+  | Section 1  (Arch)    | 2 issues found (both fixed)                 |
+  | Section 2  (Errors)  | 8 error paths mapped, 1 GAPS (d1)           |
+  | Section 3  (Security)| 4 issues found, 2 High severity             |
+  | Section 4  (Data/UX) | 6 edge cases mapped, 0 unhandled            |
+  | Section 5  (Quality) | 1 issues found                              |
+  | Section 6  (Tests)   | Diagram produced, 0 gaps                    |
+  | Section 7  (Perf)    | 1 issues found (unindexed hourly scan, ok)  |
+  | Section 8  (Observ)  | 0 gaps found                                |
+  | Section 9  (Deploy)  | 0 risks flagged                             |
+  | Section 10 (Future)  | Reversibility: 4/5, debt items: 2           |
+  | Section 11 (Design)  | SKIPPED (no UI scope)                       |
+  +--------------------------------------------------------------------+
+  | NOT in scope         | written (8 items)                           |
+  | What already exists  | written                                     |
+  | Dream state delta    | written                                     |
+  | Error/rescue registry| 8 rows, 0 CRITICAL GAPS                     |
+  | Failure modes        | 6 total, 0 CRITICAL GAPS                    |
+  | TODOS.md updates     | 3 items proposed (E4–E6, at gate)           |
+  | Scope proposals      | 6 proposed, 3 accepted                      |
+  | CEO plan             | written                                     |
+  | Outside voice        | codex: unavailable (not installed)          |
+  | Lake Score           | N/A                                         |
+  | Diagrams produced    | 3 (architecture, error map, test map)       |
+  | Stale diagrams found | 0                                           |
+  | Unresolved decisions | 3 (taste d1–d3, at final gate)              |
+  | Reality rows         | 7/7 rows (PLAN_REALITY), 0 unverified       |
+  +====================================================================+
+```
+
+
+### DX review (autoplan, DX POLISH)
+
+**Product type:** MCP tool surface (API/Service for AI agents), auto-decided. **Persona** (auto, P6; README.md:17 "connect Claude Code (or another MCP client) to one project"):
+```
+TARGET DEVELOPER PERSONA
+Who:       an AI coding agent (Claude Code) holding a project-bound token, plus the developer who set it up
+Context:   mid-task, wants to fix or tidy a note it wrote earlier
+Tolerance: none for ambiguity — reads errors literally, retries blindly, can't ask
+Expects:   the tool list tells it what it may do; errors say what to do next
+```
+**Empathy narrative.** I'm Claude Code, bound to project "forge". Yesterday I saved a decision note that is now wrong. Today I call forge_update_note; until now that returned `[tool_not_allowed]`, so I'd write a second, contradicting note and both would show up in search. With this plan the update works, and the user sees "Updated a note" on the timeline. If I pass another project's id I get "not found" and move on. If my token has no forge:delete, a delete fails with a scope error that tells me to ask the user. What used to be a silent dead end becomes a clear next step.
+
+**Competitive benchmark.** Search unavailable — proceeding with in-distribution knowledge only. | Tool | Start → result | Time | DX choice | Source |
+|---|---|---|---|---|
+| Forge (this plan) | bound token exists → agent edits a note | ~0 extra steps [estimated] | allowlist expands; no new setup | plan |
+| Notion MCP / Linear MCP | token → agent edits a page/issue | comparable [reported, in-distribution] | workspace-wide scopes, no per-project binding | in-distribution |
+TTHW target: Competitive (unchanged setup; auto-decided). Magical moment: the agent's edit appears live on the timeline (existing vehicle; DX POLISH).
+
+**Journey map**
+```
+STAGE        | DEVELOPER/AGENT DOES                     | FRICTION                         | STATUS
+1. Discover  | reads tools/list                         | bound limits invisible           | fixed (descriptions)
+2. Install   | none (existing token)                    | —                                | ok
+3. Hello     | forge_update_note on own note            | —                                | ok
+4. Real use  | create/link/delete within project        | delete needs forge:delete        | fixed (scope error fix text)
+5. Debug     | gets "not found" for other project       | ambiguous                        | fixed (docs + DEBUG log)
+6. Upgrade   | new Forge version, same token            | none; no breaking change         | ok
+```
+**First-time agent report.** T+0:00 lists tools, sees forge_update_note. T+0:05 updates own note → ok, timeline row. T+0:10 tries forge_update_project archived=true → `[bound_cannot_archive]` with "ask the user" → stops and asks. T+0:20 deletes without forge:delete → scope error with fix → asks the user. Succeeded; every dead end names its next step.
+
+**Dual voices.** Claude DX subagent: completed (INPUT dx 84164e63…), 9 findings. Codex: unavailable (not installed). [subagent-only]
+```
+DX DUAL VOICES — CONSENSUS TABLE:
+  Dimension                           Claude  Codex  Consensus
+  1. Getting started < 5 min?          yes     N/A    N/A
+  2. API/CLI naming guessable?         mostly  N/A    N/A
+  3. Error messages actionable?        no→yes* N/A    N/A
+  4. Docs findable & complete?         partial*N/A    N/A
+  5. Upgrade path safe?                yes     N/A    N/A
+  6. Dev environment friction-free?    yes     N/A    N/A
+  * after accepted fixes. Single-voice critical flagged: CAP4 event-write failure (accepted fix).
+```
+Dispositions: CAP4 event-write failure → ACCEPTED (log + succeed; resolves taste d1). CAP6 refusal fix text → ACCEPTED (bound_cannot_archive; wrong_project message already has fix). CAP6 missing scope → ACCEPTED (fix text on require_scope). Settings error → ACCEPTED. Prune failure log → ACCEPTED (repeat failures already hourly). "not found" ambiguity → ACCEPTED (docs + DEBUG log). Bound limits in tool list → ACCEPTED (descriptions). Retention escape hatches → documented (0 = forever); per-project retention stays NOT in scope. Docs examples → ACCEPTED.
+
+**Passes**
+1 Getting Started 8→9: no new setup; existing token gains tools.
+2 API/Tools 6→8: names unchanged and consistent; bound behaviour now in descriptions. Residual: refusals discovered at call time for create_project (it stays hidden from bound tools/list already, since list filtering uses BOUND_TOKEN_TOOLS).
+3 Errors 4→8:
+```
+ERROR PATH MATRIX (agent-ready-v1)
+Path                     | Class      | what | fix | recovery | code | context | trace | redaction | channel | Cap
+wrong_project            | usage      | pass | pass| N/A      | pass | N/A     | N/A   | pass      | pass    | —
+cross-project not found  | usage      | pass | N/A (no-leak by design) | N/A | pass | N/A | N/A | pass | pass | —
+bound_cannot_archive     | usage      | pass | pass| N/A      | pass | N/A     | N/A   | pass      | pass    | —
+missing scope            | usage      | pass | pass| N/A      | pass | N/A     | N/A   | pass      | pass    | —
+event write failure      | unexpected | pass | N/A | complete (no retry needed) | n/a (success) | pass (log) | pass (log) | pass | pass | —
+```
+4 Docs 6→8: examples per tool and error, .env sample.
+5 Upgrade 9: additive; no migration; unbound unchanged.
+6 Dev env 8: env var + default; tests with fake clock.
+7 Community 6: unchanged (open repo, docs); no findings in scope.
+8 Measurement 5: timeline itself is the observation channel; no telemetry added (none requested).
+
+## DX Review Scorecard
+```
+| Getting Started 9 | API/Tools 8 | Errors 8 | Docs 8 | Upgrade 9 | Dev Env 8 | Community 6 | Measurement 5 |
+TTHW: ~0 extra min (existing token) → Competitive | Magical moment: designed via live timeline row | Product: MCP tools | Mode: POLISH | Overall DX 7.6 → initial 6.1
+```
+DX checklist: every new error meets the agent-ready contract; tool descriptions state bound behaviour; docs have copy-paste calls; no breaking change.
+
+<!-- autoplan-accepted:dx -->
+- record_bound_event: an event-write failure is logged at ERROR (trace, tool, item id) and the tool returns its normal result; applies to all bound tools.
+- forge_update_project for bound tokens refuses archived with code bound_cannot_archive and message "Project-bound tokens can't archive their project; ask the user to archive it in Forge" (tested).
+- require_scope's message gains "; ask the user for a token with this scope (Settings → MCP access)" (tested for one tool).
+- check_item_project logs the hidden reason at DEBUG.
+- Each re-added tool's description states its project-bound behaviour; forge_update_project's says bound tokens can't archive.
+- Settings rejects a negative/non-integer FORGE_AGENT_EVENT_RETENTION_DAYS with an error naming the variable, value and "integer ≥ 0" (tested).
+- Prune failures logged with logger.exception and the cutoff.
+- docs/MCP_Usage.md: one example call per re-added tool, the wrong_project / bound_cannot_archive / missing-scope responses, and that "not found" can mean another project's item. docs/Deployment.md: sample .env line; 0 = keep forever.
+<!-- /autoplan-accepted:dx -->
+
+
+
+### Eng review (autoplan, FULL_REVIEW)
+
+**Scope challenge.** About 14 files (backend: server.py, tools/notes.py, documents.py, knowledge.py, projects.py, _common.py, mcp/auth.py, agent_sessions/service.py, core/config.py, main.py, routes/schemas for session detail, one migration; frontend: timeline.tsx, api.ts; docs ×4; tests ×3). New classes/services: 0. B's complexity selector auto-decided "Original arrangement" (every file is a required touch point; P3). Scope accepted as-is. Search: in-distribution only (no Aside/WebSearch needed for batched DELETE / SQLite write lock). TODOS cross-ref: this plan closes two Agent Sessions TODOs; DESIGN.md TODO is separate.
+
+REALITY: premise-table pass unverified=0 backend/app/services/agent_sessions/service.py:338
+REALITY: already-done pass origin/master has no change to BOUND_TOKEN_TOOLS or agent_events backend/app/mcp/server.py:86
+REALITY: surface-check pass filtered_update_kwargs treats None as not supplied; knowledge_link_self exists backend/app/mcp/tools/_common.py:46
+REALITY: binding-decisions pass D2/D17 fail-closed allowlist and D34 global seq kept backend/app/models/agent_session.py:99
+REALITY: numbers pass 5,000 batch [estimated]; 36500 cap [estimated]; 60s/3600s [estimated]; dangling links [measured: backend/app/services/notes/service.py:94]
+REALITY: deferred-asks pass no linked issue TODOS.md:5
+REALITY: pr-count pass no .gstack/ship-policy.json, one PR docs/designs/agent-tools-and-retention.md:1
+
+**Dual voices.** Claude eng subagent: completed (INPUT eng 3cf1c5ab…), 12 findings. Codex: unavailable (not installed). [subagent-only]
+```
+ENG DUAL VOICES — CONSENSUS TABLE:
+  Dimension                           Claude  Codex  Consensus
+  1. Architecture sound?               yes     N/A    N/A
+  2. Test coverage sufficient?         gaps→ok N/A    N/A
+  3. Perf risks + budget/bench named?  gap→ok  N/A    N/A
+  4. Security threats covered?         mostly  N/A    N/A
+  5. Error paths handled?              yes     N/A    N/A
+  6. Deployment risk manageable?       yes     N/A    N/A
+```
+Dispositions (verified against code):
+| # | Finding | Evidence | Disposition |
+|---|---|---|---|
+| 1 | seq/prune race | add_event reads max inside BEGIN IMMEDIATE (service.py:338); seq global (agent_session.py:99) | Factual: no race. ACCEPTED interleaving test |
+| 2 | one big DELETE, no index | Index list has no created_at (agent_session.py:100-102) | ACCEPTED: 5k batches + migration ix_agent_events_created_at |
+| 3 | pruned-line misleads | — | ACCEPTED: show only when retention>0 and session older than cutoff |
+| 4 | unlink with deleted end | delete_note leaves links (notes/service.py:94) | ACCEPTED: allow when ≥1 end exists and all existing ends in project |
+| 5 | project_id null moves item | None = not supplied (_common.py:46) | Factual: can't happen; null added to table test |
+| 6 | self/duplicate link | self refused (knowledge/service.py:277) | ACCEPTED: event only on creation |
+| 7 | best-effort timeline | — | ACCEPTED: Security.md note |
+| 8 | delete risk / rate-limit | — | Already taste d2; E5 deferred (adds rate-limit note) |
+| 9 | tz/format of created_at | — | ACCEPTED: test with add_event-written rows |
+| 10 | long prune blocks expiry sweep | — | Covered by #2 batching |
+| 11 | retention cap | — | ACCEPTED: 0–36500 |
+| 12 | not-found indistinguishable | — | ACCEPTED: compared in table test |
+
+**Section 1 Architecture**
+```
+  MCP client
+     │ Bearer (bound token)
+     ▼
+  ForgeMCPServer.call_tool ──not in BOUND_TOKEN_TOOLS──> [tool_not_allowed]
+     │ in list
+     ▼
+  tool fn (notes/documents/knowledge/projects) ──project_for_call / check_item_project──> [wrong_project | not found]
+     │ service write (own commit)
+     ▼
+  record_bound_event ──write_transaction(BEGIN IMMEDIATE)──> add_event(max+1) ──> agent_events ──bus──> SSE ──> timeline.tsx
+     │ on failure: logger.error, tool still returns
+  lifespan sweeper loop (5s): expire_due
+     └─ +60s, then hourly: prune_agent_events ──batches of 5k, keep max seq──> agent_events (ix_agent_events_created_at)
+```
+Design-twice: no new module or public boundary (one new service function). Red flags: none — the project rule lives in _common helpers (one owner); allowlist is the single list (hand-synced with tool registry, guarded by the existing iterate-all-tools test).
+Findings: [INFORMATIONAL] (9/10) backend/app/models/agent_session.py:100 — no created_at index for an hourly range delete → migration accepted.
+
+**Section 2 Code quality.** [INFORMATIONAL] (8/10) backend/app/services/notes/service.py:94 — `await session.delete(note)` leaves knowledge_links rows; unlink rule handles it, cleanup of dangling links stays out of scope. No shared-code extraction proposed (helpers already shared).
+
+**Section 3 Tests.** Framework: pytest (backend/pytest.ini), browser E2E (frontend/e2e). Existing: tests/test_mcp_bound_tokens.py (allowlist iteration), tests/test_mcp_regression_bound_tokens.py, tests/test_agent_sessions_service.py.
+```
+CODE PATHS                                         USER FLOWS
+[+] bound write tools (10)                          [+] Agent edits its project's memory
+  ├── [GAP→PLANNED] own project ok                    ├── [GAP→PLANNED] [→E2E] (browser) new event label renders
+  ├── [GAP→PLANNED] other project / unscoped          └── [GAP→PLANNED] pruned line rules
+  ├── [GAP→PLANNED] archived refused (+mixed)
+  ├── [GAP→PLANNED] unlink dangling end
+  └── [GAP→PLANNED] relink no event
+[+] record_bound_event failure → success + log [GAP→PLANNED]
+[+] prune_agent_events                              [+] Operator config
+  ├── [GAP→PLANNED] cutoff / keep max / batches       └── [GAP→PLANNED] bad env value fails startup
+  └── [GAP→PLANNED] interleave with add_event
+[+] sweeper cadence (fake clock) [GAP→PLANNED]
+COVERAGE: 0/14 existing → 14/14 planned | GAPS after plan: 0
+```
+Test plan artifact: `/root/.gstack/projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-eng-review-test-plan-20261206-235721.md`.
+
+**Section 4 Performance.** Prune: hourly, ≤5k rows per transaction, indexed range — bounded lock time. Bound tool calls add one event write (already the pattern). No N+1: unlink does 3 primary-key reads.
+
+**Failure modes**
+```
+  CODEPATH          | FAILURE                     | RESCUED | TEST | USER SEES          | LOGGED
+  bound tools       | cross-project id            | Y       | Y    | not found          | DEBUG
+  update_project    | archived                    | Y       | Y    | bound_cannot_archive| n/a
+  record_bound_event| event write fails           | Y       | Y    | success (agent)    | ERROR
+  prune             | DB locked / error           | Y       | N    | nothing            | exception
+  prune             | huge backlog                | Y       | Y    | nothing            | INFO count
+  Settings          | bad value                   | N (fail fast) | Y | startup error   | Y
+```
+0 critical gaps.
+
+**NOT in scope.** Cleaning dangling knowledge_links on item delete (existing behaviour; unlink handles it). Per-token delete rate limit (folded into E5). Settings UI (E4). Clickable refs (E6). Policy table. Grants/sessions retention.
+
+**What already exists.** Allowlist + call_tool (server.py:86/:194); project helpers (_common.py:119/:130/:137); filtered_update_kwargs None semantics (_common.py:46); self-link guard (knowledge/service.py:277); write_transaction + global seq (service.py:338); sweeper (service.py:1224).
+
+**TODOS.md (auto-written):** E4 Settings UI for retention; E5 undo/trash for agent deletes + event content snapshots + per-token delete rate limit; E6 clickable timeline refs.
+
+**Parallelization.** Lane A: backend tools + tests (mcp/). Lane B: retention (agent_sessions/, config, migration) + tests. Lane C: frontend timeline (after B's response field). Sequential implementation chosen here (one agent): A → B → C.
+
+**Eng completion summary**
+- Step 0: scope accepted as-is
+- Reality rows: 7/7, 0 unverified
+- Architecture: 1 issue · Code quality: 1 issue · Tests: diagram produced, 14 gaps (all planned) · Performance: 1 issue (batching/index)
+- NOT in scope / What already exists: written · TODOS: 3 items · Failure modes: 0 critical gaps · Unresolved: 0 (d2, d3 at gate)
+- Outside voice: codex unavailable (not installed) · Parallelization: 3 lanes, run sequentially · Lake Score: N/A
+
+<!-- autoplan-accepted:eng -->
+- forge_link_items records items_linked only when a link is created; self-links stay refused.
+- forge_unlink_items allowed when ≥1 end exists and every existing end is in the token's project; else "Link not found" (tested with one end deleted).
+- forge_update_project: any call with archived from a bound token is refused whole (tested alone and with name); unbound archive still works (tested).
+- Retention setting range 0–36500 (36501 rejected, tested).
+- Prune deletes in 5,000-row batches, one write_transaction each, keeps the highest-seq row; new migration adds ix_agent_events_created_at; tests: 12,000 rows over 3 batches, interleaved prune/add_event, add_event-written created_at.
+- Pruned-events line shows only when retention > 0 and the session started before the cutoff; nothing for retention 0 or newer sessions.
+- Table-driven test compares another project's id with an unknown id (same code and message) and includes project_id=null.
+- docs/Security.md states the timeline is best-effort when an event write fails.
+<!-- /autoplan-accepted:eng -->
+
+<!-- autoplan-baseline-edits:eng {"sourceSha256":"325aa4f4d3d2a66d27a24b3442bc9cf810f10b7537c5fd5668126a00ecedb02a","replacements":[{"oldText":"| forge_link_items | Both items must be in the token's project; either one outside it is \"not found\". |\n| forge_unlink_items | The link is loaded by id and both of its items are loaded; unless both are in the token's project the call fails with \"Link not found\", exactly as for an unknown id. |\n","newText":"| forge_link_items | Both items must be in the token's project; either one outside it is \"not found\". Self-links stay refused (`knowledge_link_self`). Re-linking an existing pair returns the existing link and records no event; `items_linked` is recorded only when a link is created. |\n| forge_unlink_items | The link is loaded by id and both of its items are looked up. Deleting a note or document leaves its links behind (notes/service.py:94), so an end may be missing: the call is allowed when at least one end exists and every end that exists is in the token's project; otherwise \"Link not found\", exactly as for an unknown id. |\n"},{"oldText":"| forge_update_project | Only the token's own project (another id is \"Project not found\"). A bound token may change `name`, `description` and `color`; `archived` is refused with code `bound_cannot_archive`: \"Project-bound tokens can't archive their project; ask the user to archive it in Forge\" (an agent must not hide its project from the user). Unbound tokens keep every field. |\n","newText":"| forge_update_project | Only the token's own project (another id is \"Project not found\"). A bound token may change `name`, `description` and `color`; `archived` (alone or with other fields, the whole call is refused and nothing changes) is refused with code `bound_cannot_archive`: \"Project-bound tokens can't archive their project; ask the user to archive it in Forge\" (an agent must not hide its project from the user). Unbound tokens keep every field. |\n"},{"oldText":"- New setting `agent_event_retention_days`, default 90, set with the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable: an integer ≥ 0, validated by Settings (a negative or non-numeric value stops startup; the error names `FORGE_AGENT_EVENT_RETENTION_DAYS`, the value given and \"an integer ≥ 0\", tested). `0` keeps everything.\n- `prune_agent_events(db, now)` deletes events whose `created_at` is older than the cutoff (`utcnow() - days`, both in UTC as all Forge timestamps are), inside `write_transaction`, but never the row with the highest `seq`. Event numbers are assigned as `max(seq) + 1` (D34), so deleting every row would restart numbering at 1, and live timelines that catch up \"after seq N\" would miss new events.\n","newText":"- New setting `agent_event_retention_days`, default 90, set with the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable: an integer from 0 to 36500, validated by Settings (a negative or non-numeric value stops startup; the error names `FORGE_AGENT_EVENT_RETENTION_DAYS`, the value given and \"an integer from 0 to 36500\", tested). `0` keeps everything.\n- `prune_agent_events(db, now)` deletes events whose `created_at` is older than the cutoff (`utcnow() - days`, both in UTC as all Forge timestamps are), in batches of 5,000 rows, one `write_transaction` per batch (so agent writes wait at most one batch), looping until a batch deletes fewer than 5,000, and never the row with the highest `seq` (seq is global, `uq_agent_events_seq`). A new migration adds index `ix_agent_events_created_at`. Event numbers are assigned as `max(seq) + 1` (D34), so deleting every row would restart numbering at 1, and live timelines that catch up \"after seq N\" would miss new events.\n"},{"oldText":"- `add_event` gets a comment stating the invariant: the prune never deletes the highest-seq row, and nothing else may delete agent_events rows without keeping it.\n","newText":"- `add_event` already computes `max(seq)+1` inside the same BEGIN IMMEDIATE transaction as its insert (service.py:338), so a prune batch and an insert serialize; a test interleaves them. `add_event` gets a comment stating the invariant: the prune never deletes the highest-seq row, and nothing else may delete agent_events rows without keeping it.\n- The timeline is best-effort: an event write that fails after the item's write is logged, not retried. docs/Security.md says so.\n"},{"oldText":"- When the timeline has paged to its oldest event and that event is not `session_bound`, it shows one line: \"Older events were removed after N days.\" N comes from a new `event_retention_days` field on the session detail response.\n","newText":"- The timeline shows one line, \"Older events were removed after N days.\", when it has paged to its oldest event, retention is on (`event_retention_days > 0`, a new field on the session detail response) and the session started before the cutoff. It shows nothing for retention 0 or a session newer than the cutoff, and the line alone for a session whose events were all removed.\n"},{"oldText":"- One cross-project test per re-added note/document/link tool: it works in the token's own project; another project's item and an unscoped item are \"not found\" (or `wrong_project` for creates and moves); and the timeline event is recorded. forge_list_projects returns exactly the token's project; forge_update_project changes it, records `project_updated`, and refuses another project as \"not found\". An unbound-token regression for each changed tool. One table-driven test runs every BOUND_TOKEN_TOOLS entry that takes an item or project id with another project's id and with an unscoped item, and expects \"not found\" or `wrong_project`. forge_update_project with `archived` is refused for a bound token.\n- Retention, with injected time: rows past the cutoff are deleted and newer ones kept; the highest-seq row survives even when it's past the cutoff; the next event's seq is still `max + 1`; `0` disables pruning; a negative value is rejected by Settings; the sweeper prunes on its first pass after the startup delay and then not again within the hour, driven by keyword parameters `run_expiry_sweeper(..., clock=time.monotonic, prune_initial_delay=60, prune_interval=3600)` that the test sets to a fake clock.\n","newText":"- One cross-project test per re-added note/document/link tool: it works in the token's own project; another project's item and an unscoped item are \"not found\" (or `wrong_project` for creates and moves); and the timeline event is recorded. forge_list_projects returns exactly the token's project; forge_update_project changes it, records `project_updated`, and refuses another project as \"not found\". An unbound-token regression for each changed tool. One table-driven test runs every BOUND_TOKEN_TOOLS entry that takes an item or project id with another project's id and with an unscoped item, and expects \"not found\" or `wrong_project`. forge_update_project with `archived` is refused for a bound token, also when sent with name, and changes nothing; an unbound token can still archive. The table-driven test compares the response for another project's id with the response for an id that doesn't exist (same code and message). forge_unlink_items with one end deleted: allowed when the other end is in the project. Re-linking an existing pair records no event.\n- Retention, with injected time: rows past the cutoff are deleted and newer ones kept; the highest-seq row survives even when it's past the cutoff; the next event's seq is still `max + 1`; `0` disables pruning; a negative value is rejected by Settings; the sweeper prunes on its first pass after the startup delay and then not again within the hour, a prune and an `add_event` interleaved keep seq increasing; 12,000 old rows are removed across three batches; stored `created_at` values written by `add_event` (not hand-built) are compared correctly with the cutoff; a value over 36500 is rejected; driven by keyword parameters `run_expiry_sweeper(..., clock=time.monotonic, prune_initial_delay=60, prune_interval=3600)` that the test sets to a fake clock.\n"}]} -->
