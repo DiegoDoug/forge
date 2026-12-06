@@ -1036,3 +1036,38 @@ async def test_resuming_a_token_that_is_not_paused_does_nothing(sm):
         async with sm() as db:
             await broker.resume_token(db, token_id)
         assert queue.empty()
+
+
+# Regression: ISSUE-006 — a backup restore deleted grants with no events
+# Found by /qa on 2026-12-06
+# Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
+async def test_a_restore_closes_live_grants_on_the_timeline_first(sm):
+    """A restore replaces every secret, and the foreign key deletes their
+    grants with them: each live grant must first be closed the normal way
+    (event on the timeline, message to open approval cards)."""
+    from app.services.settings import backup
+
+    _, _, _, approved = await _in_state(sm, "approved")
+    async with sm() as db:
+        token_id = (await db.get(AgentSession, approved.session_id)).mcp_token_id
+        secret_id = approved.secret_id
+    pending = await _request(sm, token_id, secret_id, method="GET")
+    async with sm() as db:
+        bundle = await backup.export_backup(db)
+
+    async with broker.subscribe() as queue:
+        async with sm() as db:
+            await backup.import_backup(db, bundle)
+        published = []
+        while not queue.empty():
+            published.append(queue.get_nowait())
+    closed = {m["grant_id"]: m["status"] for m in published if m.get("kind") == "grant"}
+    assert closed == {approved.id: "revoked", pending.id: "denied"}
+    async with sm() as db:
+        types = {
+            e.grant_id: e.type
+            for e in (await db.execute(select(AgentEvent).order_by(AgentEvent.seq))).scalars()
+            if e.grant_id in (approved.id, pending.id)
+        }
+        assert (await db.get(Secret, secret_id)) is not None  # restored
+    assert types == {approved.id: "grant_revoked", pending.id: "grant_denied"}

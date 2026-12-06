@@ -95,63 +95,71 @@ async def export_backup(session: AsyncSession) -> dict:
 
 
 async def import_backup(session: AsyncSession, bundle: dict) -> dict:
-    await session.execute(delete(SecretTagLink))
-    await session.execute(delete(SecretVersion))
-    await session.execute(delete(Secret))
-    await session.execute(delete(Tag))
-    await session.execute(delete(Folder))
-    await session.execute(delete(Note))
+    """Replaces secrets, folders, tags and notes with the bundle's, in one
+    write transaction. Every secret is replaced and its grants go with it (the
+    foreign key cascades), so live grants are first closed the normal way:
+    a timeline event each, and a message for open approval cards."""
+    from app.services.agent_sessions import service as agent_sessions
 
-    for f in bundle.get("folders", []):
-        session.add(Folder(id=f["id"], name=f["name"], parent_id=f.get("parent_id")))
-    for t in bundle.get("tags", []):
-        session.add(Tag(id=t["id"], name=t["name"], color=t.get("color", "#6366f1")))
-    await session.flush()
+    async with agent_sessions.write_transaction(session) as txn:
+        for secret_id in (await session.execute(select(Secret.id))).scalars().all():
+            await agent_sessions.revoke_grants_for_secret(session, txn, secret_id)
+        await session.execute(delete(SecretTagLink))
+        await session.execute(delete(SecretVersion))
+        await session.execute(delete(Secret))
+        await session.execute(delete(Tag))
+        await session.execute(delete(Folder))
+        await session.execute(delete(Note))
 
-    for s in bundle.get("secrets", []):
-        secret = Secret(
-            id=s["id"],
-            name=s["name"],
-            type=s["type"],
-            folder_id=s.get("folder_id"),
-            favorite=s.get("favorite", False),
-            encrypted_value=_unb64(s["encrypted_value"]),
-            encrypted_metadata=_unb64(s.get("encrypted_metadata")),
-        )
-        agent = s.get("agent_access") or {}
-        if isinstance(agent, dict):
-            hosts = agent.get("allowed_hosts") or []
-            secret.agent_allowed_hosts = json.dumps(
-                [h for h in hosts if isinstance(h, str)][:20]
+        for f in bundle.get("folders", []):
+            session.add(Folder(id=f["id"], name=f["name"], parent_id=f.get("parent_id")))
+        for t in bundle.get("tags", []):
+            session.add(Tag(id=t["id"], name=t["name"], color=t.get("color", "#6366f1")))
+        await session.flush()
+
+        for s in bundle.get("secrets", []):
+            secret = Secret(
+                id=s["id"],
+                name=s["name"],
+                type=s["type"],
+                folder_id=s.get("folder_id"),
+                favorite=s.get("favorite", False),
+                encrypted_value=_unb64(s["encrypted_value"]),
+                encrypted_metadata=_unb64(s.get("encrypted_metadata")),
             )
-            secret.agent_auth_style = agent.get("auth_style")
-            secret.agent_auth_header = agent.get("auth_header")
-            secret.agent_basic_role = agent.get("basic_role")
-            secret.agent_basic_username = agent.get("basic_username")
-        secret.agent_enabled = False  # needs a project, which a backup doesn't carry
-        session.add(secret)
-        for tag_id in s.get("tag_ids", []):
-            session.add(SecretTagLink(secret_id=secret.id, tag_id=tag_id))
-        for v in s.get("versions", []):
-            session.add(SecretVersion(id=v["id"], secret_id=secret.id, encrypted_value=_unb64(v["encrypted_value"])))
+            agent = s.get("agent_access") or {}
+            if isinstance(agent, dict):
+                hosts = agent.get("allowed_hosts") or []
+                secret.agent_allowed_hosts = json.dumps(
+                    [h for h in hosts if isinstance(h, str)][:20]
+                )
+                secret.agent_auth_style = agent.get("auth_style")
+                secret.agent_auth_header = agent.get("auth_header")
+                secret.agent_basic_role = agent.get("basic_role")
+                secret.agent_basic_username = agent.get("basic_username")
+            secret.agent_enabled = False  # needs a project, which a backup doesn't carry
+            session.add(secret)
+            for tag_id in s.get("tag_ids", []):
+                session.add(SecretTagLink(secret_id=secret.id, tag_id=tag_id))
+            for v in s.get("versions", []):
+                session.add(SecretVersion(id=v["id"], secret_id=secret.id, encrypted_value=_unb64(v["encrypted_value"])))
 
-    for n in bundle.get("notes", []):
-        session.add(
-            Note(
-                id=n["id"],
-                title=n.get("title", ""),
-                content=n.get("content", ""),
-                color=n.get("color", "#fde68a"),
-                pos_x=n.get("pos_x", 0),
-                pos_y=n.get("pos_y", 0),
-                width=n.get("width", 280),
-                height=n.get("height", 220),
-                pinned=n.get("pinned", False),
-                archived=n.get("archived", False),
+        for n in bundle.get("notes", []):
+            session.add(
+                Note(
+                    id=n["id"],
+                    title=n.get("title", ""),
+                    content=n.get("content", ""),
+                    color=n.get("color", "#fde68a"),
+                    pos_x=n.get("pos_x", 0),
+                    pos_y=n.get("pos_y", 0),
+                    width=n.get("width", 280),
+                    height=n.get("height", 220),
+                    pinned=n.get("pinned", False),
+                    archived=n.get("archived", False),
+                )
             )
-        )
 
-    await session.commit()
     return {
         "folders": len(bundle.get("folders", [])),
         "tags": len(bundle.get("tags", [])),
