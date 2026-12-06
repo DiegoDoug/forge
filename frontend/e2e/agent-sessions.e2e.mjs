@@ -430,6 +430,38 @@ test("several tabs share one stream on a plain-HTTP LAN origin (lease)", async (
   await oneStreamAndTakeover(LAN_BASE);
 });
 
+test("copy buttons work on a plain-HTTP LAN origin (no Clipboard API)", async () => {
+  if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
+  const context = await newContext({}, LAN_BASE);
+  const page = await openPage(context, "/converters", LAN_BASE);
+  const env = await page.evaluate(() => ({ secure: window.isSecureContext, clipboard: !!navigator.clipboard }));
+  assert.deepEqual(env, { secure: false, clipboard: false }, "this origin must lack the Clipboard API");
+  // What a copy actually puts on the clipboard: the copy event's payload.
+  await page.evaluate(() => {
+    window.__copied = [];
+    document.addEventListener("copy", () => {
+      const active = document.activeElement;
+      const text =
+        active && "value" in active && typeof active.selectionStart === "number"
+          ? active.value.slice(active.selectionStart, active.selectionEnd)
+          : String(document.getSelection());
+      window.__copied.push(text);
+    });
+  });
+  const json = page.locator("textarea").first();
+  await json.fill('{"agent": "probe", "n": 1}');
+  await page.getByRole("button", { name: "Minify" }).first().click();
+  await page.getByRole("button", { name: "Copy to clipboard" }).first().click();
+  await page.getByText("Copied to clipboard").first().waitFor({ timeout: 3000 });
+  assert.equal(await page.getByText("Couldn't copy to clipboard").count(), 0, "no failure toast");
+  assert.deepEqual(await page.evaluate(() => window.__copied), ['{"agent":"probe","n":1}']);
+  // The page keeps its focus where it was: the button, not a stray textarea.
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Copied");
+  assert.equal(await page.locator("body > textarea").count(), 0, "the helper textarea is removed");
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
 test("two tabs raise one notification per request, without the agent's words", async () => {
   await clearQueue();
   const w = await world();

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { copyText } from "@/lib/clipboard";
 import type { PromptVariable } from "./api";
 import { substitute } from "./templating";
 
@@ -32,7 +33,7 @@ export function PreviewPanel({ body, variables }: { body: string; variables: Pro
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(rendered);
+      await copyText(rendered);
     } catch {
       toast.error("Couldn't copy to clipboard.");
       return;
