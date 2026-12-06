@@ -324,47 +324,19 @@ export function ApprovalRequestCard() {
               collapse();
             }
           }}
-          className="flex max-h-[85dvh] flex-col gap-3 overflow-y-auto border-t border-border bg-popover p-4 text-popover-foreground shadow-[var(--elevation-3)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:rounded-[var(--radius-lg)] md:border"
+          className="grid max-h-[85dvh] grid-cols-[1fr_auto] gap-x-2 gap-y-3 overflow-y-auto border-t border-border bg-popover p-4 text-popover-foreground shadow-[var(--elevation-3)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:rounded-[var(--radius-lg)] md:border"
         >
-          <div className="flex items-center gap-2">
+          {/* Header label sits in row 1; its controls come last in the DOM (below) so that
+              Tab reaches the decision first: methods → duration → Deny only → Deny & end → Allow. */}
+          <div className="col-start-1 row-start-1 flex min-h-7 items-center gap-2">
             <span className="label-structural">Approval request</span>
             {settledLabel ? (
               <StatusBadge tone={settledStatus === "approved" ? "success" : "neutral"}>{settledLabel}</StatusBadge>
             ) : null}
-            <div className="ml-auto flex items-center gap-1">
-              {waiting > 1 && position !== -1 ? (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Previous request"
-                    disabled={position <= 0}
-                    onClick={() => setCurrentId(visible[position - 1].id)}
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </Button>
-                  <span className="data-meta" aria-live="off">
-                    {position + 1} of {waiting}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Next request"
-                    disabled={position >= waiting - 1}
-                    onClick={() => setCurrentId(visible[position + 1].id)}
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                </>
-              ) : null}
-              <Button variant="ghost" size="xs" onClick={collapse}>
-                Hide
-              </Button>
-            </div>
           </div>
 
           {/* (1) who and what */}
-          <div>
+          <div className="col-span-2">
             <p className="data-primary">
               {current.token_name ?? "An agent"} wants{" "}
               <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 font-mono text-[0.9em]">
@@ -381,7 +353,7 @@ export function ApprovalRequestCard() {
           </div>
 
           {/* (2) the scope being granted */}
-          <fieldset className="flex flex-col gap-1.5" disabled={Boolean(settledLabel)}>
+          <fieldset className="col-span-2 flex flex-col gap-1.5" disabled={Boolean(settledLabel)}>
             <legend className="mb-1 text-xs font-medium text-muted-foreground">Allow these methods</legend>
             <div className="flex flex-wrap gap-x-4 gap-y-2">
               {methods.map((method) => {
@@ -412,14 +384,14 @@ export function ApprovalRequestCard() {
 
           {/* (3) the agent's reason, marked as agent-supplied */}
           {current.reason ? (
-            <div className="rounded-md border border-dashed border-border px-3 py-2">
+            <div className="col-span-2 rounded-md border border-dashed border-border px-3 py-2">
               <p className="text-[11px] font-medium text-muted-foreground">Agent&apos;s reason (written by the agent, unverified)</p>
               <p className="mt-0.5 max-h-24 overflow-y-auto text-sm break-words whitespace-pre-wrap">{current.reason}</p>
             </div>
           ) : null}
 
           {/* (4) past use */}
-          <p className="data-meta">
+          <p className="col-span-2 data-meta">
             {current.past_sessions_using_secret > 0
               ? `Used in ${current.past_sessions_using_secret} earlier session${current.past_sessions_using_secret === 1 ? "" : "s"}`
               : "First time an agent has asked for this secret"}
@@ -427,7 +399,7 @@ export function ApprovalRequestCard() {
           </p>
 
           {/* (5) duration */}
-          <fieldset disabled={Boolean(settledLabel)}>
+          <fieldset className="col-span-2" disabled={Boolean(settledLabel)}>
             <legend className="mb-1 text-xs font-medium text-muted-foreground">For</legend>
             <div className="inline-flex rounded-lg border border-border p-0.5">
               {GRANT_DURATIONS.map((minutes) => (
@@ -453,7 +425,7 @@ export function ApprovalRequestCard() {
           </fieldset>
 
           {error ? (
-            <p role="alert" className="flex items-center gap-2 text-xs text-destructive">
+            <p role="alert" className="col-span-2 flex items-center gap-2 text-xs text-destructive">
               Couldn&apos;t save: {error.message}
               <Button variant="link" size="xs" className="h-auto p-0" onClick={() => decide(error.action)}>
                 Retry
@@ -462,7 +434,7 @@ export function ApprovalRequestCard() {
           ) : null}
 
           {/* (6) actions: tab order Deny only → Deny & end session → Allow */}
-          <div className="flex flex-col gap-2 md:flex-row md:items-center">
+          <div className="col-span-2 flex flex-col gap-2 md:flex-row md:items-center">
             {settledLabel ? (
               <Button variant="outline" className="h-12 md:h-8" onClick={() => dismiss(current.id)}>
                 Dismiss
@@ -494,6 +466,38 @@ export function ApprovalRequestCard() {
                 Allow
               </Button>
             )}
+          </div>
+
+          {/* header controls: visually top-right, last in tab order */}
+          <div className="col-start-2 row-start-1 flex items-center gap-1 self-center">
+            {waiting > 1 && position !== -1 ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Previous request"
+                  disabled={position <= 0}
+                  onClick={() => setCurrentId(visible[position - 1].id)}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="data-meta" aria-live="off">
+                  {position + 1} of {waiting}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Next request"
+                  disabled={position >= waiting - 1}
+                  onClick={() => setCurrentId(visible[position + 1].id)}
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </>
+            ) : null}
+            <Button variant="ghost" size="xs" onClick={collapse}>
+              Hide
+            </Button>
           </div>
         </div>
       </div>

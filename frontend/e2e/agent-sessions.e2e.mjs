@@ -170,12 +170,37 @@ test("the card arrives without taking focus, queues, and decides one at a time",
   await page.keyboard.press("Enter");
   await sleep(300);
   assert.equal((await api("GET", "/api/agent-sessions/pending-grants")).length, 3, "Enter decided nothing");
-  const order = await card.locator("input[type=radio], [role=checkbox], button").evaluateAll((els) =>
-    els.map((el) => el.getAttribute("role") ?? el.textContent?.trim() ?? el.tagName),
+  // Regression: ISSUE-001 — Prev/Next/Hide came before the method checkboxes in Tab order
+  // Found by /qa on 2026-12-06
+  // Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
+  // The real Tab sequence from the focused card (design review 6B): method
+  // checkboxes → duration → Deny only → Deny & end session → Allow, with the
+  // header controls after Allow.
+  const order = [];
+  for (let i = 0; i < 14 && !order.includes("Allow"); i += 1) {
+    await page.keyboard.press("Tab");
+    order.push(
+      await page.evaluate(() => {
+        const el = document.activeElement;
+        if (el.tagName === "INPUT") return el.getAttribute("role") ?? el.type;
+        return el.getAttribute("role") ?? el.getAttribute("aria-label") ?? el.textContent?.trim() ?? el.tagName;
+      }),
+    );
+  }
+  const at = (label) => order.indexOf(label);
+  assert.equal(order[0], "checkbox", `Tab starts at a method checkbox: ${order}`);
+  assert.ok(at("radio") > at("checkbox"), `duration after the methods: ${order}`);
+  assert.ok(at("Deny only") > at("radio") && at("Deny & end session") > at("Deny only"), `tab order: ${order}`);
+  assert.ok(at("Allow") > at("Deny & end session"), `tab order: ${order}`);
+  for (const control of ["Previous request", "Next request", "Hide"]) {
+    assert.equal(at(control), -1, `${control} comes after Allow: ${order}`);
+  }
+  await page.keyboard.press("Tab");
+  assert.match(
+    await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? ""),
+    /Next request|Hide/,
+    "the header controls follow Allow",
   );
-  const at = (label) => order.findIndex((x) => x === label);
-  assert.ok(at("checkbox") < at("Deny only") && at("Deny only") < at("Deny & end session"), `tab order: ${order}`);
-  assert.ok(at("Deny & end session") < at("Allow"), `tab order: ${order}`);
 
   await card.getByText("1 hour").click();
   await card.getByRole("button", { name: "Allow" }).click();
