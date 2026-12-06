@@ -440,6 +440,25 @@ async def ensure_session(
     return _session_info(row)
 
 
+# How stale a live session's last-seen time may get before a call refreshes
+# it: the sessions list shows "last activity", not a precise clock.
+TOUCH_INTERVAL = timedelta(seconds=30)
+
+
+async def touch_session(db: AsyncSession, token_id: str) -> None:
+    """Before every project-bound tool call: refuse a paused token, and start
+    or refresh the live session. A call within TOUCH_INTERVAL of the last one
+    only reads, so a busy agent doesn't queue for the write lock (BEGIN
+    IMMEDIATE) on every call."""
+    token = await _load_bound_token(db, token_id)
+    if token.paused_at is not None:
+        raise AgentPausedError()
+    row = await _live_session_for_token(db, token_id)
+    if row is not None and utcnow() - _aware(row.last_seen_at) < TOUCH_INTERVAL:
+        return
+    await ensure_session(db, token_id)
+
+
 async def record_tool_event(
     db: AsyncSession,
     token_id: str,

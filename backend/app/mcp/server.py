@@ -165,9 +165,10 @@ def _resource_error(uri: Any, cause: AppError) -> ResourceError:
 async def _touch_bound_session(scope: McpTokenContext) -> None:
     """Creates or reuses the bound token's live session before an allowed
     tool or resource runs, so a paused token is refused with agent_paused on
-    every call (MCP surface v1, eng review D27)."""
+    every call (MCP surface v1, eng review D27). Read-only when the session
+    was seen in the last 30 seconds."""
     async with tool_session() as db:
-        await agent_sessions.ensure_session(db, scope.token_id)
+        await agent_sessions.touch_session(db, scope.token_id)
 
 
 class ForgeMCPServer(MCPServer):

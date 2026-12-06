@@ -452,3 +452,45 @@ def test_startup_migrations_leave_the_app_loggers_enabled(client):
 
     for name in ("forge.errors", "forge.agent_sessions"):
         assert not logging.getLogger(name).disabled, name
+
+
+# Regression: ISSUE-004 — every project-bound tool call took the write lock
+# Found by /qa on 2026-12-06
+# Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
+def test_back_to_back_read_calls_do_not_take_the_write_lock(client, agent):
+    """Before each bound-token call Forge checks the pause and keeps the live
+    session's last-seen time. A call right after another one has nothing to
+    write: it must not queue behind other writers for BEGIN IMMEDIATE."""
+    from sqlalchemy import event
+
+    from app.database.session import get_engine
+
+    project_id = agent["project"]["id"]
+    out, error = agent["tool"]("forge_get_project", {"project_id": project_id})
+    assert not error, out
+
+    begins = []
+
+    def count(_conn, _cursor, statement, *_args):
+        if statement.strip().upper().startswith("BEGIN IMMEDIATE"):
+            begins.append(statement)
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        out, error = agent["tool"]("forge_get_project", {"project_id": project_id})
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert not error, out
+    assert begins == []
+
+
+def test_a_paused_agent_is_refused_even_right_after_a_call(client, agent):
+    """The read-only path still checks the pause on every call."""
+    project_id = agent["project"]["id"]
+    agent["tool"]("forge_get_project", {"project_id": project_id})
+    grant_id = agent["request"]()
+    _ok(client.post(f"/api/agent-sessions/grants/{grant_id}/deny-and-end"))
+    text, error = agent["tool"]("forge_get_project", {"project_id": project_id})
+    assert error and "[agent_paused]" in text
+    _ok(client.post(f"/api/agent-sessions/tokens/{agent['token']['id']}/resume"), 204)
