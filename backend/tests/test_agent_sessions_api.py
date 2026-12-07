@@ -317,6 +317,24 @@ def test_a_form_post_without_fetch_metadata_is_refused(client, agent):
     _ok(client.post(f"/api/agent-sessions/tokens/{token_id}/resume"), 204)
 
 
+def test_only_a_json_body_stands_in_for_the_forge_request_header(client, agent):
+    """The three content types a cross-site form can send without a CORS
+    preflight are refused without X-Forge-Request; application/json (which
+    needs a preflight) passes."""
+    grant_id = agent["request"]()
+    _ok(client.post(f"/api/agent-sessions/grants/{grant_id}/deny-and-end"))
+    token_id = agent["token"]["id"]
+    url = f"/api/agent-sessions/tokens/{token_id}/resume"
+    from starlette.testclient import TestClient
+
+    bare = TestClient(client.app, cookies=client.cookies)  # no X-Forge-Request
+    for kwargs in ({"data": {"x": "1"}}, {"files": {"f": ("a.txt", b"x")}}):
+        response = bare.post(url, **kwargs)
+        assert response.status_code == 403, response.text
+        assert response.json()["error"]["code"] == "cross_site_request"
+    _ok(bare.post(url, json={}), 204)
+
+
 def test_end_session_does_not_pause(client, agent):
     agent["request"]()
     [live] = [

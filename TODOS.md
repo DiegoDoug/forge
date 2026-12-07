@@ -74,6 +74,18 @@
 **Priority:** P3
 **Depends on:** None
 
+### Narrow the bootstrap token once setup is done
+
+**What:** Once any persistent token exists, refuse bootstrap-created tokens (or turn bootstrap off by default), and consider keeping `GET`/`DELETE /api/mcp/tokens` to the browser session.
+
+**Why:** Bootstrap is on by default. Whoever holds it can create an unbound token (never `forge:secrets`) that Deny & end session doesn't pause, and can list or revoke tokens. Today the docs tell users to keep it out of agents' environments and switch it off after setup.
+
+**Context:** Found by the /gstack-ship adversarial and red-team reviews (2026-12-07). `backend/app/api/routes/mcp_tokens.py`; headless first-run provisioning relies on these routes, so keep a path for it.
+
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
 ## Completed
 
 ### Re-add deferred MCP tools for project-bound tokens

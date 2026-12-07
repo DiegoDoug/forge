@@ -106,7 +106,10 @@ curl -X POST http://localhost:${FORGE_PORT:-8585}/api/mcp/tokens \
 
 The bootstrap token creates unbound tokens only. A project-bound token
 (needed for Agent Sessions and `forge:secrets`) is created while signed in,
-under **Settings → Claude / MCP access**.
+under **Settings → Claude / MCP access**. The bootstrap token can still
+create unbound tokens, which Deny & end session doesn't pause, and list or
+revoke tokens, so keep it out of agents' environments and turn it off as
+below once setup is done.
 
 The response's `token` field is shown exactly once — save it, then point
 Claude Code at it: `claude mcp add --transport http forge https://your-host/mcp --header "Authorization: Bearer <token>"`.
