@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -41,6 +43,24 @@ async def lifespan(app: FastAPI):
 
     ingest_job_store.start_cleanup_thread()
 
+    # Agent Sessions: expire due grants every few seconds (eng review D20).
+    from app.database.session import create_background_sessionmaker
+    from app.services.agent_sessions import service as agent_sessions
+
+    sweeper_engine, sweeper_sessionmaker = create_background_sessionmaker()
+    sweeper = asyncio.create_task(agent_sessions.run_expiry_sweeper(sweeper_sessionmaker))
+    try:
+        async with _mounted_mcp_lifespan(app):
+            yield
+    finally:
+        sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweeper
+        await sweeper_engine.dispose()
+
+
+@asynccontextmanager
+async def _mounted_mcp_lifespan(app: FastAPI):
     # The MCP app (if mounted - see create_app()) is a nested ASGI app with
     # its own lifespan (it starts/stops the Streamable HTTP session manager).
     # Starlette does not automatically forward lifespan events to a mounted

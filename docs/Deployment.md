@@ -55,7 +55,9 @@ Two options, both accessible from **Settings → Backup** in the UI:
 
 - **Application-level export**: a JSON bundle of folders/tags/secrets
   (still encrypted — useless without `FORGE_MASTER_KEY`) and notes. Safe to
-  store anywhere; doesn't touch the live database file.
+  store anywhere; doesn't touch the live database file. Each secret's Agent
+  access settings come along but are restored turned off (the bundle carries
+  no projects), and importing ends any live agent grants first.
 - **Volume-level backup**: snapshot the `forge-data` volume directly
   (`docker run --rm -v forge-data:/data -v $(pwd):/backup alpine tar czf
   /backup/forge-data.tgz /data`) while the backend is stopped, for a
@@ -102,6 +104,13 @@ curl -X POST http://localhost:${FORGE_PORT:-8585}/api/mcp/tokens \
   -d '{"name": "Claude Code", "scopes": ["forge:read"]}'
 ```
 
+The bootstrap token creates unbound tokens only. A project-bound token
+(needed for Agent Sessions and `forge:secrets`) is created while signed in,
+under **Settings → Claude / MCP access**. The bootstrap token can still
+create unbound tokens, which Deny & end session doesn't pause, and list or
+revoke tokens, so keep it out of agents' environments and turn it off as
+below once setup is done.
+
 The response's `token` field is shown exactly once — save it, then point
 Claude Code at it: `claude mcp add --transport http forge https://your-host/mcp --header "Authorization: Bearer <token>"`.
 Once you've provisioned the token(s) you need, set
@@ -109,6 +118,22 @@ Once you've provisioned the token(s) you need, set
 entirely without affecting already-issued persistent tokens. See
 [Security.md](Security.md#mcp-access-phase-11-off-by-default) for the full
 auth model.
+
+## Agent timeline retention
+
+Each Agent Session's timeline (Agent Sessions page) keeps its events for 90
+days by default. Forge deletes older events about a minute after it starts
+and then once an hour; sessions and their grants are kept, so an old
+session's timeline just starts later, with a note saying older events were
+removed. To change it, set in `.env`:
+
+```
+FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everything
+```
+
+A value outside that range, or not a whole number, stops Forge at startup
+with an error naming the variable. Each prune that removes events logs one
+INFO line with the count and the cutoff.
 
 ## Updating
 
@@ -120,8 +145,23 @@ docker compose up --build -d
 Migrations run automatically on backend startup — there's no separate
 migration step.
 
+**Upgrading to the agent write tools.** Project-bound MCP tokens that already
+have `forge:write` can now create, edit and link notes and documents in their
+project and edit its name, description and color; with `forge:delete` they can
+permanently delete notes and documents there, including ones you wrote. Those
+scopes did little on a bound token before, so review your bound tokens under
+**Settings → Claude / MCP access** after upgrading and remove `forge:delete` where an
+agent doesn't need it.
+
 ## Health checks
 
 Both `backend` and `frontend` containers define a `HEALTHCHECK`
-(`/health` and `/` respectively). `docker compose ps` reflects their status;
-`frontend` and `nginx` wait for `backend` to report healthy before starting.
+(`/health` on port 8000 and `/` on port 3000, both checked from inside the
+container). `docker compose ps` reflects their status. `frontend` waits for
+`backend` to report healthy before starting; `nginx` starts after both
+containers have started, without waiting for their health checks.
+
+The frontend's Next.js server listens on `0.0.0.0` (set by `HOSTNAME` in
+`frontend/Dockerfile`). Docker sets `HOSTNAME` to the container id, and with
+that value the server listens only on the container's own address, so its
+health check fails. Keep that line if you change the image.

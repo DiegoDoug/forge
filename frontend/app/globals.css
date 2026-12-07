@@ -529,3 +529,15 @@
  * if it fails, it moves to neutral-600 rather than any consumer being
  * special-cased.
  * ========================================================================= */
+
+/* Agent Sessions: the approval card is docked bottom-right, where toasts
+   appear. While it shows, it publishes its height and bottom toasts sit
+   above it instead of covering its buttons (approval-request-card.tsx). */
+html [data-sonner-toaster][data-y-position="bottom"] {
+  bottom: calc(var(--offset-bottom) + var(--approval-card-height, 0px));
+}
+@media (max-width: 600px) {
+  html [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: calc(var(--mobile-offset-bottom) + var(--approval-card-height, 0px));
+  }
+}

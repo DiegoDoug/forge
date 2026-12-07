@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -70,6 +71,8 @@ class SecretSummaryOut(BaseModel):
     project_id: str | None
     tags: list[TagOut]
     favorite: bool
+    # Whether agents may ask for it (Agent Sessions); never the settings.
+    agent_enabled: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -88,3 +91,27 @@ class SecretVersionValueOut(BaseModel):
     id: str
     value: str
     created_at: datetime
+
+
+class AgentAccessIn(BaseModel):
+    """Per-secret agent access, set only by the user (Agent Sessions v1).
+    Validation of hosts, the auth style and the 16-character rule happens in
+    ``services.secrets.service.set_agent_access``."""
+
+    enabled: bool = False
+    allowed_hosts: list[str] = Field(default_factory=list, max_length=20)
+    auth_style: Literal["bearer", "header", "basic"] | None = None
+    auth_header: str | None = Field(default=None, max_length=100)
+    basic_role: Literal["username", "password"] | None = None
+    basic_username: str | None = Field(default=None, max_length=200)
+
+
+class AgentAccessOut(BaseModel):
+    # Why agent access can't be turned on (no project, value too short), or None.
+    unavailable_reason: str | None = None
+    enabled: bool
+    allowed_hosts: list[str]
+    auth_style: str | None
+    auth_header: str | None
+    basic_role: str | None
+    basic_username: str | None

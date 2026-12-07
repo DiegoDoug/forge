@@ -28,4 +28,8 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://localhost:8000/health || exit 1
 
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# A browser's open Agent Sessions stream never ends by itself, and uvicorn
+# waits for in-flight responses before the lifespan shutdown: cap that wait so
+# `docker stop` finishes and the teardown runs (backend/tests/
+# test_agent_sessions_shutdown.py reads these options).
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

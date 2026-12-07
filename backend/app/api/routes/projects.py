@@ -13,6 +13,7 @@ from app.schemas.projects import (
     ProjectSummaryOut,
     ProjectUpdateIn,
 )
+from app.services.projects import ai as projects_ai
 from app.services.projects import service
 from app.services.projects.service import ProjectCounts
 
@@ -111,7 +112,7 @@ async def delete_project(project_id: str, session: SessionDep) -> None:
 
 @router.post("/{project_id}/ai/run", response_model=PlaygroundRunOut, status_code=201)
 async def run_project_ai(project_id: str, body: ProjectAiRunIn, session: SessionDep) -> PlaygroundRunOut:
-    run = await service.run_project_prompt(session, project_id, body.prompt)
+    run = await projects_ai.run_project_prompt(session, project_id, body.prompt)
     return _to_run_out(run)
 
 

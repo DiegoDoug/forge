@@ -2,6 +2,7 @@
 and ``SQLModel.metadata.create_all`` (tests) see the full schema."""
 
 from .activity import ActivityLog
+from .agent_session import AgentEvent, AgentSession, GrantStatus, SecretGrant
 from .app_config import AppConfig
 from .document import Document
 from .knowledge import DocumentTagLink, KnowledgeLink, NoteTagLink
@@ -16,6 +17,8 @@ from .workbench import WorkbenchLayout
 
 __all__ = [
     "ActivityLog",
+    "AgentEvent",
+    "AgentSession",
     "AppConfig",
     "Document",
     "DocumentTagLink",
@@ -30,7 +33,9 @@ __all__ = [
     "ProjectInitGeneration",
     "Prompt",
     "PromptVersion",
+    "SecretGrant",
     "Folder",
+    "GrantStatus",
     "Secret",
     "SecretTagLink",
     "SecretVersion",

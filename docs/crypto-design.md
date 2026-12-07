@@ -2,7 +2,7 @@
 
 > **Purpose:** Describe exactly what cryptography protects the Secrets vault (and the credentials that share its primitive), as implemented today.
 > **Scope:** `backend/app/core/security.py`, `backend/app/core/config.py`, `backend/app/services/secrets/`, `backend/app/services/settings/`, `backend/app/services/model_playground/credentials.py`, `backend/app/services/mcp/tokens.py`. The user-facing Crypto *tools* (`backend/app/services/crypto/service.py`) are covered in §8 only to show they are separate.
-> **Status:** Current as of 2026-11-06. Every statement cites code; if the code changes, update this file.
+> **Status:** Current as of 2026-12-07 (Agent Sessions: §3.1, §3.2, §6, §7). Every statement cites code; if the code changes, update this file.
 > **Companion:** [threat-model.md](threat-model.md). [Security.md](Security.md) gives the higher-level summary.
 
 ---
@@ -94,6 +94,8 @@ class VaultCrypto:
 | Historical values | `secret_versions.encrypted_value` | `create_secret` writes the first version. `update_secret` copies the *previous* ciphertext into a new `SecretVersion` before replacing the value. |
 | Model Playground provider API keys | `provider_credentials.encrypted_api_key` | `services/model_playground/credentials.py::create_or_replace_credential`, `decrypt_api_key` |
 
+Decrypt paths for the secret value: `get_secret(reveal=True)` and `reveal_version` for the UI, and `services/secrets/service.py::decrypt_for_broker`, which only the Agent Sessions broker (`services/agent_sessions/service.py`) calls: to send an approved call and to re-check the 16-character minimum. It returns the current value only, never metadata or versions. `agent_access_view` and `set_agent_access` (the agent-access GET/PUT routes) also decrypt the current value in memory, only to check the 16-character minimum and that the value can be sent with the chosen auth style. They return only `unavailable_reason` or an `invalid_agent_access` error, never the value, and log no reveal.
+
 ### 3.2 What is *not* encrypted (stored in plaintext in SQLite)
 
 From `app/models/secrets.py` and `app/models/model_playground.py`:
@@ -102,6 +104,8 @@ From `app/models/secrets.py` and `app/models/model_playground.py`:
 - `secret_versions.created_at` and the `secret_id` link
 - all of `folders` (name, hierarchy) and `tags` (name, color), plus `secret_tag_links`
 - `provider_credentials.provider`, `label`, `base_url`
+- the Agent Sessions settings on each secret (migration 0012): `agent_enabled`, `agent_allowed_hosts`, `agent_auth_style`, `agent_auth_header`, `agent_basic_role`, `agent_basic_username`. `agent_basic_username` is plaintext even though the username in `SecretMetadata` is encrypted.
+- `agent_sessions`, `secret_grants` and `agent_events` (the agent timeline), which hold no secret value
 - `activity_log` messages, which embed the secret name (e.g. `Revealed "<name>"` in `get_secret`)
 
 `list_secrets` searches by `Secret.name.ilike(...)` in SQL, which only works because names are plaintext.
@@ -168,7 +172,7 @@ def issue_session_token(password_hash, ttl_minutes):
 - `hash_mcp_token(token)` returns `hmac.new(_root_key(), token, sha256).hexdigest()`, stored in `mcp_tokens.token_hash` and looked up by exact equality (`services/mcp/tokens.py::verify`).
 - The bootstrap token (`FORGE_MCP_BOOTSTRAP_TOKEN` / `_FILE`) is compared in plaintext with `hmac.compare_digest` in `app/mcp/auth.py`.
 - Because the root key is the HMAC key, rotating `FORGE_MASTER_KEY` invalidates every stored MCP token.
-- Per [Security.md](Security.md) and the static check in `tests/test_mcp_tools_static_checks.py`, no MCP tool imports the secrets service or `app/services/crypto/`.
+- `app/mcp/**` never imports the secrets service or `app/services/crypto/`. Since Agent Sessions, MCP can reach the vault through one path only: the broker in `app/services/agent_sessions/`, which calls `decrypt_for_broker`. `tests/test_mcp_tools_static_checks.py` walks the import graph from every module under `app/mcp` and checks that nothing else on that path reaches the vault key, and that only the broker names `decrypt_for_broker` ([Security.md](Security.md)).
 
 ---
 
@@ -177,6 +181,7 @@ def issue_session_token(password_hash, ttl_minutes):
 - `export_backup` (GET `/api/settings/backup`, auth required) returns JSON with each secret's `encrypted_value`, `encrypted_metadata`, and every version's `encrypted_value`, base64-encoded. Names, types, folders, tags and notes are in **plaintext** in the bundle.
 - The bundle has **no extra encryption, signature or MAC**. Its confidentiality depends entirely on the per-field SecretBox ciphertext.
 - `import_backup` (POST `/api/settings/backup/import`) **deletes all** secrets, versions, tags, folders and notes, then inserts the bundle's rows. It doesn't check that the ciphertext decrypts under the current key. A bundle from an instance with a different `FORGE_MASTER_KEY` imports "successfully" and then fails at reveal time with a 500 (§3).
+- Each secret also carries its Agent Sessions settings in **plaintext** under `agent_access` (allowed hosts, auth style, header name, Basic role and username), never a value or a grant. Import restores them with agent access turned off (a backup carries no project, and agent access needs one), and closes every live grant the normal way before it replaces the secrets.
 - Not in the bundle: `provider_credentials`, `mcp_tokens`, `AppConfig` (master password hash), `secrets.project_id`. Version `created_at` is exported but not restored on import (the model default `utcnow()` is used instead).
 
 ---
@@ -201,7 +206,7 @@ These run **on the server**. Passphrases, plaintexts and private keys are sent i
 | G3 | **One key, three uses, no domain separation** (encryption, session HMAC input, MCP HMAC key). | `_root_key` callers | Not a known practical break with these primitives, but it doesn't follow key-separation practice and ties every rotation together. |
 | G4 | **Ciphertext isn't bound to its row** (no AAD). | `VaultCrypto.encrypt` | Someone with DB write access can swap `encrypted_value` blobs between secrets, or move a provider key blob into a secret, and decryption still succeeds. |
 | G5 | **Master password isn't part of the encryption key.** | `security.py` docstring, `change_master_password` | Stolen DB + leaked `FORGE_MASTER_KEY` = full plaintext, whatever the password. The running server can decrypt with no user present. |
-| G6 | **Metadata is in plaintext** (names, types, folders, tags, timestamps, activity messages, provider labels and base URLs). | §3.2 | A DB or backup leak shows which services you hold credentials for. |
+| G6 | **Metadata is in plaintext** (names, types, folders, tags, timestamps, activity messages, provider labels and base URLs, and each secret's Agent Sessions settings: allowed hosts, auth style, header name, Basic username). | §3.2 | A DB or backup leak shows which services you hold credentials for. |
 | G7 | **`FORGE_MASTER_KEY_FILE` fails silently.** A missing file falls back to the env var. | `_read_secret_file` | A misconfigured secret mount can run Forge on an unintended key (e.g. a dev value in `.env`) without warning. |
 | G8 | **No minimum entropy or length check on `FORGE_MASTER_KEY`.** | `resolved_master_key` | Combined with G1, weak keys are accepted. |
 | G9 | **Logout doesn't revoke the token.** Tokens are stateless and deterministic, valid for up to 12 h by default. | `lock`, `issue_session_token` | A copied cookie keeps working after "Lock" until it expires or the password changes. |

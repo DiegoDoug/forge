@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.routes import (
+    agent_sessions,
     auth,
     converters,
     crypto,
@@ -43,3 +44,4 @@ api_router.include_router(model_playground.router)
 api_router.include_router(projects.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(mcp_tokens.router)
+api_router.include_router(agent_sessions.router)

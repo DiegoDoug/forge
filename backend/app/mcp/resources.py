@@ -37,14 +37,19 @@ forge:delete-only token's holder could learn other ways in this phase's own
 tool surface regardless (e.g. forge_create_project's own not-found/duplicate
 errors on a project_id leak whether a given id exists). Flagged here for
 Milestone 4's Agentic Review rather than silently built around - see
-CURRENT_STATE.md and VERIFICATION_CONTRACT.md."""
+CURRENT_STATE.md and VERIFICATION_CONTRACT.md.
+
+Agent Sessions v1: a project-bound token cannot read forge://projects at all
+(ForgeMCPServer.read_resource refuses it and resources/list hides it, eng
+review D17), and reads forge://projects/{project_id} only for its own
+project."""
 
 from __future__ import annotations
 
 from mcp.server.mcpserver import Context, MCPServer
 
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, tool_session
+from app.mcp.tools._common import check_item_project, current_scope, tool_session
 from app.mcp.tools.projects import project_to_mcp_out
 from app.services.projects import service as projects_service
 
@@ -76,5 +81,9 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
+            # Bound tokens see only their own project (Invariant 4); the
+            # static forge://projects is refused for them in
+            # ForgeMCPServer.read_resource.
+            check_item_project(scope, project_id, "Project not found")
             project, counts = await projects_service.get_project(session, project_id)
             return project_to_mcp_out(project, counts)

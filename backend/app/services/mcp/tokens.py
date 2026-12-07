@@ -6,9 +6,11 @@ from datetime import timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.core.errors import AppError, NotFoundError
 from app.core.security import generate_mcp_token, hash_mcp_token
 from app.models.base import utcnow
 from app.models.mcp_token import McpToken
+from app.models.project import Project
 
 # Write-throttling window for last_used_at (01_SPEC.md SS4.3) - avoids a DB
 # write on every /mcp request under SQLite's single-writer model, for a field
@@ -25,9 +27,17 @@ class McpTokenContext:
     token_id: str
     name: str
     scopes: frozenset[str]
+    # Agent Sessions v1: set for a project-bound token, None for an unbound
+    # one (every token issued before v1). The MCP server's call_tool override
+    # reads it for the bound-token allowlist (eng review D2, D17).
+    project_id: str | None = None
 
     def has_scope(self, scope: str) -> bool:
         return scope in self.scopes
+
+    @property
+    def is_bound(self) -> bool:
+        return self.project_id is not None
 
 
 def _parse_scopes(raw: str) -> frozenset[str]:
@@ -38,12 +48,31 @@ def _serialize_scopes(scopes: list[str]) -> str:
     return ",".join(sorted(set(scopes)))
 
 
-async def issue(session: AsyncSession, *, name: str, scopes: list[str]) -> tuple[McpToken, str]:
+async def issue(
+    session: AsyncSession, *, name: str, scopes: list[str], project_id: str | None = None
+) -> tuple[McpToken, str]:
     """Creates a persistent token row and returns (row, raw_token). The raw
     value is never stored - the caller (POST /api/mcp/tokens) must return it
-    to the requester now; it cannot be recovered after this call returns."""
+    to the requester now; it cannot be recovered after this call returns.
+
+    ``project_id`` makes a project-bound token (Agent Sessions v1, "How a
+    session's project is fixed"); the project must exist. ``forge:secrets``
+    is only granted to project-bound tokens, so an unbound token can never
+    reach the agent-secret tools."""
+    if "forge:secrets" in scopes and project_id is None:
+        raise AppError(
+            "forge:secrets can only be granted to a project-bound token",
+            status_code=422,
+            code="validation_error",
+        )
+    if project_id is not None:
+        project = (await session.execute(select(Project.id).where(Project.id == project_id))).scalar_one_or_none()
+        if project is None:
+            raise NotFoundError("Project not found")
     raw = generate_mcp_token()
-    token = McpToken(name=name, token_hash=hash_mcp_token(raw), scopes=_serialize_scopes(scopes))
+    token = McpToken(
+        name=name, token_hash=hash_mcp_token(raw), scopes=_serialize_scopes(scopes), project_id=project_id
+    )
     session.add(token)
     await session.commit()
     await session.refresh(token)
@@ -59,15 +88,20 @@ async def revoke(session: AsyncSession, token_id: str) -> McpToken | None:
     """Sets revoked_at rather than hard-deleting the row, so revocation
     history survives for audit purposes (01_SPEC.md SS4.3.1). Returns None if
     no such token exists; idempotent if already revoked."""
-    result = await session.execute(select(McpToken).where(McpToken.id == token_id))
-    token = result.scalar_one_or_none()
-    if token is None:
-        return None
-    if token.revoked_at is None:
-        token.revoked_at = utcnow()
-        session.add(token)
-        await session.commit()
-        await session.refresh(token)
+    from app.services.agent_sessions import service as agent_sessions
+
+    # Revoking a token also ends its live agent session and grants, in the
+    # same transaction (Agent Sessions v1, "Revoke token").
+    async with agent_sessions.write_transaction(session) as txn:
+        result = await session.execute(select(McpToken).where(McpToken.id == token_id))
+        token = result.scalar_one_or_none()
+        if token is None:
+            return None
+        if token.revoked_at is None:
+            token.revoked_at = utcnow()
+            session.add(token)
+            await agent_sessions.end_sessions_for_token(session, txn, token.id, revoked=True)
+    await session.refresh(token)
     return token
 
 
@@ -84,7 +118,9 @@ async def verify(session: AsyncSession, raw_token: str) -> McpTokenContext | Non
     token = result.scalar_one_or_none()
     if token is None:
         return None
-    return McpTokenContext(token_id=token.id, name=token.name, scopes=_parse_scopes(token.scopes))
+    return McpTokenContext(
+        token_id=token.id, name=token.name, scopes=_parse_scopes(token.scopes), project_id=token.project_id
+    )
 
 
 async def touch_last_used(session: AsyncSession, token_id: str) -> None:

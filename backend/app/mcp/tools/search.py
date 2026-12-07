@@ -12,7 +12,13 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from app.core.errors import AppError
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, tool_session, validate_project_id
+from app.mcp.tools._common import (
+    current_scope,
+    project_for_call,
+    record_bound_event,
+    tool_session,
+    validate_project_id,
+)
 from app.mcp.tools.projects import project_to_mcp_out
 from app.services.documents import service as documents_service
 from app.services.knowledge import service as knowledge_service
@@ -110,6 +116,9 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
+            # Bound tokens: always the token's project; another project_id
+            # is rejected (Invariant 4). Unbound: the argument as given.
+            project_id = project_for_call(scope, project_id)
             # Not strictly mandated by 06_API.md for forge_search (only
             # forge_context's contract states this explicitly), but applied
             # here too for consistency with every other project_id-accepting
@@ -123,6 +132,7 @@ def register(server: MCPServer) -> None:
             if "document" in search_types:
                 documents = await documents_service.search_documents(session, query, project_id=project_id)
                 results.extend(_document_result(d) for d in documents)
+            await record_bound_event(session, scope, "search")
             return results
 
     @server.tool(
@@ -140,6 +150,9 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
+            # Bound tokens: always the token's project, so its record is
+            # included; another project_id is rejected (Invariant 4).
+            project_id = project_for_call(scope, project_id)
 
             project_out = None
             if project_id is not None:
@@ -184,9 +197,11 @@ def register(server: MCPServer) -> None:
                         }
                     )
 
-            return {
+            result = {
                 "project": project_out,
                 "notes": [_note_context_result(n, note_tags) for n in notes],
                 "documents": [_document_context_result(d, document_tags) for d in documents],
                 "links": links_out,
             }
+            await record_bound_event(session, scope, "search")
+            return result

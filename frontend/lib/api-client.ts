@@ -18,6 +18,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     credentials: "include",
     headers: {
+      // Marks the request as the app's own; the backend's CSRF guard for
+      // body-less POSTs requires it (backend/app/api/deps.py::require_same_origin).
+      "X-Forge-Request": "1",
       ...(init?.body && !isFormData ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },

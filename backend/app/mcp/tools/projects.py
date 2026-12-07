@@ -27,7 +27,14 @@ from __future__ import annotations
 from mcp.server.mcpserver import Context, MCPServer
 
 from app.mcp.auth import require_scope
-from app.mcp.tools._common import current_scope, filtered_update_kwargs, tool_session
+from app.mcp.tools._common import (
+    BoundCannotArchiveError,
+    check_item_project,
+    current_scope,
+    filtered_update_kwargs,
+    record_bound_event,
+    tool_session,
+)
 from app.models.project import Project
 from app.schemas.projects import ProjectCreateIn, ProjectUpdateIn
 from app.services.projects import service as projects_service
@@ -53,12 +60,18 @@ def project_to_mcp_out(project: Project, counts: ProjectCounts) -> dict:
 def register(server: MCPServer) -> None:
     @server.tool(
         name="forge_list_projects",
-        description="List projects (with note/document counts) for orientation and navigation.",
+        description=(
+            "List projects (with note/document counts) for orientation and navigation. "
+            "A project-bound token sees only its own project."
+        ),
     )
     async def forge_list_projects(ctx: Context, archived: bool = False) -> list[dict]:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
+            if scope.project_id is not None:
+                project, counts = await projects_service.get_project(session, scope.project_id)
+                return [project_to_mcp_out(project, counts)] if project.archived == archived else []
             projects = await projects_service.list_projects(session, archived=archived)
             return [project_to_mcp_out(p, c) for p, c in projects]
 
@@ -67,6 +80,8 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:read")
+            # Bound tokens see only their own project (Invariant 4).
+            check_item_project(scope, project_id, "Project not found")
             project, counts = await projects_service.get_project(session, project_id)
             return project_to_mcp_out(project, counts)
 
@@ -89,7 +104,9 @@ def register(server: MCPServer) -> None:
         description=(
             "Partially update a project's name/description/color/archived state "
             "- only the fields you supply change. There is no forge_delete_project; "
-            "archive instead."
+            "archive instead. A project-bound token may change only its own "
+            "project's name, description and color; any call that sets archived "
+            "is refused (bound_cannot_archive)."
         ),
     )
     async def forge_update_project(
@@ -103,8 +120,17 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:write")
+            if scope.project_id is not None:
+                check_item_project(scope, project_id, "Project not found")
+                if archived is not None:
+                    # Refused whole, even alongside other fields: an agent must
+                    # not hide its project from the user.
+                    raise BoundCannotArchiveError()
             data = ProjectUpdateIn(
                 **filtered_update_kwargs(name=name, description=description, color=color, archived=archived)
             )
             project, counts = await projects_service.update_project(session, project_id, data, source="mcp")
-            return project_to_mcp_out(project, counts)
+            out = project_to_mcp_out(project, counts)
+            if data.model_fields_set:  # an update that supplied nothing changed nothing
+                await record_bound_event(session, scope, "project_updated", ref_type="project", ref_id=project.id)
+            return out

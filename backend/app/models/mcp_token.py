@@ -28,3 +28,12 @@ class McpToken(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     last_used_at: datetime | None = Field(default=None)
     revoked_at: datetime | None = Field(default=None)
+
+    # Agent Sessions v1. A token with ``project_id`` set is a project-bound
+    # token; only the user sets it, in the UI, at creation. Not a foreign key
+    # on purpose: deleting the project revokes the token but keeps the
+    # binding (eng review D16), so a revoked token can never turn into an
+    # unbound one. ``paused_at`` is set by "Deny & end session" and cleared
+    # by "Resume agent" (D27); while set, every call is refused.
+    project_id: str | None = Field(default=None, index=True, max_length=64)
+    paused_at: datetime | None = Field(default=None)

@@ -55,7 +55,9 @@ def test_0010_mcp_tokens_upgrade_preserves_existing_activity_rows_and_downgrade_
         engine.dispose()
         command.stamp(cfg, "0009")
 
-        command.upgrade(cfg, "head")
+        # Pinned to 0011 (the last revision before 0012 widened mcp_tokens):
+        # this test checks what 0010 itself produces.
+        command.upgrade(cfg, "0011")
         engine = sa.create_engine(f"sqlite:///{db_path}")
         inspector = sa.inspect(engine)
         assert "mcp_tokens" in inspector.get_table_names()
@@ -91,7 +93,7 @@ def test_0010_mcp_tokens_upgrade_preserves_existing_activity_rows_and_downgrade_
             assert summary == "pre-existing activity row"
         engine.dispose()
 
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0011")
         engine = sa.create_engine(f"sqlite:///{db_path}")
         inspector = sa.inspect(engine)
         assert "mcp_tokens" in inspector.get_table_names()
