@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -279,6 +279,12 @@ async def test_prune_pauses_between_batches_and_caps_each_run(sm, monkeypatch):
 
     async def recording_sleep(seconds, *args, **kwargs):
         pauses.append(seconds)
+        # The pause must come after the batch committed: another connection
+        # can take the write lock right now, without waiting.
+        async with sm() as other:
+            await other.execute(text("PRAGMA busy_timeout = 0"))
+            await other.execute(text("BEGIN IMMEDIATE"))
+            await other.rollback()
         return await real_sleep(0)
 
     monkeypatch.setattr(broker.asyncio, "sleep", recording_sleep)
@@ -294,8 +300,15 @@ async def test_prune_compares_add_event_timestamps_in_sql(sm):
     SQL (not backdated by the test)."""
     token = await _token(sm)
     seqs = await _events(sm, token, 3)
+    written = utcnow()
     async with sm() as db:
-        removed = await broker.prune_agent_events(db, utcnow() + timedelta(days=91), retention_days=90)
+        # Five minutes before the boundary nothing is old enough...
+        early = written + timedelta(days=90) - timedelta(minutes=5)
+        assert await broker.prune_agent_events(db, early, retention_days=90) == 0
+    async with sm() as db:
+        # ...a few seconds past it, everything but the top row is.
+        late = written + timedelta(days=90) + timedelta(seconds=30)
+        removed = await broker.prune_agent_events(db, late, retention_days=90)
     assert removed == 3  # session_bound + the two older searches; the top row stays
     assert await _seqs(sm) == [seqs[-1]]
 

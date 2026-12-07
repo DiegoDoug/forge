@@ -153,7 +153,7 @@ forge_create_note {"title": "Plan", "project_id": "p-beta"}   -> [wrong_project]
 forge_update_note {"note_id": "<beta note>", "title": "x"}    -> [not_found] Note not found
 forge_update_note {"note_id": "<alpha note>", "project_id": "p-beta"} -> [wrong_project] ...
 forge_delete_document {"document_id": "<alpha doc>", "confirm": true} (token without forge:delete)
-  -> [forbidden] MCP token lacks required scope: forge:delete; ask the user for a token with this scope (Settings → MCP access)
+  -> [forbidden] MCP token lacks required scope: forge:delete; ask the user for a token with this scope (Settings → Claude / MCP access)
 forge_link_items {"source_type": "note", "source_id": "<alpha note>", "target_type": "note", "target_id": "<beta note>"}
   -> [not_found] Note not found
 forge_unlink_items {"link_id": "<link to a beta item>"}       -> [not_found] Link not found

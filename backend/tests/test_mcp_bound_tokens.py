@@ -816,7 +816,7 @@ def test_write_tools_follow_the_token_scopes(env, world):
     read_only = _connect(env, ["forge:read"], project_id=world["a"])
     text = _err(env, read_only, "forge_create_note", {"title": "x"})
     _assert_error(text, "forbidden", "lacks required scope: forge:write")
-    assert "Settings → MCP access" in text
+    assert "Settings → Claude / MCP access" in text
     no_delete = _connect(env, ["forge:read", "forge:write"], project_id=world["a"])
     note = _admin_item(env, world, "notes", "a", "scope check")
     text = _err(env, no_delete, "forge_delete_note", {"note_id": note, "confirm": True})

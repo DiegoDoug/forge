@@ -141,7 +141,7 @@ have `forge:write` can now create, edit and link notes and documents in their
 project and edit its name, description and color; with `forge:delete` they can
 permanently delete notes and documents there, including ones you wrote. Those
 scopes did little on a bound token before, so review your bound tokens under
-**Settings → MCP access** after upgrading and remove `forge:delete` where an
+**Settings → Claude / MCP access** after upgrading and remove `forge:delete` where an
 agent doesn't need it.
 
 ## Health checks

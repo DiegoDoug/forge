@@ -328,13 +328,11 @@ export function SessionTimeline({
     return (
       <>
         {liveRegion}
-        {startedBeforeCutoff ? (
-          <div className="flex flex-col rounded-xl border border-border px-3 py-6">{prunedNote}</div>
-        ) : (
-          <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
-            Waiting for the agent&apos;s first action.
-          </p>
-        )}
+        <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
+          {startedBeforeCutoff
+            ? `Older events were removed after ${retentionDays} ${retentionDays === 1 ? "day" : "days"}.`
+            : "Waiting for the agent\u2019s first action."}
+        </p>
       </>
     );
   }

@@ -81,7 +81,7 @@ def require_scope(ctx: McpTokenContext, scope: str) -> None:
     if not ctx.has_scope(scope):
         raise ForbiddenError(
             f"MCP token lacks required scope: {scope}; "
-            "ask the user for a token with this scope (Settings → MCP access)"
+            "ask the user for a token with this scope (Settings → Claude / MCP access)"
         )
 
 

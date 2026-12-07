@@ -34,7 +34,7 @@ Two follow-ups to Agent Sessions v1 (TODOS.md, Agent Sessions section):
 - Scopes are unchanged: writes need `forge:write` and deletes need `forge:delete`. A read-only project token stays read-only. A bound token with `forge:delete` can delete any note or document in its project, including ones a person wrote; docs/MCP_Usage.md and docs/Security.md say so and advise granting `forge:delete` only when needed (taste d2).
 - Every successful write by a bound token records a timeline event through `record_bound_event`, after its own commit: `note_created`, `note_updated`, `note_deleted`, `document_created`, `document_updated`, `document_deleted`, `items_linked`, `items_unlinked` and `project_updated`, each with `ref_type` (`note`, `document`, `link`, `project`) and `ref_id`. Events carry no titles or field values (no schema change); the timeline shows a fixed one-line summary per type, such as "Updated a note". If the event write fails after the item's own write committed, `record_bound_event` logs it at ERROR with the trace, tool name and item id, and the tool still returns its normal result, so an agent never retries a write that succeeded (applies to every bound tool that records events, the existing ones included).
 - Unbound tokens behave exactly as before: same arguments, same results, no events.
-- Agent-facing messages: `wrong_project` keeps its message, which already names the fix (omit project_id). A missing scope ("MCP token lacks required scope: X") gains "; ask the user for a token with this scope (Settings → MCP access)". When `check_item_project` hides another project's item, the server logs the real reason at DEBUG. Each re-added tool's description gains one sentence on its project-bound behaviour (for example "Project-bound tokens: always created in the token's project."), and forge_update_project's says bound tokens can't archive.
+- Agent-facing messages: `wrong_project` keeps its message, which already names the fix (omit project_id). A missing scope ("MCP token lacks required scope: X") gains "; ask the user for a token with this scope (Settings → Claude / MCP access)". When `check_item_project` hides another project's item, the server logs the real reason at DEBUG. Each re-added tool's description gains one sentence on its project-bound behaviour (for example "Project-bound tokens: always created in the token's project."), and forge_update_project's says bound tokens can't archive.
 - Approach: checks go inline in each tool, using the existing helpers (`project_for_call`, `check_item_project`, `record_bound_event`), the same way the current bound tools work. Each tool is added to `BOUND_TOKEN_TOOLS` with its own cross-project test. The existing test that iterates every registered tool keeps failing closed for anything not on the list.
 
 ### Timeline retention
@@ -87,7 +87,7 @@ Two follow-ups to Agent Sessions v1 (TODOS.md, Agent Sessions section):
 <!-- autoplan-accepted:dx -->
 - record_bound_event: an event-write failure is logged at ERROR (trace, tool, item id) and the tool returns its normal result; applies to all bound tools.
 - forge_update_project for bound tokens refuses archived with code bound_cannot_archive and message "Project-bound tokens can't archive their project; ask the user to archive it in Forge" (tested).
-- require_scope's message gains "; ask the user for a token with this scope (Settings → MCP access)" (tested for one tool).
+- require_scope's message gains "; ask the user for a token with this scope (Settings → Claude / MCP access)" (tested for one tool).
 - check_item_project logs the hidden reason at DEBUG.
 - Each re-added tool's description states its project-bound behaviour; forge_update_project's says bound tokens can't archive.
 - Settings rejects a negative/non-integer FORGE_AGENT_EVENT_RETENTION_DAYS with an error naming the variable, value and "integer ≥ 0" (tested).
@@ -419,7 +419,7 @@ DX checklist: every new error meets the agent-ready contract; tool descriptions 
 <!-- autoplan-accepted:dx -->
 - record_bound_event: an event-write failure is logged at ERROR (trace, tool, item id) and the tool returns its normal result; applies to all bound tools.
 - forge_update_project for bound tokens refuses archived with code bound_cannot_archive and message "Project-bound tokens can't archive their project; ask the user to archive it in Forge" (tested).
-- require_scope's message gains "; ask the user for a token with this scope (Settings → MCP access)" (tested for one tool).
+- require_scope's message gains "; ask the user for a token with this scope (Settings → Claude / MCP access)" (tested for one tool).
 - check_item_project logs the hidden reason at DEBUG.
 - Each re-added tool's description states its project-bound behaviour; forge_update_project's says bound tokens can't archive.
 - Settings rejects a negative/non-integer FORGE_AGENT_EVENT_RETENTION_DAYS with an error naming the variable, value and "integer ≥ 0" (tested).
