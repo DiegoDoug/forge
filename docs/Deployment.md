@@ -110,6 +110,22 @@ entirely without affecting already-issued persistent tokens. See
 [Security.md](Security.md#mcp-access-phase-11-off-by-default) for the full
 auth model.
 
+## Agent timeline retention
+
+Each Agent Session's timeline (Agent Sessions page) keeps its events for 90
+days by default. Forge deletes older events about a minute after it starts
+and then once an hour; sessions and their grants are kept, so an old
+session's timeline just starts later, with a note saying older events were
+removed. To change it, set in `.env`:
+
+```
+FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everything
+```
+
+A value outside that range, or not a whole number, stops Forge at startup
+with an error naming the variable. Each prune that removes events logs one
+INFO line with the count and the cutoff.
+
 ## Updating
 
 ```bash

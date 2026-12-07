@@ -18,6 +18,9 @@ class AgentSessionOut(BaseModel):
     last_seen_at: datetime
     ended_at: datetime | None
     live: bool
+    # Session detail only: FORGE_AGENT_EVENT_RETENTION_DAYS, so the timeline
+    # can say "Older events were removed after N days." (0 = kept forever).
+    event_retention_days: int | None = None
 
 
 class GrantOut(BaseModel):

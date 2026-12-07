@@ -255,7 +255,11 @@ export function SessionDetail({ sessionId }: { sessionId: string }) {
           <GrantsRail sessionId={session.id} />
         </div>
         <div className="min-w-0 flex-1">
-          <SessionTimeline sessionId={session.id} />
+          <SessionTimeline
+            sessionId={session.id}
+            startedAt={session.started_at}
+            retentionDays={session.event_retention_days ?? 0}
+          />
         </div>
       </div>
 

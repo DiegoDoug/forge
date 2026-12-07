@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Clock,
+  FilePen,
+  FilePlus,
+  FileText,
+  FileX,
+  FolderPen,
   Globe,
+  Link2,
+  Link2Off,
   KeyRound,
   Lock,
   MessageSquareText,
@@ -49,6 +56,32 @@ const ROW_STYLE: Record<string, RowStyle> = {
   memory_written: { label: "Memory", icon: StickyNote, tone: "neutral" },
   prompt_fetched: { label: "Prompt", icon: MessageSquareText, tone: "neutral" },
   search: { label: "Search", icon: Search, tone: "neutral" },
+  note_created: { label: "Note added", icon: FilePlus, tone: "neutral" },
+  note_updated: { label: "Note edited", icon: FilePen, tone: "neutral" },
+  note_deleted: { label: "Note deleted", icon: FileX, tone: "warning" },
+  document_created: { label: "Doc added", icon: FileText, tone: "neutral" },
+  document_updated: { label: "Doc edited", icon: FilePen, tone: "neutral" },
+  document_deleted: { label: "Doc deleted", icon: FileX, tone: "warning" },
+  items_linked: { label: "Linked", icon: Link2, tone: "neutral" },
+  items_unlinked: { label: "Unlinked", icon: Link2Off, tone: "neutral" },
+  project_updated: { label: "Project edited", icon: FolderPen, tone: "neutral" },
+};
+
+// Rows never fetch the item they mention (it may since have been deleted),
+// so each type has a fixed one-line summary.
+const FIXED_SUMMARY: Record<string, string> = {
+  memory_written: "Wrote a memory note",
+  prompt_fetched: "Fetched a prompt",
+  search: "Searched the project",
+  note_created: "Created a note",
+  note_updated: "Updated a note",
+  note_deleted: "Deleted a note",
+  document_created: "Created a document",
+  document_updated: "Updated a document",
+  document_deleted: "Deleted a document",
+  items_linked: "Linked two items",
+  items_unlinked: "Removed a link between two items",
+  project_updated: "Updated the project's details",
 };
 
 function summary(event: AgentEvent): string {
@@ -65,14 +98,8 @@ function summary(event: AgentEvent): string {
       const took = event.duration_ms !== null ? ` · ${event.duration_ms} ms` : "";
       return `${event.method ?? ""} ${event.host ?? ""}${event.path ?? ""} ${result}${took}`;
     }
-    case "memory_written":
-      return "Wrote a memory note";
-    case "prompt_fetched":
-      return "Fetched a prompt";
-    case "search":
-      return "Searched the project";
     default:
-      return target;
+      return FIXED_SUMMARY[event.type] ?? target;
   }
 }
 
@@ -119,8 +146,20 @@ function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
  * hand-off, fetches what is newer than the newest row shown and merges by
  * id, so there are no gaps (D29, D34). New rows are announced politely, at
  * most once every 5 seconds (6B).
+ *
+ * Events older than FORGE_AGENT_EVENT_RETENTION_DAYS are pruned, so a long
+ * session's timeline can start after its first action: once the oldest page
+ * is shown and it doesn't begin at "Connected", one line says so.
  */
-export function SessionTimeline({ sessionId }: { sessionId: string }) {
+export function SessionTimeline({
+  sessionId,
+  startedAt,
+  retentionDays = 0,
+}: {
+  sessionId: string;
+  startedAt?: string;
+  retentionDays?: number;
+}) {
   const live = useAgentLive();
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
@@ -287,6 +326,15 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
     );
   }
 
+  const oldest = events[events.length - 1];
+  const pruned =
+    retentionDays > 0 &&
+    !hasOlder &&
+    oldest !== undefined &&
+    oldest.type !== "session_bound" &&
+    startedAt !== undefined &&
+    parseServerTime(startedAt) < Date.now() - retentionDays * 86_400_000;
+
   return (
     <div className="flex flex-col gap-2">
       {liveRegion}
@@ -312,6 +360,11 @@ export function SessionTimeline({ sessionId }: { sessionId: string }) {
         >
           Load {EVENTS_PAGE} older
         </Button>
+      ) : null}
+      {pruned ? (
+        <p className="data-meta self-center">
+          Older events were removed after {retentionDays} {retentionDays === 1 ? "day" : "days"}.
+        </p>
       ) : null}
     </div>
   );

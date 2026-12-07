@@ -333,3 +333,23 @@ def test_downgrade_removes_only_0012_and_upgrade_again_is_clean():
 
         command.upgrade(cfg, "head")
         assert set(_NEW_TABLES) <= set(_schema(db_path))
+
+
+def test_0013_indexes_created_at_on_both_paths_and_downgrades_cleanly():
+    """The retention prune reads events by created_at
+    (docs/designs/agent-tools-and-retention.md)."""
+    with _temp_data_dir("forge-agent-migration-0013-") as upgraded_db:
+        cfg = _upgraded_from_0011(upgraded_db)
+        upgraded = _index(upgraded_db, "agent_events", "ix_agent_events_created_at")
+        command.downgrade(cfg, "0012")
+        after_downgrade = _index(upgraded_db, "agent_events", "ix_agent_events_created_at")
+        command.upgrade(cfg, "head")
+        again = _index(upgraded_db, "agent_events", "ix_agent_events_created_at")
+
+    with _temp_data_dir("forge-agent-migration-0013-fresh-") as fresh_db:
+        command.upgrade(_alembic_config(), "head")
+        fresh = _index(fresh_db, "agent_events", "ix_agent_events_created_at")
+
+    for index in (upgraded, again, fresh):
+        assert index is not None and index["column_names"] == ["created_at"]
+    assert after_downgrade is None

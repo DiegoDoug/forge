@@ -18,6 +18,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
@@ -27,7 +28,7 @@ from urllib.parse import urlsplit
 
 import anyio
 from fastapi import status
-from sqlalchemy import func, text, update
+from sqlalchemy import delete, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -334,7 +335,13 @@ async def add_event(
     db: AsyncSession, txn: WriteTxn, session_id: str, type_: str, **fields: Any
 ) -> AgentEvent:
     """Appends a timeline row. Must run inside ``write_transaction``: the
-    immediate lock is what makes ``seq`` follow commit order (D34)."""
+    immediate lock is what makes ``seq`` follow commit order (D34).
+
+    Invariant: ``seq`` is ``max(seq) + 1``, so the row holding the highest
+    ``seq`` must never be deleted. If it were, the next event would reuse a
+    number a live timeline has already seen, and a client catching up "after
+    seq N" would miss it. ``prune_agent_events`` keeps that row; anything
+    else that deletes agent_events rows must keep it too."""
     current = (await db.execute(select(func.max(AgentEvent.seq)))).scalar_one()
     event = AgentEvent(
         session_id=session_id, seq=(current or 0) + 1, type=type_, **fields
@@ -1219,12 +1226,67 @@ def clear_agent_access(secret: Secret) -> None:
 
 
 SWEEP_INTERVAL_SECONDS = 5.0
+PRUNE_BATCH_SIZE = 5000
+PRUNE_INITIAL_DELAY_SECONDS = 60.0
+PRUNE_INTERVAL_SECONDS = 3600.0
+
+
+async def prune_agent_events(
+    db: AsyncSession,
+    now: datetime,
+    *,
+    retention_days: int,
+    batch_size: int = PRUNE_BATCH_SIZE,
+) -> int:
+    """Deletes timeline events older than ``retention_days`` (0 keeps all)
+    and returns how many went. Sessions and grants stay.
+
+    Deletes in batches, one short write transaction each, so an agent's own
+    tool calls wait at most one batch for the write lock. Never deletes the
+    row with the highest ``seq`` (see ``add_event``)."""
+    if retention_days <= 0:
+        return 0
+    cutoff = now - timedelta(days=retention_days)
+    total = 0
+    while True:
+        async with write_transaction(db):
+            top = (await db.execute(select(func.max(AgentEvent.seq)))).scalar_one()
+            if top is None:
+                break
+            ids = (
+                (
+                    await db.execute(
+                        select(AgentEvent.id)
+                        .where(AgentEvent.created_at < cutoff, AgentEvent.seq != top)
+                        .limit(batch_size)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if ids:
+                await db.execute(delete(AgentEvent).where(AgentEvent.id.in_(ids)))
+        total += len(ids)
+        if len(ids) < batch_size:
+            break
+    if total:
+        logger.info("Pruned %d agent timeline events older than %s", total, cutoff.isoformat())
+    return total
+
+
+def _retention_days() -> int:
+    from app.core.config import get_settings
+
+    return get_settings().agent_event_retention_days
 
 
 async def run_expiry_sweeper(
     sessionmaker: Callable[[], AsyncSession],
     *,
     interval_seconds: float = SWEEP_INTERVAL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    prune_initial_delay: float = PRUNE_INITIAL_DELAY_SECONDS,
+    prune_interval: float = PRUNE_INTERVAL_SECONDS,
 ) -> None:
     """Lifespan task (D20): expire due grants every few seconds so the UI and
     timeline see expiry without anyone asking. Errors are logged and the loop
@@ -1233,7 +1295,11 @@ async def run_expiry_sweeper(
     The first sweep waits one interval: at startup the database may still be
     in the default journal mode, and two first connections switching it to
     WAL at once fail with "database is locked" (SQLite doesn't wait for that
-    lock), so the app's own first requests go first."""
+    lock), so the app's own first requests go first.
+
+    The same loop prunes old timeline events: first about a minute after
+    startup (so a Forge that restarts often still prunes), then hourly."""
+    next_prune = clock() + prune_initial_delay
     while True:
         await asyncio.sleep(interval_seconds)
         try:
@@ -1243,6 +1309,21 @@ async def run_expiry_sweeper(
             raise
         except Exception:
             logger.exception("Agent grant expiry sweep failed")
+        if clock() < next_prune:
+            continue
+        next_prune = clock() + prune_interval
+        days = _retention_days()
+        now = utcnow()
+        try:
+            async with sessionmaker() as db:
+                await prune_agent_events(db, now, retention_days=days)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "Agent timeline prune failed (cutoff %s); will retry next hour",
+                (now - timedelta(days=days)).isoformat(),
+            )
 
 
 def is_reserved_secret_header(name: str) -> bool:

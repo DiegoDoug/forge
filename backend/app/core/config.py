@@ -11,7 +11,10 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MAX_AGENT_EVENT_RETENTION_DAYS = 36500
 
 
 def _read_secret_file(path: str | None) -> str | None:
@@ -66,6 +69,11 @@ class Settings(BaseSettings):
     mcp_bootstrap_token: str | None = None
     mcp_bootstrap_token_file: str | None = None
 
+    # Agent timeline retention (docs/designs/agent-tools-and-retention.md):
+    # agent_events rows older than this many days are pruned hourly. 0 keeps
+    # everything. Sessions and grants are never pruned.
+    agent_event_retention_days: int = 90
+
     vision_enabled: bool = False
     vision_api_key: str | None = None
     vision_base_url: str | None = None
@@ -75,6 +83,25 @@ class Settings(BaseSettings):
     vision_pdf_max_pages: int = 30
     vision_pdf_dpi: int = 150
     vision_max_concurrency: int = 4
+
+    @field_validator("agent_event_retention_days", mode="before")
+    @classmethod
+    def _check_retention_days(cls, value: object) -> int:
+        problem = (
+            f"FORGE_AGENT_EVENT_RETENTION_DAYS must be a whole number of days from 0 "
+            f"to {MAX_AGENT_EVENT_RETENTION_DAYS} (0 keeps every event); got {value!r}"
+        )
+        if isinstance(value, bool):
+            raise ValueError(problem)
+        try:
+            days = int(str(value).strip()) if isinstance(value, str) else int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise ValueError(problem) from None
+        if isinstance(value, float) and value != days:
+            raise ValueError(problem)
+        if not 0 <= days <= MAX_AGENT_EVENT_RETENTION_DAYS:
+            raise ValueError(problem)
+        return days
 
     @property
     def resolved_master_key(self) -> str:

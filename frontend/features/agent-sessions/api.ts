@@ -13,6 +13,8 @@ export interface AgentSession {
   last_seen_at: string;
   ended_at: string | null;
   live: boolean;
+  /** Session detail only: how long timeline events are kept (0 = forever). */
+  event_retention_days?: number | null;
 }
 
 export type GrantStatus = "pending" | "approved" | "denied" | "expired" | "revoked";

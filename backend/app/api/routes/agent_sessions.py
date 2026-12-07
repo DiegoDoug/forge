@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.deps import AuthDep, SameOriginDep, SessionDep
+from app.core.config import get_settings
 from app.schemas.agent_sessions import (
     AgentEventOut,
     AgentSessionOut,
@@ -142,7 +143,8 @@ async def list_sessions(
 @router.get("/{session_id}", response_model=AgentSessionOut)
 async def get_session(session_id: str, session: SessionDep) -> dict:
     found = await agent_sessions.get_session(session, session_id)
-    return (await agent_sessions.session_views(session, [found]))[0]
+    view = (await agent_sessions.session_views(session, [found]))[0]
+    return {**view, "event_retention_days": get_settings().agent_event_retention_days}
 
 
 @router.post("/{session_id}/end", response_model=AgentSessionOut)

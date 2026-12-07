@@ -100,6 +100,8 @@ class AgentEvent(SQLModel, table=True):
         Index("ix_agent_events_session_seq", "session_id", "seq"),
         # A secret's "recent agent use" (newest http_call events by secret).
         Index("ix_agent_events_secret_seq", "secret_id", "seq"),
+        # Retention prune: "older than the cutoff" (0013).
+        Index("ix_agent_events_created_at", "created_at"),
     )
 
     id: str = Field(default_factory=new_id, primary_key=True)

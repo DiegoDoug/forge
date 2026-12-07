@@ -15,6 +15,9 @@ services:
       FORGE_MCP_ENABLED: ${FORGE_MCP_ENABLED:-false}
       FORGE_MCP_BOOTSTRAP_ENABLED: ${FORGE_MCP_BOOTSTRAP_ENABLED:-true}
       FORGE_MCP_BOOTSTRAP_TOKEN: ${FORGE_MCP_BOOTSTRAP_TOKEN:-}
+      # Days of Agent Sessions timeline to keep (0 keeps everything). See
+      # docs/Deployment.md#agent-timeline-retention.
+      FORGE_AGENT_EVENT_RETENTION_DAYS: ${FORGE_AGENT_EVENT_RETENTION_DAYS:-90}
     volumes:
       - forge-data:/data
     restart: unless-stopped

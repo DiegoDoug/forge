@@ -518,3 +518,20 @@ def test_the_session_context_gives_the_counts_the_agent_gets(client, agent):
     assert context["grantable_secrets"] == 1
     listed = {s["name"]: s["agent_enabled"] for s in _ok(client.get(f"/api/secrets/secrets?project_id={project_id}"))}
     assert listed["NOT_FOR_AGENTS"] is False and listed["GITHUB_TOKEN"] is True
+
+
+def test_session_detail_says_how_long_events_are_kept(client, agent):
+    """The timeline's "Older events were removed after N days." line reads
+    this (docs/designs/agent-tools-and-retention.md)."""
+    from app.core.config import get_settings
+
+    agent["request"]()
+    [live] = [
+        s
+        for s in _ok(client.get("/api/agent-sessions"))
+        if s["token_id"] == agent["token"]["id"] and s["live"]
+    ]
+    detail = _ok(client.get(f"/api/agent-sessions/{live['id']}"))
+    assert detail["event_retention_days"] == get_settings().agent_event_retention_days == 90
+    # The list doesn't carry it.
+    assert all(s.get("event_retention_days") is None for s in _ok(client.get("/api/agent-sessions")))
