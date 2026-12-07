@@ -11,6 +11,7 @@ forge/
 │   │   ├── schemas/                Pydantic request/response models, per feature
 │   │   ├── services/               business logic, one subpackage per feature
 │   │   │   ├── secrets/
+│   │   │   ├── agent_sessions/     Agent Sessions broker: sessions, grants, timeline, outbound HTTPS call-through
 │   │   │   ├── notes/
 │   │   │   ├── generators/
 │   │   │   ├── crypto/
@@ -32,6 +33,7 @@ forge/
 │   │   └── (app)/                  every real page — wrapped in AuthGate + shell
 │   ├── features/                   one folder per feature: api.ts + components
 │   │   ├── secrets/
+│   │   ├── agent-sessions/          sessions list/detail, timeline, approval card, live-events stream
 │   │   ├── notes/
 │   │   ├── generators/
 │   │   ├── crypto/
@@ -48,6 +50,7 @@ forge/
 │   │   └── command-palette/         ⌘K provider + dialog
 │   ├── lib/                         api client, nav registry, formatting, utils
 │   ├── hooks/
+│   ├── e2e/                         browser E2E for Agent Sessions (run.sh, Playwright; not run in CI)
 │   └── Dockerfile
 │
 ├── docker/

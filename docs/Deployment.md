@@ -55,7 +55,9 @@ Two options, both accessible from **Settings → Backup** in the UI:
 
 - **Application-level export**: a JSON bundle of folders/tags/secrets
   (still encrypted — useless without `FORGE_MASTER_KEY`) and notes. Safe to
-  store anywhere; doesn't touch the live database file.
+  store anywhere; doesn't touch the live database file. Each secret's Agent
+  access settings come along but are restored turned off (the bundle carries
+  no projects), and importing ends any live agent grants first.
 - **Volume-level backup**: snapshot the `forge-data` volume directly
   (`docker run --rm -v forge-data:/data -v $(pwd):/backup alpine tar czf
   /backup/forge-data.tgz /data`) while the backend is stopped, for a

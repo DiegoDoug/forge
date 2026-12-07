@@ -18,6 +18,7 @@ This folder documents Forge as it exists today, for anyone deploying, operating,
 | [FolderStructure.md](FolderStructure.md) | Full repository directory layout and code conventions |
 | [Database.md](Database.md) | Schema, migrations, data lifecycle |
 | [API.md](API.md) | Endpoint reference |
+| [MCP_Usage.md](MCP_Usage.md) | Using Forge from Claude / Claude Code over MCP: tools, project-bound tokens, Agent Sessions secret use, error codes |
 | [Security.md](Security.md) | Auth model, encryption at rest, threat model |
 | [crypto-design.md](crypto-design.md) | Secrets vault crypto in detail: root key derivation, cipher, key storage, password hashing, known gaps |
 | [threat-model.md](threat-model.md) | Secrets vault assets, attackers, threats, and mitigation status |

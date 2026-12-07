@@ -22,7 +22,7 @@
 | A4 | Master password | Typed by the user. Only the Argon2id hash is stored (`app_config.master_password_hash`). |
 | A5 | Session cookie `forge_session` | Browser, in transit |
 | A6 | MCP bearer tokens | Held by the MCP client. HMAC hash in `mcp_tokens.token_hash`. |
-| A7 | Vault metadata: secret names, types, folders, tags, timestamps, activity messages | **Plaintext** in SQLite and in backup JSON |
+| A7 | Vault metadata: secret names, types, folders, tags, timestamps, activity messages, and each secret's Agent Sessions settings (allowed hosts, auth style, header name, Basic username) | **Plaintext** in SQLite and in backup JSON |
 | A8 | Backup bundle | Downloaded JSON file, wherever the user puts it |
 
 ## 3. Trust boundaries
@@ -70,7 +70,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 ### T2. X1 learns what the user stores, without decrypting
 
-- Names, types, folders, tags, timestamps, provider labels and base URLs, and activity log messages (`Revealed "<name>"`) are all plaintext in the DB and the backup (G6).
+- Names, types, folders, tags, timestamps, provider labels and base URLs, activity log messages (`Revealed "<name>"`), and each secret's Agent Sessions settings (allowed hosts, auth style, header name, Basic username) are all plaintext in the DB and the backup (G6).
 - **Status:** **Gap.** An attacker learns which services and accounts the user holds credentials for, and when they were used.
 
 ### T3. X1 cracks the master password hash offline

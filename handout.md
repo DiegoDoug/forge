@@ -2,6 +2,9 @@
 
 > Orientation document for a new developer or AI agent working in this repository. Complements, does not replace, `docs/` (shipped-app reference) and `forge-docs/` (development methodology and phase history) — see §12 for how those three doc sets relate.
 
+
+> **Historical snapshot.** This handout describes the repo during Phase 11 and isn't kept current. Two claims below are out of date: Secrets are no longer entirely outside MCP (since Agent Sessions, MCP reaches the vault only through the broker in `backend/app/services/agent_sessions/`; see [docs/Security.md](docs/Security.md)), and there is now a browser E2E suite in `frontend/e2e/`. For current behaviour, read `docs/`.
+
 ## 1. Project Overview
 
 Forge is a self-hosted "developer toolbox" web app: a password/secrets manager, a sticky-note board, a rich-text document editor, a universal format converter, and a set of crypto/generator utilities, unified behind one login and one command palette. Single-tenant (one master password gates the whole instance), meant to run on hardware the user controls (Docker Compose, no required external services).
