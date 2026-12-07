@@ -123,7 +123,7 @@ function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
       <StatusBadge tone={failed ? "danger" : style.tone} icon={style.icon}>
         {style.label}
       </StatusBadge>
-      <span className="data-primary min-w-0 flex-1 font-normal break-all">{summary(event)}</span>
+      <span className="data-primary min-w-0 flex-1 font-normal break-words">{summary(event)}</span>
       {event.secret_name ? (
         <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 font-mono text-xs">
           <Lock className="h-3 w-3" aria-hidden />
