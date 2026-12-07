@@ -55,3 +55,8 @@ The phase-gated process in forge-docs/ (phases, FDK verification gates,
 documentation-first updates) is frozen during the revamp: do not advance phases
 or require forge-docs updates before code. forge-docs/ stays as reference for
 how the current system works; read it for context, but it no longer gates changes.
+
+## Design System
+Read DESIGN.md before visual or UI work: it defines the fonts, colors, spacing, and
+aesthetic direction. Ask the user before departing from it. When reviewing or QA-ing
+UI, flag code that doesn't match DESIGN.md.
