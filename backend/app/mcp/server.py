@@ -58,7 +58,9 @@ _INSTRUCTIONS = (
     "no trash. Secrets/Settings/Crypto are never reachable through this "
     "server. A project-bound token (Agent Sessions) works only inside its "
     "project and gets a smaller tool set: forge_start_session, the prompt "
-    "tools, project-scoped search/context/memory and, with forge:secrets, "
+    "tools, project-scoped search/context/memory, note/document create/"
+    "update/delete and linking inside its project, its own project's "
+    "name/description/color (no archive, no new projects) and, with forge:secrets, "
     "the secret-grant tools (forge_list_grantable_secrets -> "
     "forge_request_secret -> forge_grant_status)."
 )
@@ -93,6 +95,18 @@ BOUND_TOKEN_TOOLS: frozenset[str] = AGENT_SESSION_TOOLS | frozenset(
         "forge_get_note",
         "forge_get_document",
         "forge_get_project",
+        # Writes, re-added with a project filter and a timeline event each
+        # (docs/designs/agent-tools-and-retention.md).
+        "forge_create_note",
+        "forge_update_note",
+        "forge_delete_note",
+        "forge_create_document",
+        "forge_update_document",
+        "forge_delete_document",
+        "forge_link_items",
+        "forge_unlink_items",
+        "forge_list_projects",
+        "forge_update_project",
     }
 )
 

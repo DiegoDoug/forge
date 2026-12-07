@@ -79,7 +79,10 @@ def require_scope(ctx: McpTokenContext, scope: str) -> None:
     Milestone 2 has a single, already-reviewed enforcement point rather than
     each tool inventing its own scope check."""
     if not ctx.has_scope(scope):
-        raise ForbiddenError(f"MCP token lacks required scope: {scope}")
+        raise ForbiddenError(
+            f"MCP token lacks required scope: {scope}; "
+            "ask the user for a token with this scope (Settings → MCP access)"
+        )
 
 
 def _error_response(status_code: int, code: str, message: str) -> JSONResponse:

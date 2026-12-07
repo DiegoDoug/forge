@@ -392,6 +392,32 @@ async def list_links_for_items(
     return result
 
 
+MISSING = object()  # item_project_id's "no such item" marker
+
+
+async def item_project_id(session: AsyncSession, item_type: str, item_id: str) -> object:
+    """The project a note/document belongs to (None when unscoped), or
+    ``MISSING`` when the item does not exist. Used by the MCP link tools to
+    keep a project-bound token inside its project."""
+    if item_type == "note":
+        result = await session.execute(select(Note.project_id).where(Note.id == item_id))
+    elif item_type == "document":
+        result = await session.execute(select(Document.project_id).where(Document.id == item_id))
+    else:
+        raise AppError(f"Unknown item type: {item_type!r}", status_code=422, code="unknown_item_type")
+    row = result.first()
+    return MISSING if row is None else row[0]
+
+
+
+async def get_link(session: AsyncSession, link_id: str) -> KnowledgeLink:
+    result = await session.execute(select(KnowledgeLink).where(KnowledgeLink.id == link_id))
+    link = result.scalar_one_or_none()
+    if link is None:
+        raise NotFoundError("Link not found")
+    return link
+
+
 async def delete_link(session: AsyncSession, link_id: str) -> None:
     result = await session.execute(select(KnowledgeLink).where(KnowledgeLink.id == link_id))
     link = result.scalar_one_or_none()

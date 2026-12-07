@@ -261,6 +261,16 @@ def test_allowlist_is_exactly_the_invariant_4_table():
         "forge_get_note",
         "forge_get_document",
         "forge_get_project",
+        "forge_create_note",
+        "forge_update_note",
+        "forge_delete_note",
+        "forge_create_document",
+        "forge_update_document",
+        "forge_delete_document",
+        "forge_link_items",
+        "forge_unlink_items",
+        "forge_list_projects",
+        "forge_update_project",
     }
     # Every allowed tool exists, and every allowed tool has a scoping row
     # below.
@@ -287,10 +297,16 @@ def test_refused_tools_change_nothing(env, world):
             return notes, projects
 
     before = _db(counts)
-    _err(env, world["bound"], "forge_create_note", {"title": "x", "project_id": world["a"]})
-    _err(env, world["bound"], "forge_create_project", {"name": "x"})
-    _err(env, world["bound"], "forge_delete_note", {"note_id": world["notes"]["a"], "confirm": True})
+    _assert_error(
+        _err(env, world["bound"], "forge_create_project", {"name": "x"}),
+        "tool_not_allowed",
+        "not available to project-bound tokens",
+    )
     assert _db(counts) == before
+
+
+def test_only_create_project_stays_off_the_allowlist():
+    assert set(REGISTERED_TOOLS) - BOUND_TOKEN_TOOLS == {"forge_create_project"}
 
 
 def test_tools_list_shows_a_bound_token_only_its_allowed_tools(env, world):
@@ -439,6 +455,155 @@ def _row_get_project(env, world):
     _assert_error(text, "not_found", "Project not found")
 
 
+# Write tools (docs/designs/agent-tools-and-retention.md). Items these rows
+# create avoid the word "zebra", so the search/context rows stay exact.
+
+
+def _admin_item(env, world, kind, project_key, title):
+    tool = "forge_create_note" if kind == "notes" else "forge_create_document"
+    args = {"title": title, "content": title}
+    if project_key != "none":
+        args["project_id"] = world[project_key]
+    return _ok(env, world["admin"], tool, args)["id"]
+
+
+def _create_row(tool, kind, event):
+    def row(env, world):
+        out = _ok(env, world["bound"], tool, {"title": f"{tool} default", "content": "x"})
+        assert out["project_id"] == world["a"]
+        assert (event, kind, out["id"]) in _events(world["bound"][2])
+        same = _ok(env, world["bound"], tool, {"title": f"{tool} explicit", "project_id": world["a"]})
+        assert same["project_id"] == world["a"]
+        text = _err(env, world["bound"], tool, {"title": f"{tool} elsewhere", "project_id": world["b"]})
+        _assert_error(text, "wrong_project", "bound to one project")
+
+    return row
+
+
+def _update_row(tool, kind, arg, message):
+    plural = kind + "s"
+
+    def row(env, world):
+        own = _admin_item(env, world, plural, "a", f"{tool} own")
+        out = _ok(env, world["bound"], tool, {arg: own, "title": f"{tool} renamed"})
+        assert out["title"] == f"{tool} renamed" and out["project_id"] == world["a"]
+        assert (f"{kind}_updated", kind, own) in _events(world["bound"][2])
+        for other in ("b", "none"):
+            item = _admin_item(env, world, plural, other, f"{tool} {other}")
+            _assert_error(_err(env, world["bound"], tool, {arg: item, "title": "taken"}), "not_found", message)
+        # No moving an item out of the token's project.
+        text = _err(env, world["bound"], tool, {arg: own, "project_id": world["b"]})
+        _assert_error(text, "wrong_project", "bound to one project")
+        get = "forge_get_note" if kind == "note" else "forge_get_document"
+        assert _ok(env, world["admin"], get, {arg: own})["project_id"] == world["a"]
+
+    return row
+
+
+def _delete_row(tool, kind, arg, message):
+    plural = kind + "s"
+
+    def row(env, world):
+        own = _admin_item(env, world, plural, "a", f"{tool} own")
+        assert _ok(env, world["bound"], tool, {arg: own, "confirm": True}) == {"deleted": True, "id": own}
+        assert (f"{kind}_deleted", kind, own) in _events(world["bound"][2])
+        get = "forge_get_note" if kind == "note" else "forge_get_document"
+        for other in ("b", "none"):
+            item = _admin_item(env, world, plural, other, f"{tool} {other}")
+            _assert_error(_err(env, world["bound"], tool, {arg: item, "confirm": True}), "not_found", message)
+            assert _ok(env, world["admin"], get, {arg: item})["id"] == item
+
+    return row
+
+
+def _row_link_items(env, world):
+    note = _admin_item(env, world, "notes", "a", "link note")
+    doc = _admin_item(env, world, "documents", "a", "link doc")
+    args = {"source_type": "note", "source_id": note, "target_type": "document", "target_id": doc}
+    link = _ok(env, world["bound"], "forge_link_items", args)
+    linked = [e for e in _events(world["bound"][2]) if e[0] == "items_linked" and e[2] == link["id"]]
+    assert linked == [("items_linked", "link", link["id"])]
+    # Re-linking returns the same link and records nothing new.
+    assert _ok(env, world["bound"], "forge_link_items", args)["id"] == link["id"]
+    assert [e for e in _events(world["bound"][2]) if e[2] == link["id"]] == linked
+    for other in ("b", "none"):
+        outside = _admin_item(env, world, "notes", other, f"link outside {other}")
+        for a, b in ((note, outside), (outside, note)):
+            text = _err(
+                env,
+                world["bound"],
+                "forge_link_items",
+                {"source_type": "note", "source_id": a, "target_type": "note", "target_id": b},
+            )
+            _assert_error(text, "not_found", "Note not found")
+    self_link = {"source_type": "note", "source_id": note, "target_type": "note", "target_id": note}
+    _assert_error(_err(env, world["bound"], "forge_link_items", self_link), "knowledge_link_self", "linked to itself")
+
+
+def _admin_link(env, world, a, b):
+    args = {"source_type": "note", "source_id": a, "target_type": "note", "target_id": b}
+    return _ok(env, world["admin"], "forge_link_items", args)["id"]
+
+
+def _drop_note_row(note_id):
+    """Deletes a note without purging its links (as the REST delete does),
+    leaving a link with one missing end."""
+    from app.models.note import Note
+
+    async def drop(sm):
+        async with sm() as db:
+            await db.delete(await db.get(Note, note_id))
+            await db.commit()
+
+    _db(drop)
+
+
+def _row_unlink_items(env, world):
+    a1 = _admin_item(env, world, "notes", "a", "unlink a1")
+    a2 = _admin_item(env, world, "notes", "a", "unlink a2")
+    own = _admin_link(env, world, a1, a2)
+    assert _ok(env, world["bound"], "forge_unlink_items", {"link_id": own}) == {"unlinked": True, "id": own}
+    assert ("items_unlinked", "link", own) in _events(world["bound"][2])
+    # Reaching outside the project, or unknown: "Link not found" either way.
+    for other in ("b", "none"):
+        outside = _admin_item(env, world, "notes", other, f"unlink {other}")
+        cross = _admin_link(env, world, a1, outside)
+        _assert_error(_err(env, world["bound"], "forge_unlink_items", {"link_id": cross}), "not_found", "Link not found")
+    _assert_error(_err(env, world["bound"], "forge_unlink_items", {"link_id": "nope"}), "not_found", "Link not found")
+    # One end deleted: allowed when the remaining end is in the project...
+    gone = _admin_item(env, world, "notes", "a", "unlink gone")
+    dangling = _admin_link(env, world, a1, gone)
+    _drop_note_row(gone)
+    assert _ok(env, world["bound"], "forge_unlink_items", {"link_id": dangling})["unlinked"] is True
+    # ...refused when it is elsewhere.
+    b_note = _admin_item(env, world, "notes", "b", "unlink b end")
+    gone2 = _admin_item(env, world, "notes", "a", "unlink gone 2")
+    dangling_b = _admin_link(env, world, b_note, gone2)
+    _drop_note_row(gone2)
+    text = _err(env, world["bound"], "forge_unlink_items", {"link_id": dangling_b})
+    _assert_error(text, "not_found", "Link not found")
+
+
+def _row_list_projects(env, world):
+    assert [p["id"] for p in _ok(env, world["bound"], "forge_list_projects")] == [world["a"]]
+    assert _ok(env, world["bound"], "forge_list_projects", {"archived": True}) == []
+
+
+def _row_update_project(env, world):
+    out = _ok(env, world["bound"], "forge_update_project", {"project_id": world["a"], "description": "agent notes"})
+    assert out["description"] == "agent notes" and out["name"] == "Alpha"
+    assert ("project_updated", "project", world["a"]) in _events(world["bound"][2])
+    text = _err(env, world["bound"], "forge_update_project", {"project_id": world["b"], "name": "Taken"})
+    _assert_error(text, "not_found", "Project not found")
+    # archived is refused whole, even alongside other fields.
+    text = _err(
+        env, world["bound"], "forge_update_project", {"project_id": world["a"], "name": "Hidden", "archived": True}
+    )
+    _assert_error(text, "bound_cannot_archive", "can't archive their project")
+    after = _ok(env, world["admin"], "forge_get_project", {"project_id": world["a"]})
+    assert after["name"] == "Alpha" and after["archived"] is False
+
+
 _SCOPING_ROWS = {
     "forge_start_session": _row_start_session,
     "forge_list_grantable_secrets": _row_list_grantable_secrets,
@@ -454,6 +619,16 @@ _SCOPING_ROWS = {
     "forge_get_note": _get_row("forge_get_note", "note_id", "notes", "Note not found"),
     "forge_get_document": _get_row("forge_get_document", "document_id", "documents", "Document not found"),
     "forge_get_project": _row_get_project,
+    "forge_create_note": _create_row("forge_create_note", "note", "note_created"),
+    "forge_create_document": _create_row("forge_create_document", "document", "document_created"),
+    "forge_update_note": _update_row("forge_update_note", "note", "note_id", "Note not found"),
+    "forge_update_document": _update_row("forge_update_document", "document", "document_id", "Document not found"),
+    "forge_delete_note": _delete_row("forge_delete_note", "note", "note_id", "Note not found"),
+    "forge_delete_document": _delete_row("forge_delete_document", "document", "document_id", "Document not found"),
+    "forge_link_items": _row_link_items,
+    "forge_unlink_items": _row_unlink_items,
+    "forge_list_projects": _row_list_projects,
+    "forge_update_project": _row_update_project,
 }
 
 
@@ -592,3 +767,102 @@ def test_unbound_token_still_reaches_every_project(env, world):
     unbound = _connect(env, ["forge:read"])
     found = {r["id"] for r in _ok(env, unbound, "forge_search", {"query": "zebra"})}
     assert {world["notes"]["a"], world["notes"]["b"], world["notes"]["none"]} <= found
+
+
+# ------------------------------------------------- write tools: cross-cutting --
+
+
+def _id_calls(world, kind, item):
+    """Every allowlisted tool that takes an item or project id, called with
+    ``item`` (a note/document/project id of the given kind)."""
+    if kind == "notes":
+        return [
+            ("forge_get_note", {"note_id": item}),
+            ("forge_update_note", {"note_id": item, "title": "t"}),
+            ("forge_delete_note", {"note_id": item, "confirm": True}),
+            ("forge_link_items", {"source_type": "note", "source_id": item, "target_type": "note", "target_id": world["notes"]["a"]}),
+        ]
+    if kind == "documents":
+        return [
+            ("forge_get_document", {"document_id": item}),
+            ("forge_update_document", {"document_id": item, "title": "t"}),
+            ("forge_delete_document", {"document_id": item, "confirm": True}),
+        ]
+    return [
+        ("forge_get_project", {"project_id": item}),
+        ("forge_update_project", {"project_id": item, "name": "t"}),
+    ]
+
+
+@pytest.mark.parametrize("kind", ["notes", "documents", "projects"])
+def test_another_projects_item_looks_exactly_like_an_unknown_id(env, world, kind):
+    """A bound token can't tell "exists elsewhere" from "doesn't exist": the
+    error text is identical, for items in another project and unscoped ones."""
+    outside = [world["b"]] if kind == "projects" else [world[kind]["b"], world[kind]["none"]]
+    for item in outside:
+        for (tool, args), (_, unknown_args) in zip(
+            _id_calls(world, kind, item), _id_calls(world, kind, "does-not-exist"), strict=True
+        ):
+            assert _err(env, world["bound"], tool, args) == _err(env, world["bound"], tool, unknown_args), tool
+    # Nothing was changed by any of those calls.
+    if kind != "projects":
+        get = "forge_get_note" if kind == "notes" else "forge_get_document"
+        arg = "note_id" if kind == "notes" else "document_id"
+        for item in outside:
+            assert _ok(env, world["admin"], get, {arg: item})["id"] == item
+
+
+def test_write_tools_follow_the_token_scopes(env, world):
+    read_only = _connect(env, ["forge:read"], project_id=world["a"])
+    text = _err(env, read_only, "forge_create_note", {"title": "x"})
+    _assert_error(text, "forbidden", "lacks required scope: forge:write")
+    assert "Settings → MCP access" in text
+    no_delete = _connect(env, ["forge:read", "forge:write"], project_id=world["a"])
+    note = _admin_item(env, world, "notes", "a", "scope check")
+    text = _err(env, no_delete, "forge_delete_note", {"note_id": note, "confirm": True})
+    _assert_error(text, "forbidden", "lacks required scope: forge:delete")
+
+
+def test_a_failed_timeline_write_does_not_fail_the_tool(env, world, monkeypatch, caplog):
+    """The item change has committed; the agent is told it succeeded and the
+    lost event is logged at ERROR (best-effort timeline)."""
+    from app.services.agent_sessions import service as broker
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("timeline down")
+
+    monkeypatch.setattr(broker, "record_tool_event", broken)
+    with caplog.at_level("ERROR"):
+        out = _ok(env, world["bound"], "forge_create_note", {"title": "survives a timeline failure"})
+    assert out["project_id"] == world["a"]
+    assert _ok(env, world["admin"], "forge_get_note", {"note_id": out["id"]})["id"] == out["id"]
+    assert ("note_created", "note", out["id"]) not in _events(world["bound"][2])
+    assert any("was not recorded" in r.getMessage() and r.levelname == "ERROR" for r in caplog.records)
+
+
+def test_unbound_write_tools_are_unchanged(env, world):
+    """Same arguments, same results, every project reachable, no events."""
+    from app.models.agent_session import AgentEvent
+
+    async def count(sm):
+        async with sm() as db:
+            return (await db.execute(select(func.count()).select_from(AgentEvent))).scalar_one()
+
+    before = _db(count)
+    unbound = _connect(env, ["forge:read", "forge:write", "forge:delete"])
+    b_note = _ok(env, unbound, "forge_create_note", {"title": "unbound b", "project_id": world["b"]})["id"]
+    loose = _ok(env, unbound, "forge_create_document", {"title": "unbound loose"})["id"]
+    assert _ok(env, unbound, "forge_update_note", {"note_id": b_note, "project_id": world["a"]})["project_id"] == world["a"]
+    link = _ok(
+        env,
+        unbound,
+        "forge_link_items",
+        {"source_type": "note", "source_id": b_note, "target_type": "document", "target_id": loose},
+    )["id"]
+    assert _ok(env, unbound, "forge_unlink_items", {"link_id": link})["unlinked"] is True
+    assert _ok(env, unbound, "forge_delete_document", {"document_id": loose, "confirm": True})["deleted"] is True
+    listed = {p["id"] for p in _ok(env, unbound, "forge_list_projects")}
+    assert {world["a"], world["b"]} <= listed
+    extra = _ok(env, unbound, "forge_create_project", {"name": "Archivable"})["id"]
+    assert _ok(env, unbound, "forge_update_project", {"project_id": extra, "archived": True})["archived"] is True
+    assert _db(count) == before

@@ -15,6 +15,8 @@ from app.mcp.tools._common import (
     check_item_project,
     current_scope,
     filtered_update_kwargs,
+    project_for_call,
+    record_bound_event,
     tool_session,
     validate_project_id,
 )
@@ -37,7 +39,11 @@ def register(server: MCPServer) -> None:
 
     @server.tool(
         name="forge_create_note",
-        description="Create a note, optionally scoped to a project. content is plain text (not HTML/Markdown).",
+        description=(
+            "Create a note, optionally scoped to a project. content is plain text (not HTML/Markdown). "
+            "With a project-bound token the note is always created in the token's project; "
+            "another project_id is refused (wrong_project)."
+        ),
     )
     async def forge_create_note(
         ctx: Context,
@@ -49,17 +55,22 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:write")
+            project_id = project_for_call(scope, project_id)
             await validate_project_id(session, project_id)
             data = NoteCreateIn(**filtered_update_kwargs(title=title, content=content, color=color, project_id=project_id))
             note = await notes_service.create_note(session, data, source="mcp")
-            return NoteOut.model_validate(note)
+            out = NoteOut.model_validate(note)
+            await record_bound_event(session, scope, "note_created", ref_type="note", ref_id=out.id)
+            return out
 
     @server.tool(
         name="forge_update_note",
         description=(
             "Partially update a note - only the fields you supply change, "
             "everything else is left untouched. Set archived: true to soft-remove "
-            "a note without deleting it."
+            "a note without deleting it. With a project-bound token only notes in "
+            "the token's project can be updated (others are reported as not "
+            "found) and project_id can't move a note to another project."
         ),
     )
     async def forge_update_note(
@@ -75,6 +86,12 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:write")
+            if scope.project_id is not None:
+                # Bound: only items in the token's project, and no moving
+                # them out of it.
+                existing = await notes_service.get_note(session, note_id)
+                check_item_project(scope, existing.project_id, "Note not found")
+                project_for_call(scope, project_id)
             await validate_project_id(session, project_id)
             data = NoteUpdateIn(
                 **filtered_update_kwargs(
@@ -82,7 +99,9 @@ def register(server: MCPServer) -> None:
                 )
             )
             note = await notes_service.update_note(session, note_id, data)
-            return NoteOut.model_validate(note)
+            out = NoteOut.model_validate(note)
+            await record_bound_event(session, scope, "note_updated", ref_type="note", ref_id=out.id)
+            return out
 
     @server.tool(
         name="forge_delete_note",
@@ -91,7 +110,9 @@ def register(server: MCPServer) -> None:
             "Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "Prefer forge_update_note with archived: true if you just want to "
-            "hide the note, not destroy it."
+            "hide the note, not destroy it. With a project-bound token only notes "
+            "in the token's project can be deleted (needs forge:delete); others "
+            "are reported as not found."
         ),
     )
     async def forge_delete_note(ctx: Context, note_id: str, confirm: StrictBool) -> dict:
@@ -122,7 +143,9 @@ def register(server: MCPServer) -> None:
             # Existence check BEFORE any mutation is staged (01_SPEC.md SS6,
             # AC7a) - a delete against a bad ID must not purge links for
             # something that was never confirmed to exist.
-            await notes_service.get_note(session, note_id)
+            existing = await notes_service.get_note(session, note_id)
+            check_item_project(scope, existing.project_id, "Note not found")
             await knowledge_service.purge_links_for(session, "note", note_id)
             await notes_service.delete_note(session, note_id, source="mcp")
+            await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id)
             return {"deleted": True, "id": note_id}

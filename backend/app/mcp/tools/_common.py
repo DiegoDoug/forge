@@ -5,6 +5,7 @@ the calling token's scope context."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
@@ -20,6 +21,8 @@ from app.services.agent_sessions.service import BoundTokenRequiredError
 from app.services.mcp import tokens as tokens_service
 from app.services.mcp.tokens import McpTokenContext
 from app.services.projects import service as projects_service
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -131,7 +134,24 @@ def check_item_project(scope: McpTokenContext, item_project_id: str | None, not_
     """For a bound token, items in other projects and unscoped items
     (project_id NULL) behave exactly as if they did not exist."""
     if scope.project_id is not None and item_project_id != scope.project_id:
+        # Debug aid only: the agent sees "not found" either way, so a user
+        # asking "why can't my agent see X?" can find the answer here.
+        logger.debug(
+            "Bound token %s: item in project %s hidden (token project %s)",
+            scope.token_id,
+            item_project_id,
+            scope.project_id,
+        )
         raise NotFoundError(not_found_message)
+
+
+class BoundCannotArchiveError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Project-bound tokens can't archive their project; ask the user to archive it in Forge",
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="bound_cannot_archive",
+        )
 
 
 async def record_bound_event(
@@ -142,10 +162,25 @@ async def record_bound_event(
     ref_type: str | None = None,
     ref_id: str | None = None,
 ) -> None:
-    """Timeline row (memory_written, prompt_fetched, search) for a bound
-    token; a no-op for an unbound token, which records no AgentEvents. The
-    broker opens a BEGIN IMMEDIATE transaction, so callers call this only
-    after their own writes are committed, with the result already built."""
+    """Timeline row for a bound token's tool call; a no-op for an unbound
+    token, which records no AgentEvents. The broker opens a BEGIN IMMEDIATE
+    transaction, so callers call this only after their own writes are
+    committed, with the result already built.
+
+    The timeline is best-effort: the item change has already committed, so
+    a failed event write is logged at ERROR and the tool still succeeds.
+    Failing the call would tell the agent its write didn't happen when it
+    did, and a retry would write it twice."""
     if scope.project_id is None:
         return
-    await agent_sessions.record_tool_event(session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id)
+    try:
+        await agent_sessions.record_tool_event(session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id)
+    except Exception:
+        logger.exception(
+            "Timeline event %s (%s %s) for token %s was not recorded; the tool call itself succeeded",
+            type_,
+            ref_type,
+            ref_id,
+            scope.token_id,
+        )
+        await session.rollback()

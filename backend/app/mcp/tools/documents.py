@@ -16,6 +16,8 @@ from app.mcp.tools._common import (
     check_item_project,
     current_scope,
     filtered_update_kwargs,
+    project_for_call,
+    record_bound_event,
     tool_session,
     validate_project_id,
 )
@@ -42,7 +44,9 @@ def register(server: MCPServer) -> None:
             "Create a document, optionally scoped to a project. content must be "
             "valid HTML (the Documents editor's storage format) - not Markdown. "
             "Plain text is also valid HTML (no markup required), but Markdown "
-            "syntax will render literally, not formatted."
+            "syntax will render literally, not formatted. With a project-bound "
+            "token the document is always created in the token's project; "
+            "another project_id is refused (wrong_project)."
         ),
     )
     async def forge_create_document(
@@ -57,17 +61,23 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:write")
+            project_id = project_for_call(scope, project_id)
             await validate_project_id(session, project_id)
             data = DocumentCreateIn(**filtered_update_kwargs(title=title, content=content, project_id=project_id))
             document = await documents_service.create_document(session, data, source="mcp")
-            return DocumentOut.model_validate(document)
+            out = DocumentOut.model_validate(document)
+            await record_bound_event(session, scope, "document_created", ref_type="document", ref_id=out.id)
+            return out
 
     @server.tool(
         name="forge_update_document",
         description=(
             "Partially update a document - only the fields you supply change, "
             "everything else is left untouched. content, if supplied, must be "
-            "valid HTML, not Markdown (see forge_create_document)."
+            "valid HTML, not Markdown (see forge_create_document). With a "
+            "project-bound token only documents in the token's project can be "
+            "updated (others are reported as not found) and project_id can't "
+            "move a document to another project."
         ),
     )
     async def forge_update_document(
@@ -82,19 +92,29 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:write")
+            if scope.project_id is not None:
+                # Bound: only items in the token's project, and no moving
+                # them out of it.
+                existing = await documents_service.get_document(session, document_id)
+                check_item_project(scope, existing.project_id, "Document not found")
+                project_for_call(scope, project_id)
             await validate_project_id(session, project_id)
             data = DocumentUpdateIn(
                 **filtered_update_kwargs(title=title, content=content, project_id=project_id, pinned=pinned)
             )
             document = await documents_service.update_document(session, document_id, data)
-            return DocumentOut.model_validate(document)
+            out = DocumentOut.model_validate(document)
+            await record_bound_event(session, scope, "document_updated", ref_type="document", ref_id=out.id)
+            return out
 
     @server.tool(
         name="forge_delete_document",
         description=(
             "Permanently delete a document - irreversible, there is no trash. "
             "Requires confirm: true (a literal boolean, never inferred from "
-            "conversation) or the call fails validation and nothing is deleted."
+            "conversation) or the call fails validation and nothing is deleted. "
+            "With a project-bound token only documents in the token's project "
+            "can be deleted (needs forge:delete); others are reported as not found."
         ),
     )
     async def forge_delete_document(ctx: Context, document_id: str, confirm: StrictBool) -> dict:
@@ -111,7 +131,9 @@ def register(server: MCPServer) -> None:
         async with tool_session() as session:
             scope = await current_scope(ctx, session)
             require_scope(scope, "forge:delete")
-            await documents_service.get_document(session, document_id)
+            existing = await documents_service.get_document(session, document_id)
+            check_item_project(scope, existing.project_id, "Document not found")
             await knowledge_service.purge_links_for(session, "document", document_id)
             await documents_service.delete_document(session, document_id, source="mcp")
+            await record_bound_event(session, scope, "document_deleted", ref_type="document", ref_id=document_id)
             return {"deleted": True, "id": document_id}
