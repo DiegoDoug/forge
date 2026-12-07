@@ -27,8 +27,11 @@ full reference.
   body also refuse a browser request whose `Sec-Fetch-Site` isn't
   `same-origin`, and need an `X-Forge-Request: 1` header (403
   `cross_site_request`, see [Security.md](Security.md)).
-- List endpoints return arrays directly (not wrapped in `{data: [...]}`) —
-  there's no pagination yet (see [Roadmap.md](Roadmap.md)).
+- List endpoints return arrays directly (not wrapped in `{data: [...]}`).
+  Most have no pagination yet (see [Roadmap.md](Roadmap.md)). The exceptions:
+  an Agent Sessions timeline (`/api/agent-sessions/{id}/events`) pages with
+  `before`/`after` seq cursors and `limit` (max 50), and the sessions list
+  takes `limit` (default 100, max 500).
 
 ## Endpoint groups
 

@@ -94,7 +94,7 @@ class VaultCrypto:
 | Historical values | `secret_versions.encrypted_value` | `create_secret` writes the first version. `update_secret` copies the *previous* ciphertext into a new `SecretVersion` before replacing the value. |
 | Model Playground provider API keys | `provider_credentials.encrypted_api_key` | `services/model_playground/credentials.py::create_or_replace_credential`, `decrypt_api_key` |
 
-Decrypt paths for the secret value: `get_secret(reveal=True)` and `reveal_version` for the UI, and `services/secrets/service.py::decrypt_for_broker`, which only the Agent Sessions broker (`services/agent_sessions/service.py`) calls: to send an approved call and to re-check the 16-character minimum. It returns the current value only, never metadata or versions.
+Decrypt paths for the secret value: `get_secret(reveal=True)` and `reveal_version` for the UI, and `services/secrets/service.py::decrypt_for_broker`, which only the Agent Sessions broker (`services/agent_sessions/service.py`) calls: to send an approved call and to re-check the 16-character minimum. It returns the current value only, never metadata or versions. `agent_access_view` and `set_agent_access` (the agent-access GET/PUT routes) also decrypt the current value in memory, only to check the 16-character minimum and that the value can be sent with the chosen auth style. They return only `unavailable_reason` or an `invalid_agent_access` error, never the value, and log no reveal.
 
 ### 3.2 What is *not* encrypted (stored in plaintext in SQLite)
 

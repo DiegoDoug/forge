@@ -7,9 +7,11 @@ never approve; the bootstrap token can't approve either).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
+import time
 
 import pytest
 
@@ -443,9 +445,9 @@ def test_an_idle_stream_sends_a_ping_the_page_can_see(client, monkeypatch):
     from app.api.routes import agent_sessions as routes
 
     monkeypatch.setattr(routes, "PING_SECONDS", 0.05)
-    with client.stream("GET", "/api/agent-sessions/stream") as stream:
+    with _live_stream(client) as (_, stream_lines):
         lines = []
-        for line in stream.iter_lines():
+        for line in stream_lines:
             lines.append(line)
             if line == "event: ping":
                 break
@@ -453,15 +455,14 @@ def test_an_idle_stream_sends_a_ping_the_page_can_see(client, monkeypatch):
 
 
 def test_the_stream_says_ready_then_carries_grant_events(client, agent):
-    with client.stream("GET", "/api/agent-sessions/stream") as stream:
-        assert stream.headers["content-type"].startswith("text/event-stream")
-        assert stream.headers.get("x-accel-buffering") == "no", (
+    with _live_stream(client) as (headers, lines):
+        assert headers["content-type"].startswith("text/event-stream")
+        assert headers.get("x-accel-buffering") == "no", (
             "nginx must not buffer the stream"
         )
-        assert "no-transform" in stream.headers.get("cache-control", ""), (
+        assert "no-transform" in headers.get("cache-control", ""), (
             "compressing proxies (next start's rewrites) must not buffer the stream"
         )
-        lines = stream.iter_lines()
         assert _next_event(lines)[0] == "ready"
         grant_id = agent["request"]()
         seen = [_next_event(lines) for _ in range(3)]
@@ -472,6 +473,84 @@ def test_the_stream_says_ready_then_carries_grant_events(client, agent):
         and grant_events[0]["status"] == "pending"
     )
     assert KEY not in json.dumps(seen)
+
+
+@contextlib.contextmanager
+def _live_stream(client, path="/api/agent-sessions/stream"):
+    """Runs the SSE route on the TestClient's own event loop and yields its
+    response headers and an iterator over its lines as they are sent.
+    TestClient.stream() can't read this route: it waits for the whole
+    response, and the stream only ends when the client goes away. Leaving
+    the block disconnects the client. Every wait has a timeout, so a broken
+    stream fails the test instead of hanging the suite."""
+    import queue
+
+    import anyio
+
+    portal = client.portal
+    received: queue.Queue = queue.Queue()
+    gone = portal.call(anyio.Event)
+    cookie = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "GET",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "scheme": "http",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"cookie", cookie.encode()), (b"x-forge-request", b"1")],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "extensions": {},
+        "state": client.app_state.copy(),
+    }
+    request_sent = False
+    pending = b""
+
+    async def receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        nonlocal pending
+        if message["type"] == "http.response.start":
+            headers = {k.decode().lower(): v.decode() for k, v in message.get("headers", [])}
+            received.put(("start", (message["status"], headers)))
+        elif message["type"] == "http.response.body":
+            pending += message.get("body", b"")
+            *complete, pending = pending.split(b"\n")
+            for line in complete:
+                received.put(("line", line.decode().rstrip("\r")))
+            if not message.get("more_body", False):
+                received.put(("end", None))
+
+    def lines():
+        deadline = time.monotonic() + 10
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError("the stream didn't send what the test waited for within 10s")
+            kind, value = received.get(timeout=remaining)
+            if kind == "end":
+                return
+            yield value
+
+    task = portal.start_task_soon(client.app, scope, receive, send)
+    try:
+        kind, value = received.get(timeout=10)
+        assert kind == "start", kind
+        status, headers = value
+        assert status == 200, status
+        yield headers, lines()
+    finally:
+        portal.call(gone.set)
+        task.result(timeout=10)
 
 
 def _next_event(lines):

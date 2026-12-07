@@ -2,7 +2,7 @@
 
 > **Purpose:** Name the assets, trust boundaries, attackers and threats for the Secrets vault, and say plainly which ones the current code handles and which it doesn't.
 > **Scope:** The vault (`app/services/secrets/`), the primitives that protect it (`app/core/security.py`), and the auth, backup, MCP and Agent Sessions paths that can reach it. Mechanism details are in [crypto-design.md](crypto-design.md), and gap IDs (G1–G15) refer to its §9.
-> **Status:** Current as of 2026-12-05 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, T8 and T14–T18 updated or added). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
+> **Status:** Current as of 2026-12-07 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
 
 ---
 
@@ -100,6 +100,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 - `SameSite=Lax` on the cookie (`session_cookie_kwargs`), so browsers don't send it on cross-site POST/PATCH/DELETE subrequests.
 - CORS middleware is added only when `FORGE_CORS_ORIGINS` is set (`app/main.py::create_app`). When it is set, `allow_credentials=True` with `allow_methods=["*"]` and `allow_headers=["*"]` for those origins, so every listed origin must be trusted.
+- `SameSite=Lax` still sends the cookie on requests from another port of the same host (same-site). JSON routes are covered by their `application/json` content type, which a form can't send and a cross-origin fetch can't send without a CORS preflight Forge doesn't answer. The body-less Agent Sessions routes (deny, deny & end, revoke, end session, resume agent) go through `app/api/deps.py::require_same_origin`: it refuses a browser `Sec-Fetch-Site` other than `same-origin` or `none`, and requires an `X-Forge-Request` header or a JSON content type (403 `cross_site_request`). The header check matters on plain-HTTP LAN origins, where browsers send no Fetch Metadata.
 - There's no CSRF token. GET `/api/secrets/{id}?reveal=true` is a state-reading GET. Lax cookies *are* sent on top-level GET navigations, but without CORS the attacking page can't read the response.
 - **Status:** **Mitigated for default config** (empty CORS list). Depends on the operator not listing untrusted origins.
 

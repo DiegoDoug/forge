@@ -86,6 +86,54 @@
 **Priority:** P2
 **Depends on:** None
 
+### Tell the agent when a call was sent but its response couldn't be read
+
+**What:** When the upstream request ran but decoding the response failed (`unsupported_encoding`, decoded body over 10 MiB, corrupt gzip/br), say in the error that the request was sent and give the upstream status, or use a distinct code such as `response_unreadable`.
+
+**Why:** Today the agent gets only an error code, so it may retry a POST/PUT/DELETE that already took effect. The timeline records the status, but the agent never sees it.
+
+**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py` (after `_scrub.scrub` in the call path).
+
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Revoke grants when a secret's auth settings or value change
+
+**What:** In `set_agent_access`, also revoke live grants when `auth_style`, `auth_header`, `basic_role` or `basic_username` changes; decide whether rotating the value in `update_secret` should revoke them too.
+
+**Why:** Today only turning access off or removing a host revokes grants, so an approved grant keeps sending the key in a new form (or a new key) to the same host for up to 60 minutes without a new approval.
+
+**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/secrets/service.py` (`set_agent_access`, `update_secret`). Product call: which changes need a fresh approval.
+
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Cap concurrent grant-status waits per session
+
+**What:** Give `forge_grant_status(wait_seconds=…)` a per-session slot, like the call slot, so an agent can't open waits without limit.
+
+**Why:** Each wait adds an event-bus subscriber, and `publish` loops over all of them, so many parallel waits slow every publish, the browser's live stream included.
+
+**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py`, `_events.py`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Show one Paused entry per paused token
+
+**What:** In the sessions list, group paused sessions by token and show only each paused token's latest session under Paused; older ones go under Recent. Add a test with two sessions on one paused token.
+
+**Why:** A paused token that ran several sessions appears once per session, though the API promises the last session of every paused token.
+
+**Context:** Found by the /gstack-ship specialist review (2026-12-07). `frontend/features/agent-sessions/api.ts` (`groupSessions`), `backend/app/api/routes/agent_sessions.py` (list route).
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
 
 ### Re-add deferred MCP tools for project-bound tokens
