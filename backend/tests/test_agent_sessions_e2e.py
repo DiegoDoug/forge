@@ -64,7 +64,9 @@ async def running_forge():
         app = create_app()
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://forge.test") as client:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://forge.test", headers={"X-Forge-Request": "1"}
+            ) as client:
                 setup = await client.post("/api/setup", json={"master_password": "correct horse battery"})
                 assert setup.status_code == 200, setup.text
                 yield client

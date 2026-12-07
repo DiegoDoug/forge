@@ -562,7 +562,8 @@ test("on a phone the card is a bottom panel with 48px stacked buttons, Allow las
 
 // ------------------------------------------------------------------- main --
 
-admin = await playwrightRequest.newContext({ baseURL: BASE });
+// Sends the header the app's own API client sends (the CSRF guard needs it).
+admin = await playwrightRequest.newContext({ baseURL: BASE, extraHTTPHeaders: { "X-Forge-Request": "1" } });
 await unlock(admin);
 browser = await chromium.launch();
 let failed = 0;

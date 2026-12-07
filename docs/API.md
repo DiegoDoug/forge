@@ -25,7 +25,8 @@ full reference.
   `{"current_status": ...}`).
 - State-changing routes take JSON. The Agent Sessions routes that take no
   body also refuse a browser request whose `Sec-Fetch-Site` isn't
-  `same-origin` (403 `cross_site_request`, see [Security.md](Security.md)).
+  `same-origin`, and need an `X-Forge-Request: 1` header (403
+  `cross_site_request`, see [Security.md](Security.md)).
 - List endpoints return arrays directly (not wrapped in `{data: [...]}`) —
   there's no pagination yet (see [Roadmap.md](Roadmap.md)).
 

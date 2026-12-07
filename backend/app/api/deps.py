@@ -46,18 +46,32 @@ class CrossSiteRequestError(AppError):
         )
 
 
+# The header the app's own API client sends on every request
+# (frontend/lib/api-client.ts). A cross-site form post can't set a custom
+# header, and a cross-site fetch that sets one needs a CORS preflight Forge
+# doesn't answer.
+FORGE_REQUEST_HEADER = "x-forge-request"
+
+
 async def require_same_origin(request: Request) -> None:
     """CSRF guard for state-changing routes that take no JSON body (Agent
     Sessions' deny, deny & end, revoke, end and resume). JSON routes are
     covered by their content type (docs/Security.md); a body-less POST is a
     plain form post a browser sends without a preflight, and SameSite=Lax
-    still sends the cookie from another port on the same host. Browsers mark
-    every request with Sec-Fetch-Site; clients that send none (curl, scripts
-    holding the cookie) are not a browser being tricked and pass."""
+    still sends the cookie from another port on the same host.
+
+    Two checks: a browser's Sec-Fetch-Site must not be cross-site, and the
+    request must carry ``X-Forge-Request`` or a JSON content type. The second
+    one matters on Forge's default plain-HTTP LAN deployment, where browsers
+    send no Sec-Fetch-Site at all (Fetch Metadata is sent only to HTTPS and
+    localhost origins). Scripts that hold the cookie add the header."""
     if request.method not in _UNSAFE_METHODS:
         return
     site = request.headers.get("sec-fetch-site")
     if site is not None and site.lower() not in _OWN_SITE:
+        raise CrossSiteRequestError()
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if FORGE_REQUEST_HEADER not in request.headers and content_type != "application/json":
         raise CrossSiteRequestError()
 
 

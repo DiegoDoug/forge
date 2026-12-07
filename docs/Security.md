@@ -61,7 +61,7 @@ makes stolen data useless without it.
 A second, independent auth scheme for Claude/Claude Code — never a replacement for, or a way to derive, the browser session above. See [ADR-0019](../forge-docs/decisions/0019-mcp-bearer-token-authentication.md) and [`../forge-docs/implementation/Phase-11-Claude-MCP/`](../forge-docs/implementation/Phase-11-Claude-MCP/) for the full design.
 
 - Disabled unless `FORGE_MCP_ENABLED=true`. Disabled instances mount no `/mcp` route at all — no new attack surface by default.
-- **Bootstrap token** (`FORGE_MCP_BOOTSTRAP_TOKEN`/`_FILE`) authenticates exactly one thing — `POST /api/mcp/tokens`, which provisions a persistent token — and is never accepted by `/mcp` itself. `FORGE_MCP_BOOTSTRAP_ENABLED=false` closes that route entirely; set it once you've provisioned the persistent token(s) you need.
+- **Bootstrap token** (`FORGE_MCP_BOOTSTRAP_TOKEN`/`_FILE`) authenticates exactly one thing — `POST /api/mcp/tokens`, which provisions a persistent token — and is never accepted by `/mcp` itself. It creates unbound tokens only: a project-bound token (and with it `forge:secrets`) needs a signed-in browser session, so an agent holding the bootstrap token can't replace a token you paused with Deny & end session (403 `forbidden`). `FORGE_MCP_BOOTSTRAP_ENABLED=false` closes that route entirely; set it once you've provisioned the persistent token(s) you need.
 - **Persistent tokens** (`mcp_tokens` table) are what Claude actually connects with: individually issued, scoped (`forge:read`/`forge:write`/`forge:delete`/`forge:secrets`; `forge:secrets` is accepted only on a project-bound token, see "Agent Sessions" below), hashed at rest (HMAC-SHA256 keyed on `FORGE_MASTER_KEY`, never the plaintext), shown exactly once at creation, and individually revocable without touching the master password or any browser session. Manage tokens (issue/list/revoke) from **Settings → Claude / MCP access** in the UI, or via `POST/GET/DELETE /api/mcp/tokens` directly (both accept your browser session cookie — no separate credential to manage them).
 - **The vault is reachable from MCP only through the Agent Sessions broker** (`app/services/agent_sessions/`). No other code an MCP client can reach imports the vault key (`get_vault_crypto`/`VaultCrypto`), the Model Playground credential store, or `app/services/secrets/`, and only the broker calls `decrypt_for_broker`. `app/mcp/**` itself never imports the secrets, crypto or settings services. This is enforced by `tests/test_mcp_tools_static_checks.py`, which builds an import graph of `app/` (function-level imports included) and walks it transitively from every module under `app/mcp`, not just a documented convention. A second pass over every module in `app/` checks that only the broker imports its private modules (`_http`, `_scrub`, `_events`, `_hosts`), that nothing outside the broker and the secrets service names `decrypt_for_broker` (as an import or an attribute), and that the broker takes nothing else from the secrets service.
 - Every MCP-originated create/delete mutation is recorded in the same `ActivityLog` the UI uses, distinguished only by a `source="mcp"` column — no parallel audit mechanism. A small number of documented exceptions (Note/Document updates, knowledge-graph link create/delete) produce no `ActivityLog` row, matching pre-existing REST behavior exactly rather than introducing new logging as a side effect — see [`MCP_Usage.md`](MCP_Usage.md) and the phase's own `08_ACCEPTANCE.md` for the full list.
@@ -143,9 +143,13 @@ The Custom (OpenAI-compatible) provider accepts a user-supplied `base_url`, vali
   revoke, end session, resume agent) are plain form posts to a browser, and
   `SameSite=Lax` still sends the cookie from another port on the same host,
   so they also refuse any request whose `Sec-Fetch-Site` is not
-  `same-origin` (403 `cross_site_request`; `app/api/deps.py::require_same_origin`).
-  Clients that send no `Sec-Fetch-Site` (curl, scripts) are not a browser
-  being tricked and pass.
+  `same-origin`, and any request without an `X-Forge-Request` header or a
+  JSON body (403 `cross_site_request`; `app/api/deps.py::require_same_origin`).
+  The header check matters on the default plain-HTTP LAN setup, where
+  browsers send no `Sec-Fetch-Site` at all. The app's API client sends
+  `X-Forge-Request: 1` on every request; a form post can't, and a
+  cross-site fetch that sets it needs a preflight Forge doesn't answer.
+  Scripts calling these routes with the cookie add the header.
 - **Rate limiting / brute-force lockout** on `/api/auth/unlock`: this is a
   self-hosted, typically LAN-only or single-operator tool. If you expose it
   to the internet, put it behind a reverse proxy that rate-limits, or use a

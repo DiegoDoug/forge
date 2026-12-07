@@ -51,7 +51,8 @@ def client():
 
     from app.main import create_app
 
-    with TestClient(create_app()) as c:
+    # X-Forge-Request: what the app's own API client sends on every request.
+    with TestClient(create_app(), headers={"X-Forge-Request": "1"}) as c:
         assert (
             c.post(
                 "/api/setup", json={"master_password": "correct horse battery"}
@@ -163,7 +164,7 @@ def agent(client):
 def test_every_route_needs_the_browser_session(client, agent):
     from starlette.testclient import TestClient
 
-    anonymous = TestClient(client.app)
+    anonymous = TestClient(client.app, headers={"X-Forge-Request": "1"})  # passes the CSRF guard; no cookie
     grant_id = agent["request"]()
     attempts = [
         ("get", "/api/agent-sessions", None),
@@ -283,7 +284,8 @@ def test_a_form_post_from_another_site_cannot_resume_or_decide(client, agent, si
     assert [t["paused_at"] is not None for t in tokens if t["id"] == token_id] == [True]
 
     # The app's own same-origin requests, and clients that send no
-    # Sec-Fetch-Site at all (curl, older browsers), still work.
+    # Sec-Fetch-Site at all (curl, older browsers) but do send
+    # X-Forge-Request, still work.
     _ok(
         client.post(
             f"/api/agent-sessions/tokens/{token_id}/resume",
@@ -291,6 +293,28 @@ def test_a_form_post_from_another_site_cannot_resume_or_decide(client, agent, si
         ),
         204,
     )
+
+
+def test_a_form_post_without_fetch_metadata_is_refused(client, agent):
+    """Regression: ISSUE-010 — on Forge's default plain-HTTP LAN deployment
+    browsers send no Sec-Fetch-Site, so a same-site form post carried the
+    Lax cookie straight through. Found by /gstack-ship's adversarial review on
+    2026-12-07. Without X-Forge-Request (or a JSON body) the post is refused."""
+    grant_id = agent["request"]()
+    _ok(client.post(f"/api/agent-sessions/grants/{grant_id}/deny-and-end"))
+    token_id = agent["token"]["id"]
+    from starlette.testclient import TestClient
+
+    form_post = TestClient(client.app, cookies=client.cookies)  # no X-Forge-Request
+    response = form_post.post(
+        f"/api/agent-sessions/tokens/{token_id}/resume", content=b"x=1", headers={"Content-Type": "text/plain"}
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "cross_site_request"
+    tokens = _ok(client.get("/api/mcp/tokens"))
+    assert [t["paused_at"] is not None for t in tokens if t["id"] == token_id] == [True]
+    # The app's own client (it sends the header) still resumes.
+    _ok(client.post(f"/api/agent-sessions/tokens/{token_id}/resume"), 204)
 
 
 def test_end_session_does_not_pause(client, agent):
