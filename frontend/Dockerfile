@@ -31,9 +31,13 @@ COPY --from=build --chown=node:node /app/.next/static ./.next/static
 
 USER node
 
+# HOSTNAME: Docker sets it to the container id, and Next's standalone server
+# listens on HOSTNAME, so without this it binds only the container's own
+# address and the localhost HEALTHCHECK below can never connect.
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
-    PORT=3000
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
 
 EXPOSE 3000
 
