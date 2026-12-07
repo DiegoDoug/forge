@@ -104,6 +104,10 @@ curl -X POST http://localhost:${FORGE_PORT:-8585}/api/mcp/tokens \
   -d '{"name": "Claude Code", "scopes": ["forge:read"]}'
 ```
 
+The bootstrap token creates unbound tokens only. A project-bound token
+(needed for Agent Sessions and `forge:secrets`) is created while signed in,
+under **Settings → Claude / MCP access**.
+
 The response's `token` field is shown exactly once — save it, then point
 Claude Code at it: `claude mcp add --transport http forge https://your-host/mcp --header "Authorization: Bearer <token>"`.
 Once you've provisioned the token(s) you need, set

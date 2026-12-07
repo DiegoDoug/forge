@@ -171,6 +171,11 @@ def env():
 
     app, previous = _fresh_app()
     with TestClient(app) as c:
+        # Project-bound tokens need a signed-in browser session (the
+        # bootstrap token can create unbound tokens only), so the client
+        # carries one.
+        setup = c.post("/api/setup", json={"master_password": "correct horse battery"})
+        assert setup.status_code in (200, 201, 204), setup.text
         yield c
     _restore_env(previous)
 
@@ -737,6 +742,23 @@ def test_secrets_scope_needs_a_project_bound_token(env, world):
     assert unknown.status_code == 404
     bound = _issue(env, ["forge:read", "forge:secrets"], project_id=world["a"])
     assert bound["project_id"] == world["a"] and bound["paused_at"] is None
+
+
+def test_the_bootstrap_token_cannot_create_a_project_bound_token(env, world):
+    # Regression: ISSUE-009 — the bootstrap token minted bound tokens, so an
+    # agent holding it could replace a token paused by "Deny & end session".
+    # Found by /gstack-ship's adversarial review on 2026-12-07.
+    from starlette.testclient import TestClient
+
+    headless = TestClient(env.app)  # no browser session cookie
+    for scopes in (["forge:read"], ["forge:read", "forge:secrets"]):
+        refused = headless.post(
+            "/api/mcp/tokens", json={"name": "x", "scopes": scopes, "project_id": world["a"]}, headers=BOOTSTRAP
+        )
+        assert refused.status_code == 403, refused.text
+        assert "signed in" in refused.json()["error"]["message"]
+    unbound = headless.post("/api/mcp/tokens", json={"name": "x", "scopes": ["forge:read"]}, headers=BOOTSTRAP)
+    assert unbound.status_code == 201 and unbound.json()["project_id"] is None
 
 
 # ----------------------------------------------------- unbound regression --

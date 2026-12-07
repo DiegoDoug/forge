@@ -11,7 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Cookie, Depends, Header
 
 from app.api.deps import SessionDep, require_auth
-from app.core.errors import AppError, NotFoundError
+from app.core.errors import AppError, ForbiddenError, NotFoundError
 from app.mcp.auth import require_bootstrap_auth
 from app.schemas.mcp_tokens import McpTokenCreatedOut, McpTokenCreateIn, McpTokenOut
 from app.services.mcp import tokens as tokens_service
@@ -23,7 +23,7 @@ async def _require_session_or_bootstrap(
     session: SessionDep,
     forge_session: Annotated[str | None, Cookie()] = None,
     authorization: Annotated[str | None, Header()] = None,
-) -> None:
+) -> str:
     """Accepts EITHER a valid browser session OR a valid, enabled bootstrap
     token - applies uniformly to all three routes below, so a fully headless
     first-run script (bootstrap token, no browser session yet) can
@@ -49,17 +49,29 @@ async def _require_session_or_bootstrap(
     headless-first-run scenario this route exists for."""
     try:
         await require_auth(session, forge_session)
-        return
+        return "session"
     except AppError:
         pass
     await require_bootstrap_auth(authorization)
+    return "bootstrap"
 
 
 RequireSessionOrBootstrap = Depends(_require_session_or_bootstrap)
+AuthViaDep = Annotated[str, Depends(_require_session_or_bootstrap)]
 
 
-@router.post("", response_model=McpTokenCreatedOut, status_code=201, dependencies=[RequireSessionOrBootstrap])
-async def create_token(body: McpTokenCreateIn, session: SessionDep) -> McpTokenCreatedOut:
+@router.post("", response_model=McpTokenCreatedOut, status_code=201)
+async def create_token(body: McpTokenCreateIn, session: SessionDep, auth_via: AuthViaDep) -> McpTokenCreatedOut:
+    # A project-bound token is what Agent Sessions pauses with "Deny & end
+    # session"; that brake is per token. If the bootstrap token (on by
+    # default, and possibly in an agent's environment) could mint bound
+    # tokens, an agent could replace a paused token on its own. So bound
+    # tokens (and with them forge:secrets) need a signed-in browser session.
+    if auth_via == "bootstrap" and body.project_id is not None:
+        raise ForbiddenError(
+            "The bootstrap token can only create unbound tokens; create a project-bound "
+            "token while signed in to Forge (Settings → Claude / MCP access)"
+        )
     token, raw = await tokens_service.issue(
         session, name=body.name, scopes=body.scopes, project_id=body.project_id
     )
