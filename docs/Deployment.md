@@ -147,5 +147,12 @@ agent doesn't need it.
 ## Health checks
 
 Both `backend` and `frontend` containers define a `HEALTHCHECK`
-(`/health` and `/` respectively). `docker compose ps` reflects their status;
-`frontend` and `nginx` wait for `backend` to report healthy before starting.
+(`/health` on port 8000 and `/` on port 3000, both checked from inside the
+container). `docker compose ps` reflects their status. `frontend` waits for
+`backend` to report healthy before starting; `nginx` starts after both
+containers have started, without waiting for their health checks.
+
+The frontend's Next.js server listens on `0.0.0.0` (set by `HOSTNAME` in
+`frontend/Dockerfile`). Docker sets `HOSTNAME` to the container id, and with
+that value the server listens only on the container's own address, so its
+health check fails. Keep that line if you change the image.

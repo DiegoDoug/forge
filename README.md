@@ -40,12 +40,14 @@ converter into one application you run on your own hardware.
    openssl rand -base64 32
    ```
 
-4. Build and start the app:
+4. Build and start the app (the first build takes a few minutes):
    ```bash
-   docker compose up --build
+   docker compose up --build -d
    ```
+   `docker compose ps` shows `backend` and `frontend` as `healthy` once they're ready.
+   Database migrations run on their own when the backend starts.
 
-5. Open `http://localhost:8585` in your browser and follow the setup screen to create your master password.
+5. Open `http://localhost:8585` in your browser (or the port you set as `FORGE_PORT` in `.env`) and follow the setup screen to create your master password.
 
 ## Documentation
 
