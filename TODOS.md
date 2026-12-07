@@ -38,6 +38,42 @@
 **Priority:** P3
 **Depends on:** bound-token write tools shipped
 
+### Re-check auth on the live Agent Sessions stream
+
+**What:** Re-check the browser session on each ping of `GET /api/agent-sessions/stream`, or close open streams on lock/logout.
+
+**Why:** The stream checks auth only when it connects; after the session expires or the user locks Forge it keeps sending grant, session and token ids and states (never secret values) until it disconnects.
+
+**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/api/routes/agent_sessions.py` (stream route).
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Guard the MCP tool-list filter against SDK changes
+
+**What:** Pin the `mcp` minor version, or add a test that fails if `ForgeMCPServer._handle_list_tools` / `_handle_list_resources` stop being called.
+
+**Why:** They override private methods of the MCP SDK; a renamed method would silently stop filtering what each token sees listed (calls stay enforced by the allowlist in `call_tool`).
+
+**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/mcp/server.py`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Cheaper idle work in the agent sweeper and call path
+
+**What:** In `expire_due`, check for due grants with a read before opening `BEGIN IMMEDIATE`; in `http_call`, check the per-session call slot before `_plan_call` (which touches the session and decrypts the secret).
+
+**Why:** The sweeper takes SQLite's write lock every 5 seconds even when nothing is due, and a call that will be refused as busy still takes the write lock and decrypts first.
+
+**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
 
 ### Re-add deferred MCP tools for project-bound tokens
