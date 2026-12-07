@@ -535,3 +535,22 @@ def test_session_detail_says_how_long_events_are_kept(client, agent):
     assert detail["event_retention_days"] == get_settings().agent_event_retention_days == 90
     # The list doesn't carry it.
     assert all(s.get("event_retention_days") is None for s in _ok(client.get("/api/agent-sessions")))
+
+
+@pytest.mark.parametrize("days", [7, 0])
+def test_session_detail_reports_the_configured_retention(client, agent, monkeypatch, days):
+    from app.core.config import get_settings
+
+    agent["request"]()
+    [live] = [
+        s
+        for s in _ok(client.get("/api/agent-sessions"))
+        if s["token_id"] == agent["token"]["id"] and s["live"]
+    ]
+    monkeypatch.setenv("FORGE_AGENT_EVENT_RETENTION_DAYS", str(days))
+    get_settings.cache_clear()
+    try:
+        assert _ok(client.get(f"/api/agent-sessions/{live['id']}"))["event_retention_days"] == days
+    finally:
+        monkeypatch.delenv("FORGE_AGENT_EVENT_RETENTION_DAYS")
+        get_settings.cache_clear()

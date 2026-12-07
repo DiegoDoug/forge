@@ -1227,6 +1227,11 @@ def clear_agent_access(secret: Secret) -> None:
 
 SWEEP_INTERVAL_SECONDS = 5.0
 PRUNE_BATCH_SIZE = 5000
+# Between batches the prune sleeps briefly so a writer waiting on SQLite's
+# busy handler gets the lock, and one run stops after PRUNE_MAX_BATCHES
+# (200,000 rows); a larger backlog finishes over the next hourly runs.
+PRUNE_BATCH_PAUSE_SECONDS = 0.05
+PRUNE_MAX_BATCHES = 40
 PRUNE_INITIAL_DELAY_SECONDS = 60.0
 PRUNE_INTERVAL_SECONDS = 3600.0
 
@@ -1237,18 +1242,22 @@ async def prune_agent_events(
     *,
     retention_days: int,
     batch_size: int = PRUNE_BATCH_SIZE,
+    max_batches: int = PRUNE_MAX_BATCHES,
 ) -> int:
     """Deletes timeline events older than ``retention_days`` (0 keeps all)
     and returns how many went. Sessions and grants stay.
 
-    Deletes in batches, one short write transaction each, so an agent's own
-    tool calls wait at most one batch for the write lock. Never deletes the
-    row with the highest ``seq`` (see ``add_event``)."""
+    Deletes in batches, one short write transaction each, with a short pause
+    between them so other writers get the lock, and at most ``max_batches``
+    per run. Never deletes the row with the highest ``seq`` (see
+    ``add_event``)."""
     if retention_days <= 0:
         return 0
     cutoff = now - timedelta(days=retention_days)
     total = 0
-    while True:
+    for batch in range(max_batches):
+        if batch:
+            await asyncio.sleep(PRUNE_BATCH_PAUSE_SECONDS)
         async with write_transaction(db):
             top = (await db.execute(select(func.max(AgentEvent.seq)))).scalar_one()
             if top is None:

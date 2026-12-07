@@ -181,8 +181,9 @@ default) are removed; see [Deployment.md](Deployment.md#agent-timeline-retention
 `[tool_not_allowed]`. The `forge://projects` resource is hidden and refused;
 `forge://projects/{id}` answers only for the token's own project. An
 unbound token calling a project-bound tool gets `[bound_token_required]`.
-Unbound tokens behave exactly as before: same arguments, same results, no
-timeline events.
+Unbound tokens behave as before: same arguments, same results and error codes,
+no timeline events. The one change for every token is that a missing-scope
+error now ends with a hint to ask the user for a token with that scope.
 
 ## Error codes
 

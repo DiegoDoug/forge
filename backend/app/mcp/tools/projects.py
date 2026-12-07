@@ -131,5 +131,6 @@ def register(server: MCPServer) -> None:
             )
             project, counts = await projects_service.update_project(session, project_id, data, source="mcp")
             out = project_to_mcp_out(project, counts)
-            await record_bound_event(session, scope, "project_updated", ref_type="project", ref_id=project.id)
+            if data.model_fields_set:  # an update that supplied nothing changed nothing
+                await record_bound_event(session, scope, "project_updated", ref_type="project", ref_id=project.id)
             return out

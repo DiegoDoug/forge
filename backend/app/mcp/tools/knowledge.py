@@ -24,9 +24,9 @@ async def _check_bound_item(session, scope: McpTokenContext, item_type: str, ite
     if scope.project_id is None:
         return
     project_id = await knowledge_service.item_project_id(session, item_type, item_id)
-    if project_id is knowledge_service.MISSING:
-        return  # create_link raises its own not-found for a missing item
-    check_item_project(scope, project_id, _NOT_FOUND[item_type])
+    # A missing item gets the same error as an outside one, in the same
+    # order, so the error never tells which outside ids exist.
+    check_item_project(scope, None if project_id is knowledge_service.MISSING else project_id, _NOT_FOUND[item_type])
 
 
 async def _check_bound_link(session, scope: McpTokenContext, link_id: str) -> None:

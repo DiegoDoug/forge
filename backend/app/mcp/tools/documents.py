@@ -104,7 +104,8 @@ def register(server: MCPServer) -> None:
             )
             document = await documents_service.update_document(session, document_id, data)
             out = DocumentOut.model_validate(document)
-            await record_bound_event(session, scope, "document_updated", ref_type="document", ref_id=out.id)
+            if data.model_fields_set:  # an update that supplied nothing changed nothing
+                await record_bound_event(session, scope, "document_updated", ref_type="document", ref_id=out.id)
             return out
 
     @server.tool(

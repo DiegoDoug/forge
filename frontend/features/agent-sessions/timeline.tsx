@@ -3,10 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Clock,
-  FilePen,
-  FilePlus,
   FileText,
-  FileX,
   FolderPen,
   Globe,
   Link2,
@@ -56,12 +53,12 @@ const ROW_STYLE: Record<string, RowStyle> = {
   memory_written: { label: "Memory", icon: StickyNote, tone: "neutral" },
   prompt_fetched: { label: "Prompt", icon: MessageSquareText, tone: "neutral" },
   search: { label: "Search", icon: Search, tone: "neutral" },
-  note_created: { label: "Note added", icon: FilePlus, tone: "neutral" },
-  note_updated: { label: "Note edited", icon: FilePen, tone: "neutral" },
-  note_deleted: { label: "Note deleted", icon: FileX, tone: "warning" },
+  note_created: { label: "Note added", icon: StickyNote, tone: "neutral" },
+  note_updated: { label: "Note edited", icon: StickyNote, tone: "neutral" },
+  note_deleted: { label: "Note deleted", icon: StickyNote, tone: "warning" },
   document_created: { label: "Doc added", icon: FileText, tone: "neutral" },
-  document_updated: { label: "Doc edited", icon: FilePen, tone: "neutral" },
-  document_deleted: { label: "Doc deleted", icon: FileX, tone: "warning" },
+  document_updated: { label: "Doc edited", icon: FileText, tone: "neutral" },
+  document_deleted: { label: "Doc deleted", icon: FileText, tone: "warning" },
   items_linked: { label: "Linked", icon: Link2, tone: "neutral" },
   items_unlinked: { label: "Unlinked", icon: Link2Off, tone: "neutral" },
   project_updated: { label: "Project edited", icon: FolderPen, tone: "neutral" },
@@ -315,25 +312,35 @@ export function SessionTimeline({
     );
   }
 
+  // Retention removed events from this session if it started before the
+  // cutoff; with every event gone it is not "waiting", it was pruned.
+  const startedBeforeCutoff =
+    retentionDays > 0 &&
+    startedAt !== undefined &&
+    parseServerTime(startedAt) < Date.now() - retentionDays * 86_400_000;
+  const prunedNote = (
+    <p className="data-meta self-center">
+      Older events were removed after {retentionDays} {retentionDays === 1 ? "day" : "days"}.
+    </p>
+  );
+
   if (events.length === 0) {
     return (
       <>
         {liveRegion}
-        <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
-          Waiting for the agent&apos;s first action.
-        </p>
+        {startedBeforeCutoff ? (
+          <div className="flex flex-col rounded-xl border border-border px-3 py-6">{prunedNote}</div>
+        ) : (
+          <p className="rounded-xl border border-border px-3 py-6 text-center text-sm text-muted-foreground">
+            Waiting for the agent&apos;s first action.
+          </p>
+        )}
       </>
     );
   }
 
   const oldest = events[events.length - 1];
-  const pruned =
-    retentionDays > 0 &&
-    !hasOlder &&
-    oldest !== undefined &&
-    oldest.type !== "session_bound" &&
-    startedAt !== undefined &&
-    parseServerTime(startedAt) < Date.now() - retentionDays * 86_400_000;
+  const pruned = startedBeforeCutoff && !hasOlder && oldest.type !== "session_bound";
 
   return (
     <div className="flex flex-col gap-2">
@@ -361,11 +368,7 @@ export function SessionTimeline({
           Load {EVENTS_PAGE} older
         </Button>
       ) : null}
-      {pruned ? (
-        <p className="data-meta self-center">
-          Older events were removed after {retentionDays} {retentionDays === 1 ? "day" : "days"}.
-        </p>
-      ) : null}
+      {pruned ? prunedNote : null}
     </div>
   );
 }

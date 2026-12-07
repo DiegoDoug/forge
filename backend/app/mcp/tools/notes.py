@@ -100,7 +100,8 @@ def register(server: MCPServer) -> None:
             )
             note = await notes_service.update_note(session, note_id, data)
             out = NoteOut.model_validate(note)
-            await record_bound_event(session, scope, "note_updated", ref_type="note", ref_id=out.id)
+            if data.model_fields_set:  # an update that supplied nothing changed nothing
+                await record_bound_event(session, scope, "note_updated", ref_type="note", ref_id=out.id)
             return out
 
     @server.tool(

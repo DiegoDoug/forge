@@ -265,3 +265,73 @@ async def test_sweeper_logs_a_failed_prune_and_keeps_going(monkeypatch, caplog):
     assert calls == 3  # 100s, 3,700s, 7,300s: retried hourly, not every tick
     failures = [r for r in caplog.records if "prune failed" in r.getMessage()]
     assert len(failures) == 3 and "cutoff" in failures[0].getMessage()
+
+
+async def test_prune_pauses_between_batches_and_caps_each_run(sm, monkeypatch):
+    """Review finding: back-to-back batches could starve other writers on a
+    large backlog. Each run yields between batches and stops after
+    max_batches; the rest goes on the next run."""
+    token = await _token(sm)
+    seqs = await _events(sm, token, 51)
+    await _age(sm, seqs, days=200)
+    pauses: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def recording_sleep(seconds, *args, **kwargs):
+        pauses.append(seconds)
+        return await real_sleep(0)
+
+    monkeypatch.setattr(broker.asyncio, "sleep", recording_sleep)
+    assert await _prune(sm, 90, batch_size=10, max_batches=2) == 20
+    assert len(pauses) == 1 and pauses[0] > 0
+    assert len(await _seqs(sm)) == 31
+    assert await _prune(sm, 90, batch_size=10, max_batches=10) == 30  # the highest-seq row stays
+    assert await _seqs(sm) == [seqs[-1]]
+
+
+async def test_prune_compares_add_event_timestamps_in_sql(sm):
+    """created_at exactly as add_event wrote it, compared with the cutoff in
+    SQL (not backdated by the test)."""
+    token = await _token(sm)
+    seqs = await _events(sm, token, 3)
+    async with sm() as db:
+        removed = await broker.prune_agent_events(db, utcnow() + timedelta(days=91), retention_days=90)
+    assert removed == 3  # session_bound + the two older searches; the top row stays
+    assert await _seqs(sm) == [seqs[-1]]
+
+
+async def test_add_event_waits_for_a_prune_batch_and_never_reuses_a_seq(sm):
+    """Forces the interleave: the writer starts while a prune batch holds the
+    write lock (paused mid-batch), and must land after it with max+1."""
+    token = await _token(sm)
+    seqs = await _events(sm, token, 20)
+    await _age(sm, seqs, days=200)
+    in_batch = asyncio.Event()
+    release = asyncio.Event()
+    real = broker.write_transaction
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def pausing(db):
+        async with real(db) as txn:
+            yield txn
+            if not in_batch.is_set():
+                in_batch.set()
+                await release.wait()
+
+    broker.write_transaction = pausing
+    try:
+        prune = asyncio.create_task(_prune(sm, 90, batch_size=5))
+        await in_batch.wait()
+        writer = asyncio.create_task(_events(sm, token, 1))
+        await asyncio.sleep(0.2)
+        assert not writer.done(), "the writer must wait for the batch's lock"
+        release.set()
+        pruned, added = await prune, await writer
+    finally:
+        broker.write_transaction = real
+    assert added == [seqs[-1] + 1]
+    remaining = await _seqs(sm)
+    assert added[0] in remaining and len(set(remaining)) == len(remaining)
+    assert pruned >= 19

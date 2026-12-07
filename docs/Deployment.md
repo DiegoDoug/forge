@@ -136,6 +136,14 @@ docker compose up --build -d
 Migrations run automatically on backend startup — there's no separate
 migration step.
 
+**Upgrading to the agent write tools.** Project-bound MCP tokens that already
+have `forge:write` can now create, edit and link notes and documents in their
+project and edit its name, description and color; with `forge:delete` they can
+permanently delete notes and documents there, including ones you wrote. Those
+scopes did little on a bound token before, so review your bound tokens under
+**Settings → MCP access** after upgrading and remove `forge:delete` where an
+agent doesn't need it.
+
 ## Health checks
 
 Both `backend` and `frontend` containers define a `HEALTHCHECK`

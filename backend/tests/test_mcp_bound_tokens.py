@@ -866,3 +866,51 @@ def test_unbound_write_tools_are_unchanged(env, world):
     extra = _ok(env, unbound, "forge_create_project", {"name": "Archivable"})["id"]
     assert _ok(env, unbound, "forge_update_project", {"project_id": extra, "archived": True})["archived"] is True
     assert _db(count) == before
+
+
+def test_link_errors_dont_reveal_whether_an_outside_id_exists(env, world):
+    """Review finding: an unknown id and another project's id give the same
+    forge_link_items error, whichever end is checked first."""
+    foreign_note = _admin_item(env, world, "notes", "b", "hidden note")
+    foreign_doc = _admin_item(env, world, "documents", "b", "hidden doc")
+    real = _err(
+        env,
+        world["bound"],
+        "forge_link_items",
+        {"source_type": "note", "source_id": foreign_note, "target_type": "document", "target_id": foreign_doc},
+    )
+    unknown = _err(
+        env,
+        world["bound"],
+        "forge_link_items",
+        {"source_type": "note", "source_id": "does-not-exist", "target_type": "document", "target_id": foreign_doc},
+    )
+    assert real == unknown
+
+
+def test_unlink_refuses_a_link_whose_items_are_both_gone(env, world):
+    b1 = _admin_item(env, world, "notes", "b", "orphan 1")
+    b2 = _admin_item(env, world, "notes", "b", "orphan 2")
+    orphan = _admin_link(env, world, b1, b2)
+    _drop_note_row(b1)
+    _drop_note_row(b2)
+    text = _err(env, world["bound"], "forge_unlink_items", {"link_id": orphan})
+    _assert_error(text, "not_found", "Link not found")
+
+
+@pytest.mark.parametrize(
+    "tool,arg,kind,event",
+    [
+        ("forge_update_note", "note_id", "notes", "note_updated"),
+        ("forge_update_document", "document_id", "documents", "document_updated"),
+        ("forge_update_project", "project_id", "projects", "project_updated"),
+    ],
+)
+def test_an_update_that_changes_nothing_records_no_event(env, world, tool, arg, kind, event):
+    """Review finding: an update call with no fields must not put "edited"
+    on the timeline."""
+    item = world["a"] if kind == "projects" else _admin_item(env, world, kind, "a", f"{tool} no-op")
+    before = [e for e in _events(world["bound"][2]) if e[0] == event and e[2] == item]
+    _ok(env, world["bound"], tool, {arg: item})
+    after = [e for e in _events(world["bound"][2]) if e[0] == event and e[2] == item]
+    assert after == before
