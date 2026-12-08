@@ -196,7 +196,12 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
     so every catalog key has metadata to render. Section IDs are not in
     `tool-ids.json`, which lists kind `tool` only; the Tools page lists, and
     Recent tools records, kind `tool` only.
-  - Saved layouts are mapped on read and rewritten on the next save:
+  - Saved layouts are mapped on read and on write, and rewritten on the next
+    save. A `PUT /api/workbench/layout` from an older open tab that still
+    names a retired key is mapped the same way and returns 200 with the
+    mapped layout, never the 422 "Unknown pinned tool" (truly unknown keys
+    still get 422, and the Home toast then says "Pins changed in this
+    version; reload to continue"). The mapping:
     - `converters` and `developer_toolkit` become `tools`; `documents` stays a
       section pin until M2, which maps it to `notes`;
     - `search`, `prompt_studio` and `model_playground` are dropped;
@@ -212,11 +217,24 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   defence in depth. A backend test asserts that a request to
   `/api/search?q=<marker>` leaves no `<marker>` in the access log, and a
   config test asserts the nginx format omits `$request` and `$args`.
+  Mechanism: the backend image's CMD passes an explicit uvicorn
+  `--log-config` file that installs the query-stripping filter on the
+  `uvicorn.access` logger (not a filter added at app import, which uvicorn's
+  own logger setup can bypass); nginx sets `access_log` with the new format
+  and an `error_log` level of `warn`. The `validation_error` handler drops the
+  `input` field from `details` on the search endpoints, so a 422 body never
+  echoes the query. The marker test also covers a 422 on
+  `/api/notes/search` and a forced 500, and asserts the marker is in neither
+  the log nor the response body. README documents this guarantee and how to
+  check it (`docker compose logs backend frontend | grep <marker>`).
 - Empty Home shows four example chips (a sample JWT, cron expression, JSON
   blob and base64 string); clicking one fills the box. This ships in M1 so the
   front door demos from day one; M3 adds demo data and the README GIF.
 - Copy actions use the existing `copyText` fallback (`frontend/lib/clipboard.ts`);
-  a failed copy shows an error toast and selects the text for manual copy.
+  a failed copy shows the error toast "Couldn't copy: this browser blocks
+  clipboard access on plain HTTP. The text is selected; press Ctrl+C." and
+  selects the text for manual copy. A masked field is copied or selected only
+  after Reveal; it never reveals itself through the copy fallback.
 - Flat Tools page: filter box, category chips and one list; each tool at its
   own URL, opened input-ready. Enter in the filter box, as in the palette,
   opens the highlighted tool.
@@ -225,7 +243,9 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   and URLs until M2 replaces them, so every item stays reachable after M1.
   They show indented under Notes in muted text.
 - Redirects: `/converters` and `/developer-toolkit` (with their tab query
-  parameters) go to the matching tool on `/tools`; `/prompt-studio` goes to
+  parameters) go to the matching tool on `/tools` (an unknown or renamed
+  `tab` value lands on `/tools` with the old page's category chip
+  preselected and the same one-time toast); `/prompt-studio` goes to
   Home; `/model-playground` goes to the AI providers section of Settings.
 - Agents keeps its existing URLs: `/agent-sessions` (sessions and MCP tokens)
   and `/project-init`. The Agents nav entry opens `/agent-sessions`, whose
@@ -244,8 +264,22 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   `forge_start_session` description (`backend/app/mcp/tools/agent.py`); and the
   prompts count in the session context, both in the backend response and in
   the Agent Sessions detail. Tests that call or list the prompt tools
-  (`backend/tests/test_mcp_bound_tokens.py`) are updated to match. Existing
-  prompt rows stay in the database and in backups.
+  (`backend/tests/test_mcp_bound_tokens.py`) are updated to match, including
+  the session-context counts assertion (`"prompts": 1`) and the frontend
+  context type (`frontend/features/agent-sessions/api.ts`). Existing
+  `prompt_fetched` events keep their timeline label, so old sessions still
+  render. For one release, a call to `forge_list_prompts` or
+  `forge_get_prompt` returns an MCP error (`isError`) whose message starts
+  with `tool_removed:` and says the prompt tools were removed and prompts are
+  no longer exposed, instead of a generic unknown-tool error (the tool
+  allowlists are code constants, so no stored token data changes).
+  `docs/MCP_Usage.md` drops the two tools, the "prompt tools" row of the
+  bound-token table and the `prompt_fetched` event description is marked
+  historical. Existing prompt rows stay in the database and in backups.
+- A new `CHANGELOG.md` gets an M1 entry: the redirects, the removed pages
+  and MCP tools, AI providers' new place (`/settings#ai-providers`), the new
+  default pins and the no-query-string logging guarantee. M2 and M3 add
+  their own entries.
 - Model provider connections move to a Settings section. The Model Playground
   run engine, its run table and the provider credentials are retained: Project
   AI writes its runs as playground runs and reads them back through
@@ -357,11 +391,11 @@ Layout, desktop (main column max 45rem, left-aligned under `.heading-page`
 ### Home states
 | Element | Loading | Empty | Error | Success | Partial |
 |---|---|---|---|---|---|
-| Detected panel | detection is synchronous; debounced 150ms while typing, immediate on paste | Idle layout | invalid input of a recognised kind (bad JSON, bad cron field, malformed JWT segment) shows the kind label and the parse error with its position in `{colors.error}` | answer + actions | input over 200 KB: answer truncated with "Open in tool to see everything"; no prettify above the cap |
-| No match | — | "No format recognised" in `data-meta`; typed, ungated input falls through to tool names | — | — | — |
-| Save as secret (Home) | button shows a spinner, box disabled | — | vault locked → unlock prompt keeps the value in memory only; duplicate name → inline error under the name field | toast "Saved to Secrets" with "View", box clears | — |
+| Detected panel | detection is synchronous; debounced 150ms while typing, immediate on paste | Idle layout | invalid input of a recognised kind (bad JSON, bad cron field, malformed JWT segment) shows the kind label and the parse error as `{position, expected, got}` (for example "cron field 3 (day of month): 32 is outside 1–31") in `{colors.error}`; fixtures assert the message for the ~10 most common malformations | answer + actions | input over 200 KB: answer truncated with "Open in tool to see everything"; no prettify above the cap |
+| No match | — | "No format recognised" in `data-meta`; typed, ungated input falls through to tool names | a `detect()` exception falls back to this state and logs to the console without the input value | — | — |
+| Save as secret (Home) | button shows a spinner, box disabled | — | vault locked → unlock prompt keeps the value in memory only until the prompt closes, and clears it on cancel, navigation, lock and after 60 s (the hand-off rules); duplicate name → inline error under the name field | toast "Saved to Secrets" with "View", box clears | — |
 | Pinned tools | 1 skeleton row of chips | "Pin tools you use" with "Edit pins" | inline `ErrorState` with retry | chips | — |
-| Recent tools | none (local) | section hidden | — | names | — |
+| Recent tools | none (local) | section hidden | a localStorage failure (quota, private mode) hides the section silently | names, with a "Clear" link in the section header | — |
 | Recent notes | 5 skeleton rows | section hidden | inline `ErrorState` with retry | rows | — |
 
 Save as secret from Home opens an inline name field under the action row,
@@ -375,8 +409,15 @@ prefilled from the kind (for example `jwt-token`); Enter saves.
   (`data-primary`) and one-line description (`data-meta`). Filtered-empty
   state: "No tool matches" with "Clear filters".
 - Each registry entry carries `focusTarget` (`text`, `file`, or `options`).
-  Only `text` tools accept the sessionStorage hand-off; file tools focus their
-  drop zone, generators their first option.
+  Only `text` tools accept the sessionStorage hand-off; Home never writes the
+  hand-off key for a `file` or `options` target. File tools focus their drop
+  zone, generators their first option. A `text` tool reached after the
+  hand-off expired (60 s, lock) shows a `data-meta` line "Pasted input
+  expired; paste again".
+- Each registry entry carries an `example` input (the four Home chips and the
+  `detect()` fixtures reuse them); every `text` tool page offers "Try an
+  example". The 60 s hand-off timeout and the 200 KB answer cap are named
+  constants, so tests can set them.
 - Arriving through a redirect from `/converters` or `/developer-toolkit`
   shows a one-time toast naming the new location.
 
@@ -403,8 +444,9 @@ prefilled from the kind (for example `jwt-token`); Enter saves.
 - Interim M1 nav shows Documents and Knowledge indented under Notes in muted
   text, so the M2 shape is visible.
 - After the M1 upgrade, Home shows a one-time dismissible notice: "Converter
-  and Developer Toolkit are now Tools. Documents and Knowledge join Notes in
-  the next release."
+  and Developer Toolkit are now Tools", with an "Open Tools" link to
+  `/tools` and a "What changed" link to the CHANGELOG entry. It promises
+  nothing about later releases.
 - Settings keeps its existing cards (Appearance, Master password, Backup,
   Agent timeline retention, About) and adds AI providers (M1), a Projects link
   to `/projects` (M1) and Demo data (M3). Each card gets a stable anchor
@@ -420,13 +462,21 @@ prefilled from the kind (for example `jwt-token`); Enter saves.
   vault" (primary) and "Keep as text".
 - While a chip is pending, autosave is paused for that editor. Esc, typing
   elsewhere or switching notes cancels the paste (nothing is inserted). A
-  vault error keeps the paste held and shows the error inline.
+  vault error keeps the paste held and shows the error inline. A duplicate
+  secret name offers "Use existing" (inserts that secret's name; offered
+  only when the stored value matches) or "Rename"; it never creates a
+  second secret.
 - `.env` review table: columns include (checkbox), key (editable), value
   (masked, "Reveal"), status (New / Exists → Overwrite or Skip). Confirm
-  button "Import N secrets"; afterwards a summary toast with counts.
+  button "Import N secrets". Import runs per row and is idempotent: the
+  summary lists created, overwritten, skipped and failed rows with a reason
+  each; failed rows stay in the table for retry, and a retry skips rows
+  already created.
 - Demo data: "Load demo data" is a secondary button beside the example chips
   on an empty instance; demo items show a `demo` tag badge; "Remove demo data"
-  asks for confirmation with the count (`ConfirmDialog`, 24rem tier).
+  asks for confirmation with counts per type (`ConfirmDialog`, 24rem tier).
+  Loading runs in one transaction, so a failed load leaves the instance empty
+  and "Load demo data" still offered.
 
 ### Responsive and accessibility
 - Below `md` (375px): Home is one column with page padding 16px; the box is
@@ -467,13 +517,19 @@ prefilled from the kind (for example `jwt-token`); Enter saves.
   defaults and catalog) are deleted or updated.
 - A developer who has never seen Forge reaches a first useful result within
   two minutes of the first-run screen, checked by a timed, scripted
-  walkthrough with at least one person new to Forge.
+  walkthrough with at least one person new to Forge. A second, self-host
+  clock runs from `git clone` to the same first useful result, following the
+  README exactly (including `.env`, the master key, the first image build
+  and creating the master password); it is measured and recorded in the
+  walkthrough notes, with a target of 10 minutes on a typical laptop.
 - From Home, a pasted connection string is saved to the vault with one click
   ("Save as secret"), and the stored-routing path is part of the walkthrough.
 
 ## Distribution Plan
 
 The existing Docker Compose image and GitHub repository cover distribution.
+M1 adds `CHANGELOG.md` and a README "Upgrading" note pointing at it, and
+documents the no-query-string logging guarantee.
 M3 adds a README with a GIF of the paste flow and a demo-data option, so a
 reviewer can evaluate it without their own data. A public release (licence,
 hosted demo) is a separate decision after M3.
@@ -704,6 +760,16 @@ No blocking findings remain. The 13 open minor finding(s) below are recorded for
 - D2: Redirect arrivals from `/converters` and `/developer-toolkit` show a one-time toast; Home shows a one-time upgrade notice after M1. Verify: E2E for both, shown once.
 - D3: Links into removed features are removed or repointed: `prompt_studio` pin metadata, the project-card prompt count badge, and the Project AI API-key link (→ `/settings#ai-providers`). Verify: a test that no rendered href targets `/prompt-studio` or `/model-playground`.
 <!-- /autoplan-accepted:design -->
+
+<!-- autoplan-accepted:dx -->
+- DX1: Log redaction has a named mechanism: an explicit uvicorn `--log-config` in the backend CMD installs the query-stripping filter on `uvicorn.access`; nginx gets `access_log` with the `$uri` format and `error_log warn`; the search endpoints' `validation_error` details drop `input`. Verify: the marker test covers 200, a 422 on `/api/notes/search` and a forced 500, checking both the log and the response body; a config test checks the Dockerfile CMD names the log config.
+- DX2: `PUT /api/workbench/layout` maps retired pin keys on write, as on read, and returns 200; only truly unknown keys get 422, and Home's toast then says "Pins changed in this version; reload to continue". Verify: a backend test that a PUT naming each retired key returns 200 with the mapped layout.
+- DX3: Hand-off and held values have defined edges: Home never writes the hand-off key for `file`/`options` tools; an expired hand-off shows "Pasted input expired; paste again"; a value held behind the vault-unlock prompt is cleared on cancel, navigation, lock and after 60 s; unknown `tab=` redirects land on `/tools` with the category preselected. Verify: unit tests for each clearing rule and the non-text case; an E2E test for an unknown `tab`.
+- DX4: Recovery for storage writes: `.env` import is per row and idempotent, with failed rows kept for retry; Move to vault on a duplicate name offers "Use existing" (matching value only) or "Rename"; demo-data load is one transaction and removal confirms counts per type. Verify: backend tests for a partial `.env` import and its retry, and for a failed demo load leaving the instance empty.
+- DX5: Removed MCP prompt tools answer `isError` with a `tool_removed:` message for one release; the counts assertion, frontend context type and `docs/MCP_Usage.md` are updated; `prompt_fetched` keeps its timeline label (closes R3-12, R3-13). Verify: an MCP test that calling each removed tool returns that error; the bound-token tests pass.
+- DX6: Errors on Home are actionable: parse errors give `{position, expected, got}`; the copy-failure toast names the cause and the manual step, and masked fields copy only after Reveal; a `detect()` exception falls back to "No format recognised" and logs no input; a localStorage failure hides Recent tools silently. Verify: fixture tests for parse messages; a unit test that a thrown `detect()` leaves no input in console arguments.
+- DX7: Docs and clocks: a new `CHANGELOG.md` with an M1 entry and a README "Upgrading" note ship in M1; the upgrade notice links to it and promises nothing about later releases; registry entries carry an `example` used by the chips, fixtures and "Try an example"; Recent tools gets "Clear"; the self-host clock runs from `git clone` with a 10-minute target and is recorded beside the 2-minute first-run clock. Verify: a test that every `text` registry entry has an example that `detect()` classifies as its own kind; the walkthrough notes record both clocks.
+<!-- /autoplan-accepted:dx -->
 ## Review record
 
 ### CEO review (autoplan, SELECTIVE EXPANSION) — Step 0
@@ -990,3 +1056,156 @@ Unresolved: none beyond the four taste items above (decided provisionally, confi
   Decisions deferred   | 4 (taste, to gate)
   Overall design score | 2/10 → 8/10
 ```
+
+<!-- autoplan-baseline-edits:dx {"sourceSha256":"43015c3afd0104678bc1c3695938d9504c9316317d1725240b3ad1f122ad0f37","replacements":[{"oldText":"  config test asserts the nginx format omits `$request` and `$args`.","newText":"  config test asserts the nginx format omits `$request` and `$args`.\n  Mechanism: the backend image's CMD passes an explicit uvicorn\n  `--log-config` file that installs the query-stripping filter on the\n  `uvicorn.access` logger (not a filter added at app import, which uvicorn's\n  own logger setup can bypass); nginx sets `access_log` with the new format\n  and an `error_log` level of `warn`. The `validation_error` handler drops the\n  `input` field from `details` on the search endpoints, so a 422 body never\n  echoes the query. The marker test also covers a 422 on\n  `/api/notes/search` and a forced 500, and asserts the marker is in neither\n  the log nor the response body. README documents this guarantee and how to\n  check it (`docker compose logs backend frontend | grep <marker>`)."},{"oldText":"  - Saved layouts are mapped on read and rewritten on the next save:","newText":"  - Saved layouts are mapped on read and on write, and rewritten on the next\n    save. A `PUT /api/workbench/layout` from an older open tab that still\n    names a retired key is mapped the same way and returns 200 with the\n    mapped layout, never the 422 \"Unknown pinned tool\" (truly unknown keys\n    still get 422, and the Home toast then says \"Pins changed in this\n    version; reload to continue\"). The mapping:"},{"oldText":"  parameters) go to the matching tool on `/tools`; `/prompt-studio` goes to","newText":"  parameters) go to the matching tool on `/tools` (an unknown or renamed\n  `tab` value lands on `/tools` with the old page's category chip\n  preselected and the same one-time toast); `/prompt-studio` goes to"},{"oldText":"  (`backend/tests/test_mcp_bound_tokens.py`) are updated to match. Existing\n  prompt rows stay in the database and in backups.","newText":"  (`backend/tests/test_mcp_bound_tokens.py`) are updated to match, including\n  the session-context counts assertion (`\"prompts\": 1`) and the frontend\n  context type (`frontend/features/agent-sessions/api.ts`). Existing\n  `prompt_fetched` events keep their timeline label, so old sessions still\n  render. For one release, a call to `forge_list_prompts` or\n  `forge_get_prompt` returns an MCP error (`isError`) whose message starts\n  with `tool_removed:` and says the prompt tools were removed and prompts are\n  no longer exposed, instead of a generic unknown-tool error (the tool\n  allowlists are code constants, so no stored token data changes).\n  `docs/MCP_Usage.md` drops the two tools, the \"prompt tools\" row of the\n  bound-token table and the `prompt_fetched` event description is marked\n  historical. Existing prompt rows stay in the database and in backups.\n- A new `CHANGELOG.md` gets an M1 entry: the redirects, the removed pages\n  and MCP tools, AI providers' new place (`/settings#ai-providers`), the new\n  default pins and the no-query-string logging guarantee. M2 and M3 add\n  their own entries."},{"oldText":"  and Developer Toolkit are now Tools. Documents and Knowledge join Notes in\n  the next release.\"","newText":"  and Developer Toolkit are now Tools\", with an \"Open Tools\" link to\n  `/tools` and a \"What changed\" link to the CHANGELOG entry. It promises\n  nothing about later releases."},{"oldText":"vault locked → unlock prompt keeps the value in memory only;","newText":"vault locked → unlock prompt keeps the value in memory only until the prompt closes, and clears it on cancel, navigation, lock and after 60 s (the hand-off rules);"},{"oldText":"shows the kind label and the parse error with its position in `{colors.error}`","newText":"shows the kind label and the parse error as `{position, expected, got}` (for example \"cron field 3 (day of month): 32 is outside 1–31\") in `{colors.error}`; fixtures assert the message for the ~10 most common malformations"},{"oldText":"| No match | — | \"No format recognised\" in `data-meta`; typed, ungated input falls through to tool names | — | — | — |","newText":"| No match | — | \"No format recognised\" in `data-meta`; typed, ungated input falls through to tool names | a `detect()` exception falls back to this state and logs to the console without the input value | — | — |"},{"oldText":"| Recent tools | none (local) | section hidden | — | names | — |","newText":"| Recent tools | none (local) | section hidden | a localStorage failure (quota, private mode) hides the section silently | names, with a \"Clear\" link in the section header | — |"},{"oldText":"  Only `text` tools accept the sessionStorage hand-off; file tools focus their\n  drop zone, generators their first option.","newText":"  Only `text` tools accept the sessionStorage hand-off; Home never writes the\n  hand-off key for a `file` or `options` target. File tools focus their drop\n  zone, generators their first option. A `text` tool reached after the\n  hand-off expired (60 s, lock) shows a `data-meta` line \"Pasted input\n  expired; paste again\".\n- Each registry entry carries an `example` input (the four Home chips and the\n  `detect()` fixtures reuse them); every `text` tool page offers \"Try an\n  example\". The 60 s hand-off timeout and the 200 KB answer cap are named\n  constants, so tests can set them."},{"oldText":"  a failed copy shows an error toast and selects the text for manual copy.","newText":"  a failed copy shows the error toast \"Couldn't copy: this browser blocks\n  clipboard access on plain HTTP. The text is selected; press Ctrl+C.\" and\n  selects the text for manual copy. A masked field is copied or selected only\n  after Reveal; it never reveals itself through the copy fallback."},{"oldText":"  vault error keeps the paste held and shows the error inline.","newText":"  vault error keeps the paste held and shows the error inline. A duplicate\n  secret name offers \"Use existing\" (inserts that secret's name; offered\n  only when the stored value matches) or \"Rename\"; it never creates a\n  second secret."},{"oldText":"  button \"Import N secrets\"; afterwards a summary toast with counts.","newText":"  button \"Import N secrets\". Import runs per row and is idempotent: the\n  summary lists created, overwritten, skipped and failed rows with a reason\n  each; failed rows stay in the table for retry, and a retry skips rows\n  already created."},{"oldText":"  asks for confirmation with the count (`ConfirmDialog`, 24rem tier).","newText":"  asks for confirmation with counts per type (`ConfirmDialog`, 24rem tier).\n  Loading runs in one transaction, so a failed load leaves the instance empty\n  and \"Load demo data\" still offered."},{"oldText":"  walkthrough with at least one person new to Forge.","newText":"  walkthrough with at least one person new to Forge. A second, self-host\n  clock runs from `git clone` to the same first useful result, following the\n  README exactly (including `.env`, the master key, the first image build\n  and creating the master password); it is measured and recorded in the\n  walkthrough notes, with a target of 10 minutes on a typical laptop."},{"oldText":"The existing Docker Compose image and GitHub repository cover distribution.","newText":"The existing Docker Compose image and GitHub repository cover distribution.\nM1 adds `CHANGELOG.md` and a README \"Upgrading\" note pointing at it, and\ndocuments the no-query-string logging guarantee."}]} -->
+
+<!-- autoplan-accepted:dx -->
+- DX1: Log redaction has a named mechanism: an explicit uvicorn `--log-config` in the backend CMD installs the query-stripping filter on `uvicorn.access`; nginx gets `access_log` with the `$uri` format and `error_log warn`; the search endpoints' `validation_error` details drop `input`. Verify: the marker test covers 200, a 422 on `/api/notes/search` and a forced 500, checking both the log and the response body; a config test checks the Dockerfile CMD names the log config.
+- DX2: `PUT /api/workbench/layout` maps retired pin keys on write, as on read, and returns 200; only truly unknown keys get 422, and Home's toast then says "Pins changed in this version; reload to continue". Verify: a backend test that a PUT naming each retired key returns 200 with the mapped layout.
+- DX3: Hand-off and held values have defined edges: Home never writes the hand-off key for `file`/`options` tools; an expired hand-off shows "Pasted input expired; paste again"; a value held behind the vault-unlock prompt is cleared on cancel, navigation, lock and after 60 s; unknown `tab=` redirects land on `/tools` with the category preselected. Verify: unit tests for each clearing rule and the non-text case; an E2E test for an unknown `tab`.
+- DX4: Recovery for storage writes: `.env` import is per row and idempotent, with failed rows kept for retry; Move to vault on a duplicate name offers "Use existing" (matching value only) or "Rename"; demo-data load is one transaction and removal confirms counts per type. Verify: backend tests for a partial `.env` import and its retry, and for a failed demo load leaving the instance empty.
+- DX5: Removed MCP prompt tools answer `isError` with a `tool_removed:` message for one release; the counts assertion, frontend context type and `docs/MCP_Usage.md` are updated; `prompt_fetched` keeps its timeline label (closes R3-12, R3-13). Verify: an MCP test that calling each removed tool returns that error; the bound-token tests pass.
+- DX6: Errors on Home are actionable: parse errors give `{position, expected, got}`; the copy-failure toast names the cause and the manual step, and masked fields copy only after Reveal; a `detect()` exception falls back to "No format recognised" and logs no input; a localStorage failure hides Recent tools silently. Verify: fixture tests for parse messages; a unit test that a thrown `detect()` leaves no input in console arguments.
+- DX7: Docs and clocks: a new `CHANGELOG.md` with an M1 entry and a README "Upgrading" note ship in M1; the upgrade notice links to it and promises nothing about later releases; registry entries carry an `example` used by the chips, fixtures and "Try an example"; Recent tools gets "Clear"; the self-host clock runs from `git clone` with a 10-minute target and is recorded beside the 2-minute first-run clock. Verify: a test that every `text` registry entry has an example that `detect()` classifies as its own kind; the walkthrough notes record both clocks.
+<!-- /autoplan-accepted:dx -->
+
+### DX phase (autoplan, DX POLISH)
+- Product type: **Platform** (self-hosted Docker web app) with secondary **API/Service** (REST under `/api`) and **MCP** surfaces. The front-door work changes the developer-facing surface in four places: the README quickstart and upgrade path, REST behaviour (`/api/workbench/layout`, search logging), the MCP tool list, and error copy on Home.
+- Persona (P6, from README "Requirements"/"Installation" and the design doc's two audiences):
+```
+TARGET DEVELOPER PERSONA
+========================
+Who:       a developer evaluating self-hosted toolboxes (IT-Tools, CyberChef, DevToys users), often from a portfolio link
+Context:   clones the repo after seeing the README or the demo; runs it on a laptop or home server on the LAN
+Tolerance: ~10 minutes to a working instance; ~2 minutes from the first screen to "this is useful"
+Expects:   docker compose up works first time; pasted secrets never leave the box; old bookmarks keep working
+```
+Secondary reader: an AI agent holding a Forge MCP token, which reads errors literally.
+- Empathy narrative (predicted, grounded in README lines 20–50): "I clone it, copy `.env.example`, generate a key with openssl and paste it into `.env`, then wait several minutes for the first build. The setup screen asks for a master password; fine. Today I land on a Workbench grid and hunt through Converter tabs for a JWT decoder. With this plan I land on a box that says paste a token; I click the JWT chip and the claims are just there. I paste my staging DB URL and the password is masked and it says it stays local. Good. What I would not know: whether that search I typed is in the nginx log (the plan now says no, and tells me how to check), what happened to Prompt Studio (CHANGELOG), and why my agent's `forge_list_prompts` call broke (it now says `tool_removed`)."
+- Competitive benchmark (WebSearch, standard; times are estimated, not measured):
+
+| Tool | Start → result | Time + evidence type | DX choice | Source |
+|---|---|---|---|---|
+| IT-Tools | `docker run -d … -p 8080:80 corentinth/it-tools` → tool list | ~1 min, estimated (prebuilt image, no setup) | one command, no auth, prebuilt image | thenewstack.io IT-Tools article; hub.docker.com/r/corentinth/it-tools |
+| CyberChef | open hosted page → paste → Magic suggests a decode | <1 min, reported | auto-detect as a hint (Magic), hosted, no install | github.com/gchq/CyberChef wiki "Automatic detection…Magic" |
+| Forge (today) | `git clone` → `.env` + key → build → master password → Converter tab → JWT tool | ~8–12 min, estimated (first build dominates) | encrypted vault requires a master key and password | README.md lines 25–50 |
+| Forge (plan) | same setup → Home → example chip or paste | setup ~8–10 min + <2 min to answer, estimated | detection shows the answer inline and routes to storage | this plan |
+
+  Boundary limits: IT-Tools has no vault or auth, so its clock skips two steps Forge needs by design. Target (auto-decided, P5): Champion (<2 min) for first screen → first useful answer; Needs Work (≤10 min) for clone → answer, held by the image build. Prebuilt images are out of scope (see NOT in scope).
+- Magical moment: paste a JWT (or click its example chip) and the decoded claims appear inline with "Open in JWT tool". Vehicle: the M1 example chips on Home (already accepted as X8), the lowest-effort vehicle that reaches the target (P5). No new vehicle.
+- Voices: native DX subagent completed (INPUT dx 0d9ef44f…, matches the snapshot), 2 critical, 7 high, ~14 medium/low. Outside voice unavailable: Codex is not installed `[subagent-only]`. Claims checked against the code: the error envelope (`backend/app/core/errors.py`), the 422 for unknown pins (`backend/app/services/workbench.py`), `validation_error` echoing `exc.errors()` (errors.py:78), nginx without `log_format`, uvicorn without `--log-config`. One claim was corrected: MCP tool allowlists are code constants (`backend/app/mcp/server.py` `AGENT_SESSION_TOOLS`/`BOUND_TOKEN_TOOLS`), not stored per token, so stored token data needs no migration.
+
+```
+DX DUAL VOICES — CONSENSUS TABLE [subagent-only]:
+  Dimension                           Claude  Codex  Consensus
+  1. Getting started < 5 min?          no(6)   N/A    N/A
+  2. API/CLI naming guessable?         yes(7)  N/A    N/A
+  3. Error messages actionable?        no(4)   N/A    N/A
+  4. Docs findable & complete?         no(5)   N/A    N/A
+  5. Upgrade path safe?                no      N/A    N/A
+  6. Dev environment friction-free?    mostly  N/A    N/A
+Single-voice critical findings flagged: CAP4 log redaction (DX1), CAP4 held-secret lifetime (DX3).
+```
+
+Developer journey map:
+```
+STAGE           | DEVELOPER DOES                              | FRICTION POINTS                              | STATUS
+----------------|---------------------------------------------|----------------------------------------------|--------
+1. Discover     | reads README, sees GIF (M3)                 | no CHANGELOG; GIF only in M3                 | fixed (DX7) / deferred GIF to M3
+2. Install      | clone, .env, openssl key, compose up        | first build several minutes                  | ok (documented); prebuilt image deferred
+3. Hello World  | master password → Home → example chip       | none once chips ship in M1                   | ok (X8)
+4. Real Usage   | paste own tokens, save secrets, Tools page  | stale-tab 422 on pins; non-text hand-off     | fixed (DX2, DX3)
+5. Debug        | copy fails on HTTP, parse errors, MCP errors| vague toasts, generic unknown-tool           | fixed (DX5, DX6)
+6. Upgrade      | pulls M1, opens old bookmarks               | removed pages/tools unexplained              | fixed (DX5, DX7, D2 redirects)
+```
+
+```
+FIRST-TIME DEVELOPER REPORT
+============================
+Persona: self-hosting evaluator
+Attempting: Forge getting started (README path)
+CONFUSION LOG:
+T+0:00  Clones, reads README Installation. Five steps, clear.
+T+1:00  Generates FORGE_MASTER_KEY with openssl; edits .env. Slight friction, explained.
+T+2:00  docker compose up --build -d. Waits for the first build (estimated several minutes).
+T+8:00  Opens :8585, creates master password, lands on Home (plan) — idle box + four chips.
+T+8:30  Clicks JWT chip: claims inline. "Oh, it decodes." Success.
+T+9:30  Pastes own DB URL; password masked; "Pasted input stays local". Saves as secret, one click.
+```
+Addressed: upgrade confusion (DX7), stale pins (DX2), copy failure (DX6). Not addressed: build time (deferred).
+
+| Pass | Before | After | Findings and decisions |
+|---|---|---|---|
+| 1 Getting started | 6 | 7 | Two clocks defined (DX7); chips already in M1. Prebuilt image deferred, so the self-host clock stays ~10 min. Demo data in M1 is taste T-DX-3. |
+| 2 API/CLI/SDK | 7 | 8 | Retired keys mapped on write (DX2); unknown `tab` (DX3); names stay as they are (consistency, P5). |
+| 3 Error messages | 4 | 7 | CAP4 log redaction (DX1) and CAP4 held-value lifetime (DX3) fixed in plan; CAP6 recovery for `.env`, Move to vault, demo (DX4), MCP `tool_removed` (DX5), parse/copy context (DX6). Residual: envelope is not RFC 9457 and has no doc anchors (pre-existing, out of scope); UI should switch on `AppError.code`, not messages (eng to confirm). |
+| 4 Documentation | 5 | 8 | CHANGELOG + README upgrading note + logging guarantee in M1, MCP_Usage.md, per-tool examples (DX5, DX7). |
+| 5 Upgrade path | 4 | 8 | Redirects (accepted), stale-tab mapping, `tool_removed` for one release, CHANGELOG, notice that promises nothing about later releases. |
+| 6 Dev environment | 7 | 7 | Docker Compose only; constants for timeouts/caps make tests deterministic. No issues beyond that. |
+| 7 Community | 5 | 5 | Public release, licence and contributing guide are a separate decision after M3 (plan's Distribution Plan). No change. |
+| 8 DX measurement | 3 | 7 | Both clocks measured in the scripted walkthrough and recorded; no telemetry (would contradict the input-hygiene premise). |
+
+Error path matrix (agent-ready-v1, after plan changes):
+```
+Path                          | Class      | what | fix  | recovery | code | context | trace | redaction | channel | Cap
+GET /api/*search (log, 422)   | usage      | pass | N/A  | N/A      | pass | N/A     | N/A   | pass(DX1) | pass    | —
+PUT /api/workbench/layout     | validation | pass | pass | pass     | pass | pass    | N/A   | pass      | pass    | —
+MCP forge_get_prompt          | usage      | pass | pass | N/A      | pass | pass    | N/A   | pass      | isError | —
+.env import row failure       | runtime    | pass | pass | pass     | pass | pass    | N/A   | pass      | UI      | —
+detect() exception            | unexpected | pass | pass | pass     | N/A  | N/A     | console, no input | pass | UI | —
+```
+Note: `tool_removed` rides in the message because `ForgeMCPServer.call_tool` drops `AppError.code` (server.py:94, prior learning mcp-error-code-dropped).
+
+Taste decisions for the gate:
+- T-DX-1: Demo items are marked with the free `demo` tag (as accepted in CEO X9). The DX voice says a user's own `demo`-tagged item would be removed with them; the alternative is a reserved, non-editable marker (an `is_demo` column or a reserved tag namespace), which needs a migration.
+- T-DX-2: The search gate has no manual override. The DX voice proposes a deliberate "Search notes for this" click for pasted or high-entropy typed input (never for JWT, PEM, connection strings or `.env`); that loosens the CEO-accepted gate.
+- T-DX-3: "Load demo data" stays in M3; the DX voice proposes a minimal version in M1 so outside reviewers of an M1 build see content.
+- T-DX-4: Paste interception in editors has no off switch; the DX voice proposes a Settings toggle "Don't intercept pastes in editors" (default on), and questions Esc meaning "cancel" (see T-DES-1).
+
+NOT in scope (DX): prebuilt images on a registry (would cut the self-host clock to ~2 min; a distribution decision after M3); an RFC 9457 error envelope and doc anchors (pre-existing, whole API); remappable shortcuts; a hosted demo (CEO X3/X4 deferred); telemetry for TTHW.
+
+What already exists: README Installation (5 steps), `docs/Deployment.md`, `docs/MCP_Usage.md`, `docs/API.md`, the `AppError` envelope with stable `code`s, `copyText` fallback, `FORGE_E2E_LAN_BASE` E2E origin, sonner toasts.
+
+```
++====================================================================+
+|              DX PLAN REVIEW — SCORECARD                             |
++====================================================================+
+| Dimension            | Score  | Prior  | Trend  |
+| Getting Started      |  7/10  |  6/10  |  ↑     |
+| API/CLI/SDK          |  8/10  |  7/10  |  ↑     |
+| Error Messages       |  7/10  |  4/10  |  ↑     |
+| Documentation        |  8/10  |  5/10  |  ↑     |
+| Upgrade Path         |  8/10  |  4/10  |  ↑     |
+| Dev Environment      |  7/10  |  7/10  |  =     |
+| Community            |  5/10  |  5/10  |  =     |
+| DX Measurement       |  7/10  |  3/10  |  ↑     |
++--------------------------------------------------------------------+
+| TTHW                 | <2 min first screen; ~10 min from clone (est.) |
+| Competitive Rank     | Champion (first screen) / Needs Work (clone)  |
+| Magical Moment       | designed via M1 example chips (X8)            |
+| Product Type         | Platform (+ API, MCP)                         |
+| Mode                 | POLISH                                        |
+| Overall DX           |  7/10  |  5/10  |  ↑     |
++====================================================================+
+| Zero Friction gap (build time) · Learn by Doing covered · Fight Uncertainty covered |
+| Opinionated + Escape Hatches gap (T-DX-2, T-DX-4) · Code in Context covered        |
+| Magical Moments covered · Agents Are Users covered (tool_removed)                   |
++====================================================================+
+```
+No dimension is below 5; TTHW from clone is not over 10 minutes by estimate, to be measured.
+
+```
+DX IMPLEMENTATION CHECKLIST
+[ ] First screen → first useful answer < 2 min (walkthrough)
+[ ] Clone → first useful answer recorded, target ≤ 10 min
+[ ] Example chips on Home (M1)
+[ ] Log redaction mechanism + marker tests on 200/422/500 (DX1)
+[ ] Layout PUT maps retired keys (DX2)
+[ ] Hand-off/held-value clearing rules (DX3)
+[ ] .env import, Move to vault, demo-data recovery (DX4)
+[ ] MCP tool_removed + MCP_Usage.md (DX5)
+[ ] Parse/copy/detect error copy (DX6)
+[ ] CHANGELOG.md + README upgrading note + examples + Recent tools Clear (DX7)
+```
+
+Unresolved: none beyond T-DX-1..4 (decided provisionally, confirmed at the gate).
