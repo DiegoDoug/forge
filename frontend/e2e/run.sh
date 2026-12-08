@@ -55,7 +55,7 @@ if [ "\$1" = stop ]; then
 fi
 cd "$BACKEND_DIR"
 FORGE_DATA_DIR="$DATA_DIR" FORGE_MCP_ENABLED=true FORGE_MASTER_KEY="$MASTER_KEY" \
-  nohup uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 5 >>"$LOGS/backend.log" 2>&1 &
+  nohup uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 5 --log-config app/core/logging.json >>"$LOGS/backend.log" 2>&1 &
 echo \$! >"$DATA_DIR/backend.pid"
 for _ in \$(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null && exit 0; sleep 0.5; done
 exit 1
