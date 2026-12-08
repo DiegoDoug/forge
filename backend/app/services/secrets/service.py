@@ -135,7 +135,9 @@ async def update_secret(session: AsyncSession, secret_id: str, data: SecretUpdat
             secret.tags = await _resolve_tags(session, data.tag_ids)
         if data.metadata is not None:
             secret.encrypted_metadata = _encrypt_metadata(data.metadata)
+        rotated = False
         if data.value is not None:
+            rotated = crypto.decrypt_str(secret.encrypted_value) != data.value
             session.add(SecretVersion(secret_id=secret.id, encrypted_value=secret.encrypted_value))
             secret.encrypted_value = crypto.encrypt_str(data.value)
 
@@ -149,6 +151,10 @@ async def update_secret(session: AsyncSession, secret_id: str, data: SecretUpdat
             await agent_sessions.revoke_grants_for_secret(session, txn, secret.id)
             agent_sessions.clear_agent_access(secret)
             session.add(secret)
+        elif rotated:
+            # The user approved sending a specific key: a new value needs a
+            # fresh approval. Pending requests stay for the user to decide.
+            await agent_sessions.revoke_grants_for_secret(session, txn, secret.id, approved_only=True)
     return await _get_secret_or_404(session, secret_id)
 
 
@@ -256,11 +262,23 @@ def _validate_auth(data: AgentAccessIn) -> None:
                 raise InvalidAgentAccessError("Enter the username, without ':' or control characters")
 
 
+def _auth_settings(secret: Secret) -> tuple[str | None, str | None, str | None, str | None]:
+    """How the broker sends the key: what an approved grant was approved for."""
+    return (
+        secret.agent_auth_style,
+        secret.agent_auth_header,
+        secret.agent_basic_role,
+        secret.agent_basic_username,
+    )
+
+
 async def set_agent_access(session: AsyncSession, secret_id: str, data: AgentAccessIn) -> Secret:
     """Saves a secret's agent access. Turning it on needs a project, a value
-    agents can use, at least one allowed host and an auth style. Grants for
-    hosts that are no longer allowed, or all of them when access is turned
-    off, are revoked in the same transaction."""
+    agents can use, at least one allowed host and an auth style. In the same
+    transaction: grants for hosts that are no longer allowed, or all of them
+    when access is turned off, are revoked (pending requests denied), and a
+    change to how the key is sent (style, header name, basic role or
+    username) revokes every approved grant."""
     from app.services.agent_sessions import service as agent_sessions
 
     hosts = _validated_hosts(data.allowed_hosts)
@@ -285,6 +303,7 @@ async def set_agent_access(session: AsyncSession, secret_id: str, data: AgentAcc
                 raise InvalidAgentAccessError(problem)
 
         previous_hosts = set(json.loads(secret.agent_allowed_hosts or "[]"))
+        previous_auth = _auth_settings(secret)
         secret.agent_enabled = data.enabled
         secret.agent_allowed_hosts = json.dumps(hosts)
         secret.agent_auth_style = data.auth_style
@@ -298,6 +317,11 @@ async def set_agent_access(session: AsyncSession, secret_id: str, data: AgentAcc
             await agent_sessions.revoke_grants_for_secret(
                 session, txn, secret.id, keep_hosts=frozenset(hosts) if data.enabled else frozenset()
             )
+        if data.enabled and _auth_settings(secret) != previous_auth:
+            # The key would now be sent in another form (style, header name,
+            # username or which half of basic it is): approved grants need a
+            # fresh approval. Pending requests stay for the user to decide.
+            await agent_sessions.revoke_grants_for_secret(session, txn, secret.id, approved_only=True)
         activity.record(session, ActivityAction.updated, "secret", secret.id, f'Updated agent access for "{secret.name}"')
     return await _get_secret_or_404(session, secret_id)
 

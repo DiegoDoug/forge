@@ -1125,17 +1125,25 @@ async def revoke_grants_for_secret(
     secret_id: str,
     *,
     keep_hosts: frozenset[str] = frozenset(),
+    approved_only: bool = False,
 ) -> int:
     """For callers inside ``write_transaction``: the secret was deleted, moved,
     turned off or shortened (D16). Pending requests are denied, approved
-    grants revoked."""
+    grants revoked.
+
+    ``approved_only`` (the value was rotated, or how the key is sent
+    changed): only approved grants are revoked, since the user approved
+    sending a specific key in a specific form. Pending requests stay for the
+    user to decide under the new settings; denying them would tell the agent
+    not to ask again."""
     now = utcnow()
+    states = (GrantStatus.approved,) if approved_only else _LIVE_GRANT_STATES
     rows = (
         (
             await db.execute(
                 select(SecretGrant).where(
                     SecretGrant.secret_id == secret_id,
-                    SecretGrant.status.in_(_LIVE_GRANT_STATES),
+                    SecretGrant.status.in_(states),
                 )
             )
         )

@@ -707,6 +707,144 @@ async def test_removing_a_host_revokes_only_that_hosts_grants(sm):
     )
 
 
+async def _approved_and_pending(sm, token_id, secret_id):
+    approved = await _request(sm, token_id, secret_id, method="POST")
+    async with sm() as db:
+        await broker.approve_grant(db, approved.id, methods=["POST"], duration_minutes=60)
+    pending = await _request(sm, token_id, secret_id, method="GET")
+    return approved.id, pending.id
+
+
+async def _grant_statuses(sm):
+    async with sm() as db:
+        return {g.id: g.status for g in (await db.execute(select(SecretGrant))).scalars()}
+
+
+async def _grant_event_types(sm, grant_id):
+    async with sm() as db:
+        rows = (
+            await db.execute(
+                select(AgentEvent).where(AgentEvent.grant_id == grant_id).order_by(AgentEvent.seq)
+            )
+        ).scalars()
+        return [e.type for e in rows]
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        AgentAccessIn(enabled=True, allowed_hosts=["api.github.com"], auth_style="header", auth_header="X-Api-Key"),
+        AgentAccessIn(enabled=True, allowed_hosts=["api.github.com"], auth_style="basic", basic_role="username"),
+        AgentAccessIn(
+            enabled=True,
+            allowed_hosts=["api.github.com"],
+            auth_style="basic",
+            basic_role="password",
+            basic_username="octocat",
+        ),
+    ],
+    ids=["style-and-header", "basic-username", "basic-password"],
+)
+async def test_changing_how_the_key_is_sent_revokes_approved_grants(sm, access):
+    """The user approved sending the key one way: a new form needs a fresh
+    approval. Pending requests stay for the user to decide under the new
+    settings (a denial would tell the agent not to ask again)."""
+    _, token_id, secret_id = await _setup(sm)
+    approved, pending = await _approved_and_pending(sm, token_id, secret_id)
+    async with sm() as db:
+        await secrets_service.set_agent_access(db, secret_id, access)
+    statuses = await _grant_statuses(sm)
+    assert statuses[approved] == GrantStatus.revoked
+    assert statuses[pending] == GrantStatus.pending
+    assert (await _grant_event_types(sm, approved))[-1] == "grant_revoked"
+
+
+async def test_changing_only_the_basic_username_or_header_name_revokes_too(sm):
+    _, token_id, secret_id = await _setup(sm)
+    base = dict(enabled=True, allowed_hosts=["api.github.com"])
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db, secret_id, AgentAccessIn(**base, auth_style="header", auth_header="X-Api-Key")
+        )
+    first, _ = await _approved_and_pending(sm, token_id, secret_id)
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db, secret_id, AgentAccessIn(**base, auth_style="header", auth_header="X-Other-Key")
+        )
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db, secret_id,
+            AgentAccessIn(**base, auth_style="basic", basic_role="password", basic_username="octocat"),
+        )
+    second = await _request(sm, token_id, secret_id, method="PUT")
+    async with sm() as db:
+        await broker.approve_grant(db, second.id, methods=["PUT"], duration_minutes=60)
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db, secret_id,
+            AgentAccessIn(**base, auth_style="basic", basic_role="password", basic_username="hubot"),
+        )
+    statuses = await _grant_statuses(sm)
+    assert statuses[first] == statuses[second.id] == GrantStatus.revoked
+
+
+async def test_saving_the_same_auth_settings_keeps_grants(sm):
+    """Adding a host (or re-saving) changes nothing the user approved."""
+    _, token_id, secret_id = await _setup(sm)
+    approved, pending = await _approved_and_pending(sm, token_id, secret_id)
+    async with sm() as db:
+        await secrets_service.set_agent_access(
+            db,
+            secret_id,
+            AgentAccessIn(
+                enabled=True, allowed_hosts=["api.github.com", "uploads.github.com"], auth_style="bearer"
+            ),
+        )
+    statuses = await _grant_statuses(sm)
+    assert (statuses[approved], statuses[pending]) == (GrantStatus.approved, GrantStatus.pending)
+
+
+async def test_rotating_the_value_revokes_approved_grants_in_the_same_commit(sm):
+    """The user approved a specific key; a new one needs a fresh approval.
+    Access stays on (the new value is usable), pending requests stay."""
+    _, token_id, secret_id = await _setup(sm)
+    approved, pending = await _approved_and_pending(sm, token_id, secret_id)
+    async with sm() as db:
+        await secrets_service.update_secret(db, secret_id, SecretUpdateIn(value="ghp_" + "y" * 36))
+    statuses = await _grant_statuses(sm)
+    assert statuses[approved] == GrantStatus.revoked
+    assert statuses[pending] == GrantStatus.pending
+    assert (await _grant_event_types(sm, approved))[-1] == "grant_revoked"
+    async with sm() as db:
+        secret = (await db.execute(select(Secret).where(Secret.id == secret_id))).scalar_one()
+    assert secret.agent_enabled
+
+
+async def test_saving_the_same_value_or_other_fields_keeps_grants(sm):
+    _, token_id, secret_id = await _setup(sm)
+    approved, _ = await _approved_and_pending(sm, token_id, secret_id)
+    async with sm() as db:
+        await secrets_service.update_secret(db, secret_id, SecretUpdateIn(value=KEY, name="RENAMED"))
+    assert (await _grant_statuses(sm))[approved] == GrantStatus.approved
+
+
+async def test_a_rotation_and_its_revocation_commit_together(sm, monkeypatch):
+    _, token_id, secret_id = await _setup(sm)
+    approved, _ = await _approved_and_pending(sm, token_id, secret_id)
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(broker, "revoke_grants_for_secret", fail)
+    async with sm() as db:
+        with pytest.raises(RuntimeError):
+            await secrets_service.update_secret(db, secret_id, SecretUpdateIn(value="ghp_" + "y" * 36))
+    async with sm() as db:
+        value = await secrets_service.decrypt_for_broker(db, secret_id)
+    assert value == KEY
+    assert (await _grant_statuses(sm))[approved] == GrantStatus.approved
+
+
 async def test_deleting_a_secret_records_the_revocation_and_removes_its_grants(sm):
     _, token_id, secret_id = await _setup(sm)
     grant = await _request(sm, token_id, secret_id)

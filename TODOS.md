@@ -86,18 +86,6 @@
 **Priority:** P2
 **Depends on:** None
 
-### Revoke grants when a secret's auth settings or value change
-
-**What:** In `set_agent_access`, also revoke live grants when `auth_style`, `auth_header`, `basic_role` or `basic_username` changes; decide whether rotating the value in `update_secret` should revoke them too.
-
-**Why:** Today only turning access off or removing a host revokes grants, so an approved grant keeps sending the key in a new form (or a new key) to the same host for up to 60 minutes without a new approval.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/secrets/service.py` (`set_agent_access`, `update_secret`). Product call: which changes need a fresh approval.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
 ### Cap concurrent grant-status waits per session
 
 **What:** Give `forge_grant_status(wait_seconds=…)` a per-session slot, like the call slot, so an agent can't open waits without limit.
@@ -135,6 +123,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Revoke grants when a secret's auth settings or value change
+
+Saving agent access now revokes every approved grant of the secret when how the key is sent changes (`auth_style`, `auth_header`, `basic_role`, `basic_username`), and `update_secret` revokes them when the value actually changes (re-saving the same value doesn't). Both run in the same write transaction as the change and record `grant_revoked` on the timeline like the existing revocations. Decisions: rotation revokes (the user approved a specific key); pending requests are left pending for the user to decide under the new settings, because denying them would tell the agent not to ask again (`revoke_grants_for_secret(approved_only=True)`); a value the transport can't send still turns access off and denies pending requests as before. Security.md and threat-model T14 updated.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Tell the agent when a call was sent but its response couldn't be read
 
