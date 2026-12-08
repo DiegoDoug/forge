@@ -1441,3 +1441,34 @@ Eng Completion Summary
 - Parallelization: 3 lanes, 3 parallel / 6 steps sequenced within lanes
 - Lake Score: N/A (auto-decided)
 ```
+
+<!-- AUTONOMOUS DECISION LOG -->
+## Decision Audit Trail
+
+| # | Phase | Decision | Classification | Principle | Rationale | Rejected |
+|---|-------|----------|----------------|-----------|-----------|----------|
+| 1 | CEO | Mode SELECTIVE EXPANSION, milestones kept (T-CEO-1) | Taste | P2 | Milestones already bound the size of each change | Scope reduction |
+| 2 | CEO | Accept X1 Home sections from Workbench pins | Mechanical | P4 | Reuses existing pins and the existing API | A new pin store |
+| 3 | CEO | Accept X2 one tool registry with a backend ID copy | Mechanical | P4 | One source for Tools, palette, detect and pins | Per-page lists |
+| 4 | CEO | Accept X7 query strings stripped from logs | Mechanical | P1 | Closes the leak from every search field | Gate only |
+| 5 | CEO | Accept X8 example chips in M1 (T-CEO-3) | Taste | P1 | Demoable from day one | Everything stays in M3 |
+| 6 | CEO | Defer X3 keyboard-first, X5 static demo, TLS profile (T-CEO-2/4/5) | Taste | P3 | Not asked for, or new infrastructure | Add now |
+| 7 | CEO | Remove Prompt Studio and Model Playground outright (T-CEO-6) | Taste | P6 | The owner's direction | Hide behind a flag |
+| 8 | Design | Add the UI specification section (D1) | Mechanical | P5 | Explicit layouts, states and keyboard model | Leave to build time |
+| 9 | Design | Esc cancels a held paste (T-DES-1) | Taste | P1 | Safer for secrets | Esc keeps as text |
+| 10 | Design | Interim nav indents Documents and Knowledge (T-DES-2) | Taste | P5 | Shows the M2 shape early | Flat interim nav |
+| 11 | Design | Mask sensitive answer fields by default (T-DES-3) | Taste | P1 | Shoulder-surfing and screenshots | Unmasked |
+| 12 | Design | ASCII layouts without mockups (T-DES-4) | Taste | P6 | No image API key | Block on mockups |
+| 13 | DX | Named log mechanism, 422 without input (DX1) | Mechanical | P5 | The filter must survive uvicorn's logger setup | App-import filter |
+| 14 | DX | Map retired pin keys on write too (DX2) | Mechanical | P1 | Old open tabs keep working | 422 on old keys |
+| 15 | DX | Hand-off edges, per-row `.env` import, retired MCP tool error (DX3–DX5) | Mechanical | P1 | Recovery paths named | Silent failure |
+| 16 | DX | Free `demo` tag, no search override, demo data in M3, no paste toggle (T-DX-1..4) | Taste | P3 | Smallest change that keeps the CEO decisions | Reserved marker, override, M1 demo, toggle |
+| 17 | Eng | Log hardening: hide_parameters, error_log crit, no Referer (E1) | Mechanical | P1 | Closes the 500 and nginx leak paths | Access log only |
+| 18 | Eng | RETIRED_TOOLS checked before the allowlist (E2) | Mechanical | P5 | Otherwise bound tokens see tool_not_allowed | Stub tools |
+| 19 | Eng | Client-side parsers for inline answers (E3, T-ENG-1) | Taste | P1 | Pasted values never leave the browser | Server call per answer |
+| 20 | Eng | beforeinput paste gate on all search fields (E4) | Mechanical | P1 | Drag-drop and autofill bypassed the paste event | Paste event only |
+| 21 | Eng | In-memory hand-off and one onSessionEnded hook (E5, T-ENG-2) | Taste | P1 | Reload or a duplicated tab never carries a secret | sessionStorage |
+| 22 | Eng | Serialized pin saves, shared mapping (E6) | Mechanical | P5 | Out-of-order PUTs lose the final order | Fire-and-forget |
+| 23 | Eng | `/tools/[id]` lazy route and client redirect pages (E7) | Mechanical | P3 | Per-tool bundles; `redirects()` cannot map `tab` | Config redirects |
+| 24 | Eng | detect() cap, ReDoS fixtures, DOM-safe masking (E8) | Mechanical | P1 | A large paste must not freeze the tab | No cap |
+| 25 | Eng | Keep the backend tool_ids.json copy (T-ENG-3) | Taste | P5 | Keeps CEO X2 and the strict catalog | Pattern-validated keys |
