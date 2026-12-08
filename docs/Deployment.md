@@ -57,7 +57,11 @@ Two options, both accessible from **Settings → Backup** in the UI:
   (still encrypted — useless without `FORGE_MASTER_KEY`) and notes. Safe to
   store anywhere; doesn't touch the live database file. Each secret's Agent
   access settings come along but are restored turned off (the bundle carries
-  no projects), and importing ends any live agent grants first.
+  no projects), and importing ends any live agent grants first. Since
+  backup version 2 it also carries your app settings (theme and the agent
+  timeline retention saved in Settings, never the master password), which
+  an import restores; older version 1 files still import and leave the
+  current settings as they are.
 - **Volume-level backup**: snapshot the `forge-data` volume directly
   (`docker run --rm -v forge-data:/data -v $(pwd):/backup alpine tar czf
   /backup/forge-data.tgz /data`) while the backend is stopped, for a
@@ -141,8 +145,9 @@ FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everythi
 
 A value outside that range, or not a whole number, stops Forge at startup
 with an error naming the variable. Each prune that removes events logs one
-INFO line with the count and the cutoff. The saved setting is not part of
-the Settings backup (which holds secrets and notes only).
+INFO line with the count and the cutoff. The saved setting is part of the
+Settings backup (version 2), so a restore brings it back; a backup taken
+while the default was in use restores "use the default".
 
 The Trash (every deleted note and document) keeps items
 for a fixed 30 days; that is not configurable.

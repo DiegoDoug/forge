@@ -57,6 +57,13 @@ backups).
 
 Backups (`services/settings/backup.py`) carry a trashed note's `deleted_at`
 and `deleted_by_token_id`, so it is still in the trash after a restore.
+
+Backup version 2 adds a `settings` object with two `app_config` columns,
+`theme` and `agent_event_retention_days` (null = the env default). The
+master password hash and the setup/creation timestamps are never exported.
+An import applies only the keys the bundle has, in the same transaction as
+the rest of the restore; a version 1 bundle has no `settings` and leaves
+`app_config` unchanged.
 Downgrading past 0014 deletes trashed rows (with their links and tags)
 before dropping the columns, and drops them with SQLite's native
 `ALTER TABLE ... DROP COLUMN` so the FTS triggers and rowids stay intact.

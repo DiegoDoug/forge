@@ -38,7 +38,9 @@ async def export_backup(session: SessionDep) -> BackupOut:
 
 @router.post("/backup/import")
 async def import_backup(body: BackupImportIn, session: SessionDep) -> dict:
-    return await backup_service.import_backup(session, body.model_dump())
+    # exclude_unset: a settings key the bundle leaves out is left alone.
+    bundle = body.model_dump(exclude_unset=True)
+    return await backup_service.import_backup(session, bundle)
 
 
 async def _retention_out(session) -> AgentEventRetentionOut:

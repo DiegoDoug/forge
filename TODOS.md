@@ -2,19 +2,24 @@
 
 ## Agent Sessions
 
-### App settings in backups
+### Theme from the server
 
-**What:** Decide whether the Settings backup should carry app settings (theme, the agent timeline retention saved in Settings) along with secrets and notes.
+**What:** Read the theme saved in `app_config` back into the browser (on unlock, or on a fresh browser), instead of only writing it.
 
-**Why:** A restore onto a fresh Forge brings back the data but not the saved retention, so it silently falls back to `FORGE_AGENT_EVENT_RETENTION_DAYS`.
+**Why:** The browser keeps its own theme (next-themes, localStorage); `PUT /api/settings/theme` stores it but nothing reads it. A restored backup's theme reaches the browser that did the import (the Settings page applies it), not other browsers.
 
-**Context:** `backend/app/services/settings/backup.py` exports folders, tags, secrets and notes only; `app_config` (theme, `agent_event_retention_days`) is left out today. Adding fields means a backup version bump and a tolerant import.
+**Context:** `frontend/app/(app)/settings/page.tsx` (`setThemeAndSync`, import `onSuccess`), `backend/app/services/settings/service.py` (`update_theme`); no GET exposes the theme today.
 
 **Effort:** S
 **Priority:** P4
 **Depends on:** None
 
 ## Completed
+
+### App settings in backups
+
+Settings backups are now version 2 and carry `settings`: `theme` and `agent_event_retention_days` from `app_config` (null = the env default); the master password hash and setup/creation timestamps are never exported. Import checks the settings before replacing anything (422 `validation_error` and nothing replaced for a bad one, or for an unknown version), applies only the keys present, in the same transaction, and returns a `settings` count; the Settings page also applies a restored theme to the browser and refreshes the retention card. A version 1 bundle (no `settings`) still imports and leaves the current settings alone. `PUT /api/settings/theme` now takes 1-20 characters (the column's size), so every stored theme fits a backup. Tests: `tests/test_backup_settings.py` (export, round trip, null retention, version 1 import, partial settings, bad settings, unknown version, the service's own check, theme length; failed before the change). Docs: API.md, Database.md, Deployment.md. Follow-up: "Theme from the server".
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Trash for browser and unbound-token deletes
 
@@ -28,7 +33,7 @@ The sessions list's Paused group now holds one entry per paused token: its lates
 
 ### Retention setting in Settings UI
 
-Settings → "Agent timeline retention" shows and edits how long timeline events are kept. Precedence: a value saved there (`app_config.agent_event_retention_days`, migration 0015) overrides `FORGE_AGENT_EVENT_RETENTION_DAYS`; "Use default" clears it (NULL), and 0 keeps everything. Range 0 to 36500 whole days, the same as the env var (422 `validation_error` otherwise, including floats, booleans and strings). `GET`/`PUT /api/settings/agent-event-retention` need the browser session, and the `PUT` also has the `SameOriginDep` CSRF guard. The hourly prune reads the value on every run (no restart), and the session page's "older events were removed" line uses it too. Not in backups: the Settings backup carries no app settings (theme included), so it's a new follow-up ("App settings in backups"). The trash's 30-day purge stays fixed. Tests: `tests/test_agent_event_retention_setting.py` (precedence, range, CSRF, auth, the sweeper using a value saved after it started, migration up/down; all failed before the change), plus a browser E2E flow; the two sweeper tests in `test_agent_events_retention.py` now stub the async `_retention_days(db)` instead of the old sync one (same assertions). Docs: Deployment.md, API.md, Database.md, MCP_Usage.md, Security.md, `.env.example`.
+Settings → "Agent timeline retention" shows and edits how long timeline events are kept. Precedence: a value saved there (`app_config.agent_event_retention_days`, migration 0015) overrides `FORGE_AGENT_EVENT_RETENTION_DAYS`; "Use default" clears it (NULL), and 0 keeps everything. Range 0 to 36500 whole days, the same as the env var (422 `validation_error` otherwise, including floats, booleans and strings). `GET`/`PUT /api/settings/agent-event-retention` need the browser session, and the `PUT` also has the `SameOriginDep` CSRF guard. The hourly prune reads the value on every run (no restart), and the session page's "older events were removed" line uses it too. Backups: added afterwards (see "App settings in backups"). The trash's 30-day purge stays fixed. Tests: `tests/test_agent_event_retention_setting.py` (precedence, range, CSRF, auth, the sweeper using a value saved after it started, migration up/down; all failed before the change), plus a browser E2E flow; the two sweeper tests in `test_agent_events_retention.py` now stub the async `_retention_days(db)` instead of the old sync one (same assertions). Docs: Deployment.md, API.md, Database.md, MCP_Usage.md, Security.md, `.env.example`.
 **Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Per-token delete rate limit for agent deletes

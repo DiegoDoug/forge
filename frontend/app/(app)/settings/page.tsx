@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { useRef, useState } from "react";
 import { Download, Moon, Sun, Upload } from "lucide-react";
@@ -22,6 +22,7 @@ import { RetentionCard } from "@/features/settings/retention-card";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
+  const queryClient = useQueryClient();
   const aboutQuery = useQuery({ queryKey: ["settings", "about"], queryFn: settingsApi.about });
   const statusQuery = useQuery({
     queryKey: ["settings", "system-status"],
@@ -46,7 +47,16 @@ export default function SettingsPage() {
 
   const importMutation = useMutation({
     mutationFn: settingsApi.importBackup,
-    onSuccess: (result) => toast.success(`Imported ${result.secrets} secrets, ${result.notes} notes`),
+    onSuccess: (result, bundle) => {
+      // A version 2 backup restores the settings too: apply its theme here
+      // (the browser keeps its own copy) and refetch the retention card.
+      const restored = bundle.settings?.theme;
+      if (restored === "dark" || restored === "light" || restored === "system") setTheme(restored);
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      toast.success(
+        `Imported ${result.secrets} secrets, ${result.notes} notes${result.settings ? " and your settings" : ""}`,
+      );
+    },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Import failed"),
   });
 
@@ -169,7 +179,7 @@ export default function SettingsPage() {
                   Import backup
                 </Button>
                 <p className="text-xs text-destructive">
-                  Importing replaces all current secrets, folders, tags, and notes.
+                  Importing replaces all current secrets, folders, tags, and notes, and restores the backup&apos;s theme and timeline retention.
                 </p>
               </div>
               <input
@@ -197,7 +207,7 @@ export default function SettingsPage() {
         open={!!pendingImport}
         onOpenChange={(open) => !open && setPendingImport(null)}
         title="Replace all current data?"
-        description="Importing this backup permanently replaces all current secrets, folders, tags, and notes. This cannot be undone."
+        description="Importing this backup permanently replaces all current secrets, folders, tags, and notes, and restores its theme and timeline retention. This cannot be undone."
         confirmLabel="Import & replace"
         onConfirm={confirmImport}
       />

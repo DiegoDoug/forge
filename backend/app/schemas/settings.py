@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictInt
 
@@ -8,7 +8,8 @@ from app.core.config import MAX_AGENT_EVENT_RETENTION_DAYS
 
 
 class ThemeIn(BaseModel):
-    theme: str
+    # app_config.theme's length, so every stored theme fits a backup's settings.
+    theme: Annotated[str, Field(min_length=1, max_length=20)]
 
 
 class AboutOut(BaseModel):
@@ -17,9 +18,20 @@ class AboutOut(BaseModel):
     environment: str
 
 
+class BackupSettings(BaseModel):
+    """App settings in a backup (version 2). On import only the keys present
+    are applied; agent_event_retention_days null means the env default."""
+
+    # Not nullable: an explicit null is a 422 (the default only marks "absent").
+    theme: Annotated[str, Field(min_length=1, max_length=20)] = None  # type: ignore[assignment]
+    agent_event_retention_days: Annotated[StrictInt, Field(ge=0, le=MAX_AGENT_EVENT_RETENTION_DAYS)] | None = None
+
+
 class BackupOut(BaseModel):
     version: int
     exported_at: str
+    # Plain dict on the way out: an export never fails on a stored value.
+    settings: dict[str, Any]
     folders: list[dict[str, Any]]
     tags: list[dict[str, Any]]
     secrets: list[dict[str, Any]]
@@ -27,7 +39,8 @@ class BackupOut(BaseModel):
 
 
 class BackupImportIn(BaseModel):
-    version: int
+    version: Literal[1, 2]  # 1: no settings
+    settings: BackupSettings | None = None
     folders: list[dict[str, Any]] = []
     tags: list[dict[str, Any]] = []
     secrets: list[dict[str, Any]] = []
