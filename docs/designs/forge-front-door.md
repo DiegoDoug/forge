@@ -8,7 +8,7 @@ Repo: DiegoDoug/forge
 Status: APPROVED
 Mode: Builder
 Supersedes: root-claude-eloquent-euler-khs3ta-design-20261206-234648.md
-Wireframe: projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-sketch-20261208-201806.png
+Wireframe: /root/.gstack/projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-sketch-20261208-201806.png (state root; the UI specification section below supersedes it where they differ)
 
 ## Problem Statement
 
@@ -223,6 +223,7 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
 - Interim nav: Home, Secrets, Notes, Documents, Knowledge, Tools, Agents, plus
   the Trash/Settings utility corner. Documents and Knowledge keep their pages
   and URLs until M2 replaces them, so every item stays reachable after M1.
+  They show indented under Notes in muted text.
 - Redirects: `/converters` and `/developer-toolkit` (with their tab query
   parameters) go to the matching tool on `/tools`; `/prompt-studio` goes to
   Home; `/model-playground` goes to the AI providers section of Settings.
@@ -231,8 +232,10 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   header links to Project Init and Projects.
 - Remove the Prompt Studio and Model Playground pages, and every link to them
   from kept features: the Prompts section of the project detail page
-  (`/projects/[id]`) and the prompt count link in the Agent Sessions detail
-  (its E2E assertion is updated). The read-only MCP prompts tools
+  (`/projects/[id]`), the prompt count link in the Agent Sessions detail
+  (its E2E assertion is updated), the `prompt_studio` pin metadata, the
+  prompt count badge on project cards, and the Project AI "Add an API key in
+  Model Playground" link, which now points to `/settings#ai-providers`. The read-only MCP prompts tools
   (`forge_list_prompts`, `forge_get_prompt`) are removed in the same
   milestone, so agents do not read prompts the user can no longer see or
   manage. That removal covers, in `backend/app/mcp/server.py`, the module
@@ -258,7 +261,8 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
 - Nav reaches its final five entries: Documents and Knowledge leave it, and
   `/documents` and `/knowledge` redirect into the Notes space, carrying
   `?open=<id>` (opens that document) and `?project_id=` (sets the Project chip).
-- Project filter chips on Secrets and Notes; Project field on save.
+- Extend the existing `ProjectPicker` filter (already on Secrets, Notes and
+  Documents) to the unified list, with a "Manage projects" link.
 - Workbench pins: remove the `documents` section pin, map saved `documents`
   pins to `notes` (deduplicated), and update the catalog test.
 
@@ -268,7 +272,8 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   is held and not inserted into the editor until the user chooses, so it is
   never autosaved and never enters document history. "Move to vault" saves it
   as a secret and inserts the secret's name in its place; "Keep as text"
-  inserts the pasted text; dismissing the chip counts as "Keep as text". The
+  inserts the pasted text; Esc or leaving the editor cancels the paste and
+  inserts nothing, and autosave pauses while the chip is pending. The
   choice is not remembered: each secret-shaped paste asks again. The chip has
   an editable name field prefilled from the detected kind (for example
   `postgres-url`). When the paste mixes a secret with other text, only the
@@ -280,6 +285,160 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   demo data". README GIF of the paste flow, and a README note on the
   plain-HTTP default with the risk stated for secrets on a shared LAN.
 
+## UI specification (design review)
+
+All new surfaces are Operate surfaces under DESIGN.md: Geist for UI, Geist
+Mono (`{typography.mono}`, ligatures off) for detected values, borders instead
+of shadows, one `{colors.primary}` button per view, sizes from the nine-step
+ramp and gaps from `{spacing}`. No new tokens; any departure needs the owner's
+sign-off.
+
+### Home
+Layout, desktop (main column max 45rem, left-aligned under `.heading-page`
+"Home"):
+```
+ IDLE                                   ACTIVE (input present)
+ ┌ Home ────────────────────────┐       ┌ Home ────────────────────────┐
+ │ [ Paste a token, JSON, cron, │       │ [ eyJhbGciOi…            ✕ ] │
+ │   connection string… ]       │       │ 🔒 Pasted input stays local · │
+ │ [JWT] [cron] [JSON] [base64] │       │    Clear to search           │
+ │                              │       │ ┌ JWT · HS256  exp in 2 days ┐│
+ │ PINNED TOOLS        Edit pins│       │ │ header / payload (mono)    ││
+ │ [Secrets][Notes][JWT][JSON]… │       │ │ [Open in JWT tool] [Copy   ││
+ │ RECENT TOOLS                 │       │ │  payload] [Save as secret] ││
+ │ JWT · JSON · Cron · …        │       │ └────────────────────────────┘│
+ │ RECENT NOTES      All notes →│       │  Base64 · 3 segments    Show │
+ │ row · row · row · row · row  │       │  Plain text             Show │
+ └──────────────────────────────┘       │ Matching tools (typed only)  │
+                                        └──────────────────────────────┘
+```
+- The box is a multi-line `input`-styled textarea, 1px `{colors.border}`,
+  `{rounded.lg}`, min height 5 lines, 16px text below `md` (iOS floor).
+  Placeholder: "Paste a token, JSON, cron, connection string…".
+- Idle shows the box, the four example chips (X8), then Pinned tools, Recent
+  tools (5 shown of up to 8) and Recent notes (5 rows, "All notes →").
+  Section labels use `.label-structural`.
+- Active input hides the three sections and shows the detected panel, then up
+  to two alternate candidates, then matching tool names (typed, ungated input
+  only). Clearing the box (✕, or Esc on Home) returns to Idle.
+- Detected panel: bordered `{colors.surface}` block, no shadow. Header row:
+  kind label and one fact (`StatusBadge`-style, info tone). Body: the answer
+  in Geist Mono on `{colors.surface-muted}`, max height 20rem, scrolls inside.
+  Action row: the kind's primary action as the one primary button, then
+  outline buttons; storage actions ("Save as secret", "Save as note") always
+  last and never primary.
+- Per-kind actions live in the tool registry as `{primary, secondary[],
+  storage[]}`. Enter runs the focused row's primary action; a storage action
+  never runs on a bare Enter.
+- Alternate candidates: one 40px `data-row` each (kind label, one-line
+  preview, "Show"). "Show" swaps it with the expanded one without re-running
+  `detect()`. Tie-break inside the strict tier: the listed order is the rank,
+  and a bare integer ranks as a Unix timestamp before a JSON number.
+- Sensitive fields in an answer (the password in a connection string, PEM
+  bodies, `.env` values, JWT signature) render masked with a per-field
+  "Reveal" control; masking follows a `sensitiveFields` rule per kind.
+- Gated indicator: while the field is gated (pasted or sensitive input), a
+  `data-meta` line under the box shows a lock icon and "Pasted input stays
+  local · Clear to search".
+- Ctrl+K on Home focuses and selects the inline box; elsewhere it opens the
+  overlay. One focus model for both: Up/Down move between rows (detected panel
+  first, then alternates, then tools), Tab moves into a row's actions, Enter
+  runs the focused row's primary action, Esc clears on Home and closes the
+  overlay elsewhere.
+- Pinned tools: compact outline chips in one wrapping row. Reorder works only
+  when a pin's drag handle has focus (Alt+Up/Down) or by drag, so it never
+  conflicts with list navigation; each move is announced through an
+  `aria-live="polite"` region ("Moved JWT to position 2"). A failed save rolls
+  the order back and shows an error toast.
+- Motion: the detected panel appears with the existing 120ms fade
+  (`--easing-out`); no new authored moment; `prefers-reduced-motion` sets it to
+  0.
+
+### Home states
+| Element | Loading | Empty | Error | Success | Partial |
+|---|---|---|---|---|---|
+| Detected panel | detection is synchronous; debounced 150ms while typing, immediate on paste | Idle layout | invalid input of a recognised kind (bad JSON, bad cron field, malformed JWT segment) shows the kind label and the parse error with its position in `{colors.error}` | answer + actions | input over 200 KB: answer truncated with "Open in tool to see everything"; no prettify above the cap |
+| No match | — | "No format recognised" in `data-meta`; typed, ungated input falls through to tool names | — | — | — |
+| Save as secret (Home) | button shows a spinner, box disabled | — | vault locked → unlock prompt keeps the value in memory only; duplicate name → inline error under the name field | toast "Saved to Secrets" with "View", box clears | — |
+| Pinned tools | 1 skeleton row of chips | "Pin tools you use" with "Edit pins" | inline `ErrorState` with retry | chips | — |
+| Recent tools | none (local) | section hidden | — | names | — |
+| Recent notes | 5 skeleton rows | section hidden | inline `ErrorState` with retry | rows | — |
+
+Save as secret from Home opens an inline name field under the action row,
+prefilled from the kind (for example `jwt-token`); Enter saves.
+
+### Tools page
+- `.heading-page` "Tools", a `SearchField` filter, then single-select category
+  chips (All, Format, Encode, Crypto, Generate, Files); the chip and the text
+  filter combine (AND).
+- One `DataList`: each row is a 40px `data-row` with a 14px lucide icon, name
+  (`data-primary`) and one-line description (`data-meta`). Filtered-empty
+  state: "No tool matches" with "Clear filters".
+- Each registry entry carries `focusTarget` (`text`, `file`, or `options`).
+  Only `text` tools accept the sessionStorage hand-off; file tools focus their
+  drop zone, generators their first option.
+- Arriving through a redirect from `/converters` or `/developer-toolkit`
+  shows a one-time toast naming the new location.
+
+### Notes space (M2)
+- Type is a segmented control (All / Notes / Docs), separate from the filter
+  chips (tags, Project). Board view is a view toggle (List / Board) at the
+  right of the toolbar, not a chip.
+- Choosing Board sets type to Notes and disables All and Docs with a tooltip
+  "Board view shows notes only"; leaving Board restores the previous type.
+- Row anatomy: 40px `data-row`, a 14px type icon (sticky note or document),
+  title (`data-primary`; untitled notes use their first line), tags and
+  project as `data-meta`, updated time right-aligned with tabular numbers.
+- Loading renders skeleton rows until both notes and documents arrive, then
+  one stable sort by updated time. Empty: "No notes yet" with "New note" and
+  "New document". Filtered-empty: "Nothing matches these filters" with "Clear
+  filters".
+- The Project filter reuses the existing `ProjectPicker` (already seeded from
+  `?project_id=`); what is new is that one picker filters the unified list. It
+  ends with a "Manage projects" link to `/projects`.
+
+### Navigation and Settings
+- The utility corner (Trash, Settings) is pinned to the bottom of the 240px
+  sidebar; below `md` the sidebar is the existing drawer (I3).
+- Interim M1 nav shows Documents and Knowledge indented under Notes in muted
+  text, so the M2 shape is visible.
+- After the M1 upgrade, Home shows a one-time dismissible notice: "Converter
+  and Developer Toolkit are now Tools. Documents and Knowledge join Notes in
+  the next release."
+- Settings keeps its existing cards (Appearance, Master password, Backup,
+  Agent timeline retention, About) and adds AI providers (M1), a Projects link
+  to `/projects` (M1) and Demo data (M3). Each card gets a stable anchor
+  (`#appearance`, `#master-password`, `#backup`, `#retention`, `#about`,
+  `#ai-providers`, `#projects`, `#demo-data`). `/model-playground` redirects to
+  `/settings#ai-providers`, and the Project AI "add an API key" link
+  (`frontend/features/projects/project-ai-config.tsx`) points there too.
+
+### Storage routing UI (M3)
+- Held-paste chip: a popover anchored at the caret (`{rounded.lg}`, overlay
+  shadow allowed), with an inert placeholder token in the text where the paste
+  will go. Info tone; content: detected kind, editable name field, "Move to
+  vault" (primary) and "Keep as text".
+- While a chip is pending, autosave is paused for that editor. Esc, typing
+  elsewhere or switching notes cancels the paste (nothing is inserted). A
+  vault error keeps the paste held and shows the error inline.
+- `.env` review table: columns include (checkbox), key (editable), value
+  (masked, "Reveal"), status (New / Exists → Overwrite or Skip). Confirm
+  button "Import N secrets"; afterwards a summary toast with counts.
+- Demo data: "Load demo data" is a secondary button beside the example chips
+  on an empty instance; demo items show a `demo` tag badge; "Remove demo data"
+  asks for confirmation with the count (`ConfirmDialog`, 24rem tier).
+
+### Responsive and accessibility
+- Below `md` (375px): Home is one column with page padding 16px; the box is
+  full width; example chips and pinned chips wrap; the detected panel's action
+  row wraps with the primary button first; every control is at least 44×44px.
+  Tools category chips scroll horizontally in one row. The Notes toolbar
+  stacks: segmented control, then filters, then the view toggle.
+- The detected panel is a `region` labelled "Detected: <kind>"; a polite live
+  region announces the kind once per detection. The box has a visible label
+  ("Paste or type") for screen readers via `aria-label`, plus the placeholder.
+- Contrast and focus follow DESIGN.md (AA in both themes, 2px `--ring`).
+
 ## Open Questions
 
 - **Project Init placement.** The owner removed Prompt Studio and Model
@@ -289,8 +448,6 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   unreachable from the UI. Should a later migration drop them? Playground run
   rows are not part of this question: Project AI depends on them. To settle
   in eng review.
-- **Candidate presentation.** The ranking rule is fixed (see M1); how the
-  collapsed candidates look is left to design review.
 
 ## Success Criteria
 
@@ -541,6 +698,12 @@ No blocking findings remain. The 13 open minor finding(s) below are recorded for
 - X9: Open minors closed: sessionStorage hand-off cleared on lock, after 60 s and on non-target navigation (unit test); Move to vault has an editable prefilled name, moves only the detected span, and sends multi-secret or `.env` pastes to the review table; demo data offered only on an empty instance, tagged `demo`, removable in Settings; Board view shows a "Docs are hidden" hint; README states the plain-HTTP risk; success criteria cite the measured suite and a timed walkthrough.
 - X10: `/search` stays as an unlisted page, reached only through "View all results" on a typed, ungated palette query (closes R3-11). Verify: E2E that a pasted query shows no "View all results" link and a typed query does.
 <!-- /autoplan-accepted:ceo -->
+
+<!-- autoplan-accepted:design -->
+- D1: The "UI specification (design review)" section is part of the plan: Home idle/active layouts, detected-panel anatomy, per-kind `{primary, secondary[], storage[]}` actions with storage never primary or on bare Enter, alternate-candidate rows with the integer→timestamp tie-break, `sensitiveFields` masking with Reveal, the gated indicator, Ctrl+K focus on Home, one keyboard model, handle-scoped pin reorder with aria-live and rollback, the Home states table, the Save-as-secret inline name flow, Tools page anatomy with `focusTarget`, the Notes type segment / filter chips / Board toggle split, Settings anchors, the held-paste popover (Esc cancels, autosave paused), the `.env` review table, demo-data UI, and the 375px and accessibility rules. Verify: (a) unit tests for the per-kind action table (no storage action is primary), the tie-break and `sensitiveFields` masking; (b) E2E: paste JWT → panel shows kind label and primary button, Enter opens the tool; pasted input shows the gated line; invalid JSON shows its error position; a 300 KB paste shows the truncation notice; (c) E2E: Board view disables All/Docs and restores the prior type on exit; (d) E2E at 375px: Home, Tools and Notes have no horizontal page scroll and controls are ≥44px; (e) E2E: Esc on a held paste inserts nothing and the note is not autosaved; (f) axe check on Home, Tools and Notes with no serious violations.
+- D2: Redirect arrivals from `/converters` and `/developer-toolkit` show a one-time toast; Home shows a one-time upgrade notice after M1. Verify: E2E for both, shown once.
+- D3: Links into removed features are removed or repointed: `prompt_studio` pin metadata, the project-card prompt count badge, and the Project AI API-key link (→ `/settings#ai-providers`). Verify: a test that no rendered href targets `/prompt-studio` or `/model-playground`.
+<!-- /autoplan-accepted:design -->
 ## Review record
 
 ### CEO review (autoplan, SELECTIVE EXPANSION) — Step 0
@@ -750,3 +913,80 @@ REALITY: recall pass recall unchanged: no search ranking or query-plan change; o
 | Taste | T-CEO-1..6 + Project Init |
 | User challenges | none (single voice) |
 | Reality rows | 8/8, unverified 0 |
+
+<!-- autoplan-baseline-edits:design {"sourceSha256":"d018555e3e3be19c9b2e33f4bdefd7dc8ee2fd9a658f1d97b1b897ba4e44fb0e","replacements":[{"oldText":"Wireframe: projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-sketch-20261208-201806.png","newText":"Wireframe: /root/.gstack/projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-sketch-20261208-201806.png (state root; the UI specification section below supersedes it where they differ)"},{"oldText":"- Interim nav: Home, Secrets, Notes, Documents, Knowledge, Tools, Agents, plus\n  the Trash/Settings utility corner. Documents and Knowledge keep their pages\n  and URLs until M2 replaces them, so every item stays reachable after M1.","newText":"- Interim nav: Home, Secrets, Notes, Documents, Knowledge, Tools, Agents, plus\n  the Trash/Settings utility corner. Documents and Knowledge keep their pages\n  and URLs until M2 replaces them, so every item stays reachable after M1.\n  They show indented under Notes in muted text."},{"oldText":"  (`/projects/[id]`) and the prompt count link in the Agent Sessions detail\n  (its E2E assertion is updated).","newText":"  (`/projects/[id]`), the prompt count link in the Agent Sessions detail\n  (its E2E assertion is updated), the `prompt_studio` pin metadata, the\n  prompt count badge on project cards, and the Project AI \"Add an API key in\n  Model Playground\" link, which now points to `/settings#ai-providers`."},{"oldText":"- Project filter chips on Secrets and Notes; Project field on save.","newText":"- Extend the existing `ProjectPicker` filter (already on Secrets, Notes and\n  Documents) to the unified list, with a \"Manage projects\" link."},{"oldText":"  inserts the pasted text; dismissing the chip counts as \"Keep as text\". The","newText":"  inserts the pasted text; Esc or leaving the editor cancels the paste and\n  inserts nothing, and autosave pauses while the chip is pending. The"},{"oldText":"- **Candidate presentation.** The ranking rule is fixed (see M1); how the\n  collapsed candidates look is left to design review.\n","newText":""},{"oldText":"## Open Questions\n","newText":"## UI specification (design review)\n\nAll new surfaces are Operate surfaces under DESIGN.md: Geist for UI, Geist\nMono (`{typography.mono}`, ligatures off) for detected values, borders instead\nof shadows, one `{colors.primary}` button per view, sizes from the nine-step\nramp and gaps from `{spacing}`. No new tokens; any departure needs the owner's\nsign-off.\n\n### Home\nLayout, desktop (main column max 45rem, left-aligned under `.heading-page`\n\"Home\"):\n```\n IDLE                                   ACTIVE (input present)\n ┌ Home ────────────────────────┐       ┌ Home ────────────────────────┐\n │ [ Paste a token, JSON, cron, │       │ [ eyJhbGciOi…            ✕ ] │\n │   connection string… ]       │       │ 🔒 Pasted input stays local · │\n │ [JWT] [cron] [JSON] [base64] │       │    Clear to search           │\n │                              │       │ ┌ JWT · HS256  exp in 2 days ┐│\n │ PINNED TOOLS        Edit pins│       │ │ header / payload (mono)    ││\n │ [Secrets][Notes][JWT][JSON]… │       │ │ [Open in JWT tool] [Copy   ││\n │ RECENT TOOLS                 │       │ │  payload] [Save as secret] ││\n │ JWT · JSON · Cron · …        │       │ └────────────────────────────┘│\n │ RECENT NOTES      All notes →│       │  Base64 · 3 segments    Show │\n │ row · row · row · row · row  │       │  Plain text             Show │\n └──────────────────────────────┘       │ Matching tools (typed only)  │\n                                        └──────────────────────────────┘\n```\n- The box is a multi-line `input`-styled textarea, 1px `{colors.border}`,\n  `{rounded.lg}`, min height 5 lines, 16px text below `md` (iOS floor).\n  Placeholder: \"Paste a token, JSON, cron, connection string…\".\n- Idle shows the box, the four example chips (X8), then Pinned tools, Recent\n  tools (5 shown of up to 8) and Recent notes (5 rows, \"All notes →\").\n  Section labels use `.label-structural`.\n- Active input hides the three sections and shows the detected panel, then up\n  to two alternate candidates, then matching tool names (typed, ungated input\n  only). Clearing the box (✕, or Esc on Home) returns to Idle.\n- Detected panel: bordered `{colors.surface}` block, no shadow. Header row:\n  kind label and one fact (`StatusBadge`-style, info tone). Body: the answer\n  in Geist Mono on `{colors.surface-muted}`, max height 20rem, scrolls inside.\n  Action row: the kind's primary action as the one primary button, then\n  outline buttons; storage actions (\"Save as secret\", \"Save as note\") always\n  last and never primary.\n- Per-kind actions live in the tool registry as `{primary, secondary[],\n  storage[]}`. Enter runs the focused row's primary action; a storage action\n  never runs on a bare Enter.\n- Alternate candidates: one 40px `data-row` each (kind label, one-line\n  preview, \"Show\"). \"Show\" swaps it with the expanded one without re-running\n  `detect()`. Tie-break inside the strict tier: the listed order is the rank,\n  and a bare integer ranks as a Unix timestamp before a JSON number.\n- Sensitive fields in an answer (the password in a connection string, PEM\n  bodies, `.env` values, JWT signature) render masked with a per-field\n  \"Reveal\" control; masking follows a `sensitiveFields` rule per kind.\n- Gated indicator: while the field is gated (pasted or sensitive input), a\n  `data-meta` line under the box shows a lock icon and \"Pasted input stays\n  local · Clear to search\".\n- Ctrl+K on Home focuses and selects the inline box; elsewhere it opens the\n  overlay. One focus model for both: Up/Down move between rows (detected panel\n  first, then alternates, then tools), Tab moves into a row's actions, Enter\n  runs the focused row's primary action, Esc clears on Home and closes the\n  overlay elsewhere.\n- Pinned tools: compact outline chips in one wrapping row. Reorder works only\n  when a pin's drag handle has focus (Alt+Up/Down) or by drag, so it never\n  conflicts with list navigation; each move is announced through an\n  `aria-live=\"polite\"` region (\"Moved JWT to position 2\"). A failed save rolls\n  the order back and shows an error toast.\n- Motion: the detected panel appears with the existing 120ms fade\n  (`--easing-out`); no new authored moment; `prefers-reduced-motion` sets it to\n  0.\n\n### Home states\n| Element | Loading | Empty | Error | Success | Partial |\n|---|---|---|---|---|---|\n| Detected panel | detection is synchronous; debounced 150ms while typing, immediate on paste | Idle layout | invalid input of a recognised kind (bad JSON, bad cron field, malformed JWT segment) shows the kind label and the parse error with its position in `{colors.error}` | answer + actions | input over 200 KB: answer truncated with \"Open in tool to see everything\"; no prettify above the cap |\n| No match | — | \"No format recognised\" in `data-meta`; typed, ungated input falls through to tool names | — | — | — |\n| Save as secret (Home) | button shows a spinner, box disabled | — | vault locked → unlock prompt keeps the value in memory only; duplicate name → inline error under the name field | toast \"Saved to Secrets\" with \"View\", box clears | — |\n| Pinned tools | 1 skeleton row of chips | \"Pin tools you use\" with \"Edit pins\" | inline `ErrorState` with retry | chips | — |\n| Recent tools | none (local) | section hidden | — | names | — |\n| Recent notes | 5 skeleton rows | section hidden | inline `ErrorState` with retry | rows | — |\n\nSave as secret from Home opens an inline name field under the action row,\nprefilled from the kind (for example `jwt-token`); Enter saves.\n\n### Tools page\n- `.heading-page` \"Tools\", a `SearchField` filter, then single-select category\n  chips (All, Format, Encode, Crypto, Generate, Files); the chip and the text\n  filter combine (AND).\n- One `DataList`: each row is a 40px `data-row` with a 14px lucide icon, name\n  (`data-primary`) and one-line description (`data-meta`). Filtered-empty\n  state: \"No tool matches\" with \"Clear filters\".\n- Each registry entry carries `focusTarget` (`text`, `file`, or `options`).\n  Only `text` tools accept the sessionStorage hand-off; file tools focus their\n  drop zone, generators their first option.\n- Arriving through a redirect from `/converters` or `/developer-toolkit`\n  shows a one-time toast naming the new location.\n\n### Notes space (M2)\n- Type is a segmented control (All / Notes / Docs), separate from the filter\n  chips (tags, Project). Board view is a view toggle (List / Board) at the\n  right of the toolbar, not a chip.\n- Choosing Board sets type to Notes and disables All and Docs with a tooltip\n  \"Board view shows notes only\"; leaving Board restores the previous type.\n- Row anatomy: 40px `data-row`, a 14px type icon (sticky note or document),\n  title (`data-primary`; untitled notes use their first line), tags and\n  project as `data-meta`, updated time right-aligned with tabular numbers.\n- Loading renders skeleton rows until both notes and documents arrive, then\n  one stable sort by updated time. Empty: \"No notes yet\" with \"New note\" and\n  \"New document\". Filtered-empty: \"Nothing matches these filters\" with \"Clear\n  filters\".\n- The Project filter reuses the existing `ProjectPicker` (already seeded from\n  `?project_id=`); what is new is that one picker filters the unified list. It\n  ends with a \"Manage projects\" link to `/projects`.\n\n### Navigation and Settings\n- The utility corner (Trash, Settings) is pinned to the bottom of the 240px\n  sidebar; below `md` the sidebar is the existing drawer (I3).\n- Interim M1 nav shows Documents and Knowledge indented under Notes in muted\n  text, so the M2 shape is visible.\n- After the M1 upgrade, Home shows a one-time dismissible notice: \"Converter\n  and Developer Toolkit are now Tools. Documents and Knowledge join Notes in\n  the next release.\"\n- Settings keeps its existing cards (Appearance, Master password, Backup,\n  Agent timeline retention, About) and adds AI providers (M1), a Projects link\n  to `/projects` (M1) and Demo data (M3). Each card gets a stable anchor\n  (`#appearance`, `#master-password`, `#backup`, `#retention`, `#about`,\n  `#ai-providers`, `#projects`, `#demo-data`). `/model-playground` redirects to\n  `/settings#ai-providers`, and the Project AI \"add an API key\" link\n  (`frontend/features/projects/project-ai-config.tsx`) points there too.\n\n### Storage routing UI (M3)\n- Held-paste chip: a popover anchored at the caret (`{rounded.lg}`, overlay\n  shadow allowed), with an inert placeholder token in the text where the paste\n  will go. Info tone; content: detected kind, editable name field, \"Move to\n  vault\" (primary) and \"Keep as text\".\n- While a chip is pending, autosave is paused for that editor. Esc, typing\n  elsewhere or switching notes cancels the paste (nothing is inserted). A\n  vault error keeps the paste held and shows the error inline.\n- `.env` review table: columns include (checkbox), key (editable), value\n  (masked, \"Reveal\"), status (New / Exists → Overwrite or Skip). Confirm\n  button \"Import N secrets\"; afterwards a summary toast with counts.\n- Demo data: \"Load demo data\" is a secondary button beside the example chips\n  on an empty instance; demo items show a `demo` tag badge; \"Remove demo data\"\n  asks for confirmation with the count (`ConfirmDialog`, 24rem tier).\n\n### Responsive and accessibility\n- Below `md` (375px): Home is one column with page padding 16px; the box is\n  full width; example chips and pinned chips wrap; the detected panel's action\n  row wraps with the primary button first; every control is at least 44×44px.\n  Tools category chips scroll horizontally in one row. The Notes toolbar\n  stacks: segmented control, then filters, then the view toggle.\n- The detected panel is a `region` labelled \"Detected: <kind>\"; a polite live\n  region announces the kind once per detection. The box has a visible label\n  (\"Paste or type\") for screen readers via `aria-label`, plus the placeholder.\n- Contrast and focus follow DESIGN.md (AA in both themes, 2px `--ring`).\n\n## Open Questions\n"}]} -->
+
+<!-- autoplan-accepted:design -->
+- D1: The "UI specification (design review)" section is part of the plan: Home idle/active layouts, detected-panel anatomy, per-kind `{primary, secondary[], storage[]}` actions with storage never primary or on bare Enter, alternate-candidate rows with the integer→timestamp tie-break, `sensitiveFields` masking with Reveal, the gated indicator, Ctrl+K focus on Home, one keyboard model, handle-scoped pin reorder with aria-live and rollback, the Home states table, the Save-as-secret inline name flow, Tools page anatomy with `focusTarget`, the Notes type segment / filter chips / Board toggle split, Settings anchors, the held-paste popover (Esc cancels, autosave paused), the `.env` review table, demo-data UI, and the 375px and accessibility rules. Verify: (a) unit tests for the per-kind action table (no storage action is primary), the tie-break and `sensitiveFields` masking; (b) E2E: paste JWT → panel shows kind label and primary button, Enter opens the tool; pasted input shows the gated line; invalid JSON shows its error position; a 300 KB paste shows the truncation notice; (c) E2E: Board view disables All/Docs and restores the prior type on exit; (d) E2E at 375px: Home, Tools and Notes have no horizontal page scroll and controls are ≥44px; (e) E2E: Esc on a held paste inserts nothing and the note is not autosaved; (f) axe check on Home, Tools and Notes with no serious violations.
+- D2: Redirect arrivals from `/converters` and `/developer-toolkit` show a one-time toast; Home shows a one-time upgrade notice after M1. Verify: E2E for both, shown once.
+- D3: Links into removed features are removed or repointed: `prompt_studio` pin metadata, the project-card prompt count badge, and the Project AI API-key link (→ `/settings#ai-providers`). Verify: a test that no rendered href targets `/prompt-studio` or `/model-playground`.
+<!-- /autoplan-accepted:design -->
+
+### Design phase (autoplan)
+- Step 0: initial design completeness 4/10. The plan named every surface's contents and data flow but almost none of its layout, states or controls; a 10 has idle/active Home layouts, a states table, per-surface component anatomy, keyboard and 375px rules, all in DESIGN.md tokens. DESIGN.md exists (spec format); all decisions are calibrated against it. Reused: `DataList`/`DataListRow`, `SearchField`, `StatusBadge`, `ErrorState`, `ConfirmDialog`, `ProjectPicker`, `PageHeader`, the existing pin picker, cmdk palette, sonner toasts, `copyText`.
+- Mockups: the designer binary is installed but has no image API key (`No image API key found (OpenAI or Gemini)`), so no mockups; the review is text-only with ASCII layouts. TASTE T-DES-4.
+- Voices: native design subagent completed (INPUT design 263bfef0…), 33 findings (4 critical, 15 high, 14 medium). Outside voice unavailable (Codex not installed) `[subagent-only]`.
+
+```
+DESIGN OUTSIDE VOICES — LITMUS SCORECARD [subagent-only]:
+  Check                                    Claude   Codex  Consensus
+  1. Brand unmistakable in first screen?   weak     N/A    N/A
+  2. One strong visual anchor?             yes(box) N/A    N/A
+  3. Scannable by headlines only?          NOT SPEC N/A    N/A
+  4. Each section has one job?             yes      N/A    N/A
+  5. Cards actually necessary?             no cards N/A    N/A
+  6. Motion improves hierarchy?            NOT SPEC N/A    N/A
+  7. Premium without decorative shadows?   yes      N/A    N/A
+  Hard rejections triggered:               none     N/A    N/A
+```
+Classifier: OPERATE (app UI) on every new surface.
+
+| Pass | Before | After | Findings and decisions |
+|---|---|---|---|
+| 1 Information architecture | 4 | 8 | H1 idle/active layouts, H2 action priority, H3 Ctrl+K on Home, A6 counts, A7 utility corner, J4 project link: all accepted (P5). Remaining: no mockup confirms the visual weight of box vs panel. |
+| 2 Interaction states | 2 | 8 | S1 detected states, S2 gated indicator, S3 Save-as-secret flow, S4 Home sections, S6 `.env` table, S7 Notes list, S8 demo data: accepted (P1). |
+| 3 Journey | 5 | 8 | J1 placeholder promise + chips; J2 upgrade notice and redirect toast; J3 interim nav indent (TASTE T-DES-2). Storyboard below. |
+| 4 AI slop | 6 | 8 | No hard rejection; Operate rules hold (no cards, no gradients, one accent). P1 component anatomy and P4 `focusTarget` replace generic "chips/list" wording. Capped at 8 without mockups. |
+| 5 Design system | 5 | 9 | A8 token mapping added; Settings anchors match the existing cards (Appearance, Master password, Backup, retention, About). No new token. |
+| 6 Responsive & a11y | 2 | 8 | 375px rules, 44px targets, live regions, labelled box, A3 reorder scoping, A4 masking. |
+| 7 Decisions | — | — | 18 resolved in the plan; 4 taste items to the gate (below). |
+
+Journey storyboard:
+| Step | User does | User feels | Plan specifies |
+|---|---|---|---|
+| 1 | Lands on Home (recruiter, first run) | "what is this?" | placeholder promise + four example chips |
+| 2 | Clicks the JWT chip | "oh, it decodes" | panel fades in 120ms with kind label and answer |
+| 3 | Pastes own connection string | wary | password masked, gated line "stays local" |
+| 4 | Save as secret | reassured | inline name, toast "Saved to Secrets · View" |
+| 5 | Opens Tools (owner after upgrade) | "where did Converter go?" | one-time notice + redirect toast |
+| 6 | Notes, Board view | "where are my docs?" | disabled All/Docs with tooltip |
+
+Taste decisions for the gate:
+- T-DES-1: Esc on the held paste cancels (inserts nothing) instead of the office-hours rule "dismissing counts as Keep as text". Safer for secrets; reverses an earlier wording.
+- T-DES-2: interim M1 nav shows Documents and Knowledge indented under Notes.
+- T-DES-3: sensitive fields in the Home answer are masked by default (one extra click to see a password).
+- T-DES-4: visual direction is unapproved because mockups could not be generated; run `/design-shotgun` once an image key is set, or accept the ASCII layouts.
+
+NOT in scope (design): mockups and a visual comparison board (no image key); dark-theme-specific treatments beyond DESIGN.md parity; a Home customise mode; note-to-document promotion UI; motion beyond the existing 120ms fade.
+
+Unresolved: none beyond the four taste items above (decided provisionally, confirmed at the gate).
+
+```
+  DESIGN PLAN REVIEW — COMPLETION SUMMARY
+  System Audit         | DESIGN.md present (spec format); UI scope: Home, Tools, Notes, Settings, editors
+  Step 0               | 4/10; all 7 passes
+  Pass 1  (Info Arch)  | 4/10 → 8/10
+  Pass 2  (States)     | 2/10 → 8/10
+  Pass 3  (Journey)    | 5/10 → 8/10
+  Pass 4  (AI Slop)    | 6/10 → 8/10
+  Pass 5  (Design Sys) | 5/10 → 9/10
+  Pass 6  (Responsive) | 2/10 → 8/10
+  Pass 7  (Decisions)  | 18 resolved, 4 to gate
+  NOT in scope         | written (5 items)
+  What already exists  | written
+  TODOS.md updates     | 0 (mockups tracked as T-DES-4)
+  Approved Mockups     | 0 generated (no image key), 0 approved
+  Decisions made       | 18 added to plan
+  Decisions deferred   | 4 (taste, to gate)
+  Overall design score | 2/10 → 8/10
+```
