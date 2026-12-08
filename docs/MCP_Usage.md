@@ -254,6 +254,6 @@ slot frees up. Deletes that fail for another reason (not found, no
 `confirm: true`, missing scope) don't count. The limit is there so a steered
 agent can't empty a project in one burst; for a project-bound token the
 first refusal in each minute is also recorded on the timeline
-(`delete_refused`, naming the item). Either way, prefer `forge_update_note`/
-`forge_update_document` with `archived: true` if you want to hide something
-reversibly instead.
+(`delete_refused`, naming the item). Either way, to hide a note reversibly
+instead, prefer `forge_update_note` with `archived: true` (documents have no
+archive flag).

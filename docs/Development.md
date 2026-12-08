@@ -3,7 +3,8 @@
 ## Prerequisites
 
 - Python 3.12+
-- Node.js 20+
+- Node.js 20+ (22.18+ to run the frontend unit tests, `npm test`; see
+  [Contributing.md](Contributing.md))
 - `ffmpeg` on your PATH (audio transcription in Ingest)
 
 ## Backend
