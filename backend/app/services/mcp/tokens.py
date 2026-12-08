@@ -6,7 +6,7 @@ from datetime import timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from app.core.errors import AppError, NotFoundError
+from app.core.errors import AppError, ForbiddenError, NotFoundError
 from app.core.security import generate_mcp_token, hash_mcp_token
 from app.models.base import utcnow
 from app.models.mcp_token import McpToken
@@ -48,8 +48,27 @@ def _serialize_scopes(scopes: list[str]) -> str:
     return ",".join(sorted(set(scopes)))
 
 
+# Where a person creates, lists and revokes tokens; named in every refusal
+# the bootstrap token gets (api/routes/mcp_tokens.py).
+SETTINGS_PATH = "Settings → Claude / MCP access"
+
+
+class BootstrapClosedError(ForbiddenError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Forge already has an MCP token, so the bootstrap token can't create another; "
+            f"create tokens while signed in to Forge ({SETTINGS_PATH})"
+        )
+        self.code = "bootstrap_closed"
+
+
 async def issue(
-    session: AsyncSession, *, name: str, scopes: list[str], project_id: str | None = None
+    session: AsyncSession,
+    *,
+    name: str,
+    scopes: list[str],
+    project_id: str | None = None,
+    only_if_first: bool = False,
 ) -> tuple[McpToken, str]:
     """Creates a persistent token row and returns (row, raw_token). The raw
     value is never stored - the caller (POST /api/mcp/tokens) must return it
@@ -58,7 +77,10 @@ async def issue(
     ``project_id`` makes a project-bound token (Agent Sessions v1, "How a
     session's project is fixed"); the project must exist. ``forge:secrets``
     is only granted to project-bound tokens, so an unbound token can never
-    reach the agent-secret tools."""
+    reach the agent-secret tools.
+
+    ``only_if_first`` is the bootstrap token's path: it raises
+    BootstrapClosedError if any token row (revoked ones too) exists."""
     if "forge:secrets" in scopes and project_id is None:
         raise AppError(
             "forge:secrets can only be granted to a project-bound token",
@@ -73,8 +95,20 @@ async def issue(
     token = McpToken(
         name=name, token_hash=hash_mcp_token(raw), scopes=_serialize_scopes(scopes), project_id=project_id
     )
-    session.add(token)
-    await session.commit()
+    if only_if_first:
+        # The bootstrap token's path: it may create the first token only.
+        # Any row counts, revoked ones too, so setup never "reopens". The
+        # check and the insert share one BEGIN IMMEDIATE so two concurrent
+        # bootstrap requests can't both see an empty table.
+        from app.services.agent_sessions import service as agent_sessions
+
+        async with agent_sessions.write_transaction(session):
+            if (await session.execute(select(McpToken.id).limit(1))).first() is not None:
+                raise BootstrapClosedError()
+            session.add(token)
+    else:
+        session.add(token)
+        await session.commit()
     await session.refresh(token)
     return token, raw
 

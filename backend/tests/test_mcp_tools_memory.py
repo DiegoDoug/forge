@@ -56,6 +56,9 @@ def env():
 
     app, previous = _fresh_app()
     with TestClient(app) as c:
+        # Signed in: the bootstrap token only creates the FIRST token, and
+        # these tests issue one per test. The session cookie provisions them.
+        assert c.post("/api/setup", json={"master_password": "correct horse battery"}).status_code == 200
         yield c
     _restore_env(previous)
 

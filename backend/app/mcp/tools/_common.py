@@ -6,8 +6,11 @@ the calling token's scope context."""
 from __future__ import annotations
 
 import logging
+import math
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import status
 from mcp.server.mcpserver import Context
@@ -161,6 +164,7 @@ async def record_bound_event(
     *,
     ref_type: str | None = None,
     ref_id: str | None = None,
+    ref_title: str | None = None,
 ) -> None:
     """Timeline row for a bound token's tool call; a no-op for an unbound
     token, which records no AgentEvents. The broker opens a BEGIN IMMEDIATE
@@ -174,7 +178,9 @@ async def record_bound_event(
     if scope.project_id is None:
         return
     try:
-        await agent_sessions.record_tool_event(session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id)
+        await agent_sessions.record_tool_event(
+            session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id, ref_title=ref_title
+        )
     except Exception:
         logger.exception(
             "Timeline event %s (%s %s) for token %s was not recorded; the tool call itself succeeded",
@@ -184,3 +190,70 @@ async def record_bound_event(
             scope.token_id,
         )
         await session.rollback()
+
+
+# ---------------------------------------------------------------------------
+# Per-token delete rate limit (TODOS "Per-token delete rate limit for agent
+# deletes", threat-model T19). A sliding window per token id, in memory:
+# Forge runs as one process, and a restart only forgets the last minute.
+# Applies to every MCP token. Every delete goes to the Trash, so the limit
+# bounds how much one token can bin in a burst, not what is lost.
+
+DELETE_LIMIT = 10
+DELETE_WINDOW_SECONDS = 60.0
+_clock = time.monotonic
+# token id -> times of its deletes in the current window
+_recent_deletes: dict[str, deque[float]] = {}
+# token id -> end of the window whose refusal is already on the timeline
+_refusal_recorded_until: dict[str, float] = {}
+
+
+class DeleteRateLimitedError(AppError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(
+            f"Too many deletes: one token can delete {DELETE_LIMIT} notes or documents per minute. "
+            f"Nothing was deleted; try again in {retry_after} seconds",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="delete_rate_limited",
+        )
+
+
+def _claim_delete_slot(token_id: str) -> float:
+    """Claims one of the token's delete slots and returns its timestamp, or
+    raises DeleteRateLimitedError. No await between check and claim, so
+    concurrent calls on the event loop can't both take the last slot."""
+    now = _clock()
+    window = _recent_deletes.setdefault(token_id, deque())
+    while window and now - window[0] >= DELETE_WINDOW_SECONDS:
+        window.popleft()
+    if len(window) >= DELETE_LIMIT:
+        raise DeleteRateLimitedError(max(1, math.ceil(DELETE_WINDOW_SECONDS - (now - window[0]))))
+    window.append(now)
+    return now
+
+
+@asynccontextmanager
+async def rate_limited_delete(
+    session: AsyncSession, scope: McpTokenContext, ref_type: str, ref_id: str, ref_title: str
+) -> AsyncIterator[None]:
+    """Wraps one delete. Refuses it past DELETE_LIMIT per DELETE_WINDOW_SECONDS
+    for the token, putting a bound token's refusal on its timeline once per
+    window (an agent retrying in a loop adds one row, not one per retry). If
+    the block raises, the delete didn't happen and the slot is given back."""
+    try:
+        stamp = _claim_delete_slot(scope.token_id)
+    except DeleteRateLimitedError:
+        now = _clock()
+        if _refusal_recorded_until.get(scope.token_id, 0.0) <= now:
+            _refusal_recorded_until[scope.token_id] = now + DELETE_WINDOW_SECONDS
+            await record_bound_event(
+                session, scope, "delete_refused", ref_type=ref_type, ref_id=ref_id, ref_title=ref_title
+            )
+        raise
+    try:
+        yield
+    except BaseException:
+        # Already gone if the window slid past it during a very slow delete.
+        with suppress(ValueError):
+            _recent_deletes[scope.token_id].remove(stamp)
+        raise

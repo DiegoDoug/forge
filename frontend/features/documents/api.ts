@@ -81,6 +81,7 @@ export function useDocumentMutations() {
       onSuccess: (_data, id) => {
         invalidateList();
         qc.removeQueries({ queryKey: ["documents", id] });
+        qc.invalidateQueries({ queryKey: ["trash"] }); // deletes go to the Trash
       },
     }),
   };

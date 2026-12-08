@@ -57,7 +57,11 @@ Two options, both accessible from **Settings → Backup** in the UI:
   (still encrypted — useless without `FORGE_MASTER_KEY`) and notes. Safe to
   store anywhere; doesn't touch the live database file. Each secret's Agent
   access settings come along but are restored turned off (the bundle carries
-  no projects), and importing ends any live agent grants first.
+  no projects), and importing ends any live agent grants first. Since
+  backup version 2 it also carries your app settings (theme and the agent
+  timeline retention saved in Settings, never the master password), which
+  an import restores; older version 1 files still import and leave the
+  current settings as they are.
 - **Volume-level backup**: snapshot the `forge-data` volume directly
   (`docker run --rm -v forge-data:/data -v $(pwd):/backup alpine tar czf
   /backup/forge-data.tgz /data`) while the backend is stopped, for a
@@ -104,18 +108,18 @@ curl -X POST http://localhost:${FORGE_PORT:-8585}/api/mcp/tokens \
   -d '{"name": "Claude Code", "scopes": ["forge:read"]}'
 ```
 
-The bootstrap token creates unbound tokens only. A project-bound token
-(needed for Agent Sessions and `forge:secrets`) is created while signed in,
-under **Settings → Claude / MCP access**. The bootstrap token can still
-create unbound tokens, which Deny & end session doesn't pause, and list or
-revoke tokens, so keep it out of agents' environments and turn it off as
-below once setup is done.
+The bootstrap token creates the **first** token only, and only an unbound
+one. Once any token exists (revoked ones count), it gets 403
+`bootstrap_closed`; create further tokens, project-bound ones (needed for
+Agent Sessions and `forge:secrets`), and list or revoke tokens while signed
+in, under **Settings → Claude / MCP access**. Keep it out of agents'
+environments and turn it off as below once setup is done.
 
 The response's `token` field is shown exactly once — save it, then point
 Claude Code at it: `claude mcp add --transport http forge https://your-host/mcp --header "Authorization: Bearer <token>"`.
-Once you've provisioned the token(s) you need, set
-`FORGE_MCP_BOOTSTRAP_ENABLED=false` and redeploy — this closes provisioning
-entirely without affecting already-issued persistent tokens. See
+Once you've provisioned that first token, set
+`FORGE_MCP_BOOTSTRAP_ENABLED=false` and redeploy — this closes the bootstrap
+route entirely without affecting already-issued persistent tokens. See
 [Security.md](Security.md#mcp-access-phase-11-off-by-default) for the full
 auth model.
 
@@ -125,7 +129,15 @@ Each Agent Session's timeline (Agent Sessions page) keeps its events for 90
 days by default. Forge deletes older events about a minute after it starts
 and then once an hour; sessions and their grants are kept, so an old
 session's timeline just starts later, with a note saying older events were
-removed. To change it, set in `.env`:
+removed.
+
+Change it in **Settings → Agent timeline retention** (whole days, 0 to
+36500; 0 keeps everything). The value is saved in the database and read on
+every prune, so it takes effect at the next hourly prune with no restart;
+nothing is deleted at the moment you save. A value saved there overrides
+the environment default below; **Use default** clears it.
+
+The default, used until a value is saved in Settings, comes from `.env`:
 
 ```
 FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everything
@@ -133,7 +145,12 @@ FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everythi
 
 A value outside that range, or not a whole number, stops Forge at startup
 with an error naming the variable. Each prune that removes events logs one
-INFO line with the count and the cutoff.
+INFO line with the count and the cutoff. The saved setting is part of the
+Settings backup (version 2), so a restore brings it back; a backup taken
+while the default was in use restores "use the default".
+
+The Trash (every deleted note and document) keeps items
+for a fixed 30 days; that is not configurable.
 
 ## Updating
 
@@ -148,7 +165,8 @@ migration step.
 **Upgrading to the agent write tools.** Project-bound MCP tokens that already
 have `forge:write` can now create, edit and link notes and documents in their
 project and edit its name, description and color; with `forge:delete` they can
-permanently delete notes and documents there, including ones you wrote. Those
+delete notes and documents there, including ones you wrote (deletes go to
+the Trash, where you can restore them for 30 days). Those
 scopes did little on a bound token before, so review your bound tokens under
 **Settings → Claude / MCP access** after upgrading and remove `forge:delete` where an
 agent doesn't need it.

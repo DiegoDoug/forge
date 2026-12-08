@@ -341,6 +341,142 @@ test("Deny & end session pauses the agent until Resume, which starts a new sessi
   await context.close();
 });
 
+test("a paused agent with two sessions has one Paused entry; the older session is under Recent", async () => {
+  await clearQueue();
+  const w = await world();
+  await api("POST", `/api/agent-sessions/${w.sessionId}/end`);
+  const second = await w.agent.tool("forge_start_session", {});
+  assert.notEqual(second.session_id, w.sessionId);
+  const grant = await w.agent.request(w.secret.id, "POST", "two sessions");
+  await api("POST", `/api/agent-sessions/grants/${grant.grant_id}/deny-and-end`);
+
+  const context = await newContext();
+  const page = await openPage(context, "/agent-sessions");
+  const rows = (group) =>
+    page.locator('aside[aria-label="Sessions"]').getByRole("region", { name: group }).getByRole("link", { name: new RegExp(`${w.label}(?!\\d)`) });
+  await rows("Paused").first().waitFor();
+  assert.equal(await rows("Paused").count(), 1, "one Paused entry per paused token");
+  assert.equal(await rows("Paused").first().getAttribute("href"), `/agent-sessions/${second.session_id}`, "the latest session");
+  assert.equal(await rows("Recent").count(), 1, "the older session is under Recent");
+  assert.equal(await rows("Recent").first().getAttribute("href"), `/agent-sessions/${w.sessionId}`);
+  assert.deepEqual(page.errors, []);
+  await api("POST", `/api/agent-sessions/tokens/${w.token.id}/resume`);
+  await context.close();
+});
+
+test("Settings saves the timeline retention, which the session page then shows", async () => {
+  const w = await world();
+  const context = await newContext();
+  const page = await openPage(context, "/settings");
+  const field = page.getByLabel("Keep timeline events for (days)");
+  await page.getByText("Default from FORGE_AGENT_EVENT_RETENTION_DAYS").waitFor();
+  const card = page.locator("form").filter({ has: field });
+
+  await field.fill("7.5");
+  await card.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Enter a whole number of days").waitFor();
+  assert.equal(await field.getAttribute("aria-invalid"), "true");
+
+  await field.fill("7");
+  await card.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Saved here: events older than 7 days are deleted").waitFor();
+  assert.equal((await api("GET", "/api/settings/agent-event-retention")).stored_days, 7);
+  assert.equal((await api("GET", `/api/agent-sessions/${w.sessionId}`)).event_retention_days, 7);
+
+  await card.getByRole("button", { name: "Use default" }).click();
+  await page.getByText("Default from FORGE_AGENT_EVENT_RETENTION_DAYS").waitFor();
+  const back = await api("GET", "/api/settings/agent-event-retention");
+  assert.equal(back.stored_days, null);
+  assert.equal(back.days, back.default_days);
+  assert.equal(await field.inputValue(), String(back.default_days));
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
+test("a note deleted in the browser waits in the Trash: restore it, then delete it forever", async () => {
+  const title = `Trash e2e ${Date.now()}`;
+  // Off to the side: other flows leave notes at the board's origin, on top of it.
+  const note = await api("POST", "/api/notes", { title, content: "restore me", pos_x: 640, pos_y: 360 });
+  const context = await newContext();
+  const page = await openPage(context, "/notes");
+  const card = () => page.locator(`xpath=//input[@value="${title}"]/ancestor::div[contains(@class, "absolute")][1]`);
+  const deleteFromBoard = async () => {
+    await card().getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+    await dialog.getByText("The note moves to the Trash").waitFor();
+    await dialog.getByRole("button", { name: "Move to Trash" }).click();
+    await eventually(async () => (await card().count()) === 0, { message: "the note leaves the board" });
+  };
+
+  await card().waitFor();
+  await deleteFromBoard();
+  assert.ok(!(await api("GET", "/api/notes")).some((n) => n.id === note.id), "a trashed note isn't listed");
+
+  // Library -> Trash, from the sidebar.
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Trash" }).click();
+  await page.waitForURL(/\/trash/);
+  const row = page.locator(`#trash-note-${note.id}`);
+  await row.getByText(title).waitFor();
+  await row.getByText(/Deleted in Forge/).waitFor();
+
+  await row.getByRole("button", { name: `Restore "${title}"` }).click();
+  await page.getByText(`Restored "${title}"`).waitFor();
+  await eventually(async () => (await row.count()) === 0, { message: "the row leaves the Trash" });
+  assert.ok((await api("GET", "/api/notes")).some((n) => n.id === note.id), "the note is back");
+  await page.goto(`${BASE}/notes`);
+  await card().waitFor();
+
+  await deleteFromBoard();
+  await page.goto(`${BASE}/trash`);
+  await row.getByText(/Deleted in Forge/).waitFor();
+  await row.getByRole("button", { name: `Delete "${title}" forever` }).click();
+  const confirm = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  await confirm.getByText("can't be restored").waitFor();
+  await confirm.getByRole("button", { name: "Delete forever" }).click();
+  await page.getByText(`Deleted "${title}" for good`).waitFor();
+  await eventually(async () => (await row.count()) === 0, { message: "the row is gone" });
+  const trash = await api("GET", "/api/trash");
+  assert.ok(!trash.items.some((i) => i.id === note.id), "gone from the Trash");
+  assert.ok(!(await api("GET", "/api/notes")).some((n) => n.id === note.id), "and from the notes");
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
+test("the theme saved on the server wins over the browser's copy, without painting the app in the old one", async () => {
+  await api("PUT", "/api/settings/theme", { theme: "light" });
+  const context = await newContext();
+  // This browser's own copy says dark. Record the theme the app shell first
+  // renders with (the sidebar's first appearance).
+  await context.addInitScript(() => {
+    if (!localStorage.getItem("theme")) localStorage.setItem("theme", "dark");
+    new MutationObserver((_, observer) => {
+      if (document.querySelector('nav[aria-label="Primary"]')) {
+        window.__firstShellClass = document.documentElement.className;
+        observer.disconnect();
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  try {
+    const page = await openPage(context, "/settings");
+    await page.getByRole("navigation", { name: "Primary" }).waitFor();
+    assert.match(await page.evaluate(() => window.__firstShellClass), /\blight\b/, "the shell's first paint is already light");
+    assert.equal(await page.evaluate(() => localStorage.getItem("theme")), "light", "the local copy follows the server");
+
+    // A choice here is saved and sticks: no switch back on reload.
+    await page.getByRole("button", { name: "Dark", exact: true }).click();
+    await eventually(async () => (await api("GET", "/api/settings/theme")).theme === "dark", { message: "the server saves dark" });
+    await page.reload();
+    await page.getByRole("navigation", { name: "Primary" }).waitFor();
+    assert.match(await page.evaluate(() => window.__firstShellClass), /\bdark\b/);
+    await sleep(500);
+    assert.match(await page.evaluate(() => document.documentElement.className), /\bdark\b/);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await api("PUT", "/api/settings/theme", { theme: "dark" });
+    await context.close();
+  }
+});
+
 test("the timeline pages back 50 at a time while live rows land on top", async () => {
   await clearQueue();
   const w = await world();

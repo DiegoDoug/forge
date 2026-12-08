@@ -16,12 +16,12 @@ from app.mcp.tools._common import (
     current_scope,
     filtered_update_kwargs,
     project_for_call,
+    rate_limited_delete,
     record_bound_event,
     tool_session,
     validate_project_id,
 )
 from app.schemas.notes import NoteCreateIn, NoteOut, NoteUpdateIn
-from app.services.knowledge import service as knowledge_service
 from app.services.notes import service as notes_service
 
 
@@ -60,7 +60,9 @@ def register(server: MCPServer) -> None:
             data = NoteCreateIn(**filtered_update_kwargs(title=title, content=content, color=color, project_id=project_id))
             note = await notes_service.create_note(session, data, source="mcp")
             out = NoteOut.model_validate(note)
-            await record_bound_event(session, scope, "note_created", ref_type="note", ref_id=out.id)
+            await record_bound_event(
+                session, scope, "note_created", ref_type="note", ref_id=out.id, ref_title=out.title or "Untitled"
+            )
             return out
 
     @server.tool(
@@ -101,19 +103,23 @@ def register(server: MCPServer) -> None:
             note = await notes_service.update_note(session, note_id, data)
             out = NoteOut.model_validate(note)
             if data.model_fields_set:  # an update that supplied nothing changed nothing
-                await record_bound_event(session, scope, "note_updated", ref_type="note", ref_id=out.id)
+                await record_bound_event(
+                    session, scope, "note_updated", ref_type="note", ref_id=out.id, ref_title=out.title or "Untitled"
+                )
             return out
 
     @server.tool(
         name="forge_delete_note",
         description=(
-            "Permanently delete a note - irreversible, there is no trash. "
-            "Requires confirm: true (a literal boolean, never inferred from "
+            "Delete a note. The note goes to the Forge trash, where the user "
+            "can restore it for 30 days. Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "Prefer forge_update_note with archived: true if you just want to "
             "hide the note, not destroy it. With a project-bound token only notes "
             "in the token's project can be deleted (needs forge:delete); others "
-            "are reported as not found."
+            "are reported as not found. Each token can delete at most 10 notes or "
+            "documents per minute; past that the call fails with "
+            "[delete_rate_limited] and nothing is deleted."
         ),
     )
     async def forge_delete_note(ctx: Context, note_id: str, confirm: StrictBool) -> dict:
@@ -122,7 +128,7 @@ def register(server: MCPServer) -> None:
         # "1", "yes", or the integer 1 into Python True, silently defeating
         # the "structural confirmation only" guarantee this tool depends on
         # - an MCP client that mistakenly (or maliciously) sent a
-        # string/int would have authorized a permanent delete anyway.
+        # string/int would have authorized a delete anyway.
         # Caught by the Milestone 2 Agentic Review (BLOCKER); verified fixed
         # by a dedicated regression test exercising exactly these coerced
         # values. StrictBool rejects all of them at the schema-validation
@@ -146,7 +152,10 @@ def register(server: MCPServer) -> None:
             # something that was never confirmed to exist.
             existing = await notes_service.get_note(session, note_id)
             check_item_project(scope, existing.project_id, "Note not found")
-            await knowledge_service.purge_links_for(session, "note", note_id)
-            await notes_service.delete_note(session, note_id, source="mcp")
-            await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id)
+            title = existing.title or "Untitled"
+            async with rate_limited_delete(session, scope, "note", note_id, title):
+                # Every token's delete goes to the trash (services/trash), links and
+                # tags kept, so the user can restore it for 30 days.
+                await notes_service.trash_note(session, note_id, token_id=scope.token_id, source="mcp")
+            await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id, ref_title=title)
             return {"deleted": True, "id": note_id}

@@ -59,6 +59,22 @@ export interface AgentEvent {
   secret_name: string | null;
   ref_type: string | null;
   ref_id: string | null;
+  /** Note/document title when the event was written; agent-written text. */
+  ref_title?: string | null;
+  /** For note/document/link rows: whether the item still exists. */
+  ref_state?: RefState | null;
+  /** Link rows, while the link exists: its two items. */
+  link_items?: EventRefItem[] | null;
+}
+
+export type RefState = "live" | "trashed" | "deleted";
+
+export interface EventRefItem {
+  type: string;
+  id: string;
+  /** Current title; null once the item is deleted. */
+  title: string | null;
+  state: RefState;
 }
 
 export const GRANT_DURATIONS = [5, 15, 60] as const;
@@ -111,10 +127,4 @@ export function mcpAddCommand(token = "<token>"): string {
   return `claude mcp add --transport http forge ${origin}/mcp --header "Authorization: Bearer ${token}"`;
 }
 
-/** Live first, then paused agents (D33), then recent. */
-export function groupSessions(sessions: AgentSession[]) {
-  const paused = sessions.filter((s) => s.token_paused && !s.token_revoked);
-  const live = sessions.filter((s) => s.live && !paused.includes(s));
-  const recent = sessions.filter((s) => !live.includes(s) && !paused.includes(s));
-  return { live, paused, recent };
-}
+export { groupSessions } from "./group-sessions";

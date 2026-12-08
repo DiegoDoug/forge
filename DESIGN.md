@@ -147,7 +147,7 @@ neutrals (hue 285), plus four status hues: success 150, warning 80, danger 27,
 info 235. Color is rare, so when it appears it means something: an action, focus,
 or a state.
 
-**Light or dark:** follows the user's setting (`next-themes`). Forge runs at a
+**Light or dark:** follows the user's setting (`next-themes`). The choice is saved on the server and wins over the browser's own copy, which only paints the page until the server answers (applied behind the loading screen, so the app doesn't flash the old theme). Forge runs at a
 desk, in whatever light the owner works in, so neither theme is primary and every
 surface must work in both.
 

@@ -59,6 +59,9 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Lint
         run: npm run lint
+      - name: Unit tests
+        # node --test; needs Node 22.18+ (TypeScript type stripping on by default).
+        run: npm test
       - name: Build
         env:
           NEXT_TELEMETRY_DISABLED: "1"

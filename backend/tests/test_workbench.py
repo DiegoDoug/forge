@@ -110,6 +110,13 @@ async def test_reset_layout_restores_the_default_layout(db_session):
 async def test_get_workbench_matches_dashboard_shape_minus_recent_secrets(db_session):
     db_session.add(ActivityLog(action="created", entity_type="note", entity_id="abc", summary="Created a note"))
     db_session.add(Note(title="Hello", content="world", color="#fde68a"))
+    # Extended by /gstack-ship test coverage audit (trashed notes stay off the Workbench).
+    # Value: protects=Workbench recent_notes leaves out notes in the trash; fails_when=the
+    # deleted_at filter is dropped from get_workbench's notes query; why_new=no workbench test had
+    # a trashed note; seam=none; no_claim=the frontend panel rendering (service unit only)
+    from app.models.base import utcnow
+
+    db_session.add(Note(title="In the trash", content="x", color="#fde68a", deleted_at=utcnow()))
     await db_session.commit()
 
     data = (await workbench_service.get_workbench(db_session))["data"]

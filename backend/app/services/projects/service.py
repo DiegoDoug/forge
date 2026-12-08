@@ -42,11 +42,18 @@ async def _counts_for(session: AsyncSession, project_id: str) -> ProjectCounts:
     secret_count = (
         await session.execute(select(func.count()).select_from(Secret).where(Secret.project_id == project_id))
     ).scalar_one()
+    # Trashed notes/documents (deleted_at set) aren't counted.
     note_count = (
-        await session.execute(select(func.count()).select_from(Note).where(Note.project_id == project_id))
+        await session.execute(
+            select(func.count()).select_from(Note).where(Note.project_id == project_id, Note.deleted_at.is_(None))
+        )
     ).scalar_one()
     document_count = (
-        await session.execute(select(func.count()).select_from(Document).where(Document.project_id == project_id))
+        await session.execute(
+            select(func.count())
+            .select_from(Document)
+            .where(Document.project_id == project_id, Document.deleted_at.is_(None))
+        )
     ).scalar_one()
     prompt_count = (
         await session.execute(select(func.count()).select_from(Prompt).where(Prompt.project_id == project_id))

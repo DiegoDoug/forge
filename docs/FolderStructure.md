@@ -18,6 +18,7 @@ forge/
 │   │   │   ├── converters/         cron parsing + a small provider registry (providers/) wrapping ingest/
 │   │   │   ├── ingest/             ported from the standalone Ingest project
 │   │   │   ├── search/
+│   │   │   ├── trash/              deleted notes/documents: list, restore, delete forever, 30-day purge
 │   │   │   └── settings/
 │   │   └── api/
 │   │       ├── deps.py             auth dependency, session helpers
@@ -43,6 +44,7 @@ forge/
 │   │   ├── workbench/
 │   │   ├── search/
 │   │   ├── settings/
+│   │   ├── trash/                   Trash page data (restore, delete forever)
 │   │   └── auth/
 │   ├── components/
 │   │   ├── ui/                     shadcn/ui primitives (Base UI-based)
@@ -50,7 +52,7 @@ forge/
 │   │   └── command-palette/         ⌘K provider + dialog
 │   ├── lib/                         api client, nav registry, formatting, utils
 │   ├── hooks/
-│   ├── e2e/                         browser E2E for Agent Sessions (run.sh, Playwright; not run in CI)
+│   ├── e2e/                         browser E2E for Agent Sessions and the Trash (run.sh, Playwright; not run in CI)
 │   └── Dockerfile
 │
 ├── docker/

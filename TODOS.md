@@ -1,140 +1,86 @@
 # TODOS
 
-## Agent Sessions
+## Completed
 
-### Retention setting in Settings UI
+### Theme from the server
 
-**What:** Show and edit `agent_event_retention_days` in Settings instead of only the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable.
+The browser now reads the saved theme (`GET /api/settings/theme`, browser session) after unlock. Precedence: the server's copy is the last choice from any browser, so it wins; the browser's localStorage copy (next-themes) only paints the page until the server answers. `AuthGate` fetches it with the session check and keeps its loading screen up until it is applied, so the app never paints in the old theme; a failed read keeps the browser's copy and doesn't hold the app back. It applies when the server's copy arrives or changes, not when the local copy does (next-themes syncs localStorage across tabs, which could otherwise bounce two tabs), and only the first load waits, so a later refetch (after a backup import) switches the theme in place. Choosing a theme in Settings updates the cached copy with the save; a failed save shows a toast and puts the saved theme back. Nothing needs HTTPS, so plain-HTTP LAN deploys work the same. Tests: `features/settings/theme-sync.test.mjs` (precedence), two API tests in `test_backup_settings.py`, and a browser E2E that records the theme the app shell first renders with (failed before the change). Docs: API.md, Database.md, DESIGN.md (Colors: how the theme is chosen).
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
-**Why:** Changing retention today means editing `.env` and restarting.
+### App settings in backups
 
-**Context:** Deferred by the autoplan CEO review (E4) of `docs/designs/agent-tools-and-retention.md`. Start from the setting in `backend/app/core/config.py` and the Settings page.
+Settings backups are now version 2 and carry `settings`: `theme` and `agent_event_retention_days` from `app_config` (null = the env default); the master password hash and setup/creation timestamps are never exported. Import checks the settings before replacing anything (422 `validation_error` and nothing replaced for a bad one, or for an unknown version), applies only the keys present, in the same transaction, and returns a `settings` count; the Settings page also applies a restored theme to the browser and refreshes the retention card. A version 1 bundle (no `settings`) still imports and leaves the current settings alone. `PUT /api/settings/theme` now takes 1-20 characters (the column's size), so every stored theme fits a backup. Tests: `tests/test_backup_settings.py` (export, round trip, null retention, version 1 import, partial settings, bad settings, unknown version, the service's own check, theme length; failed before the change). Docs: API.md, Database.md, Deployment.md. Follow-up: "Theme from the server" (done).
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
-**Effort:** M
-**Priority:** P3
-**Depends on:** agent timeline retention shipped
+### Trash for browser and unbound-token deletes
 
-### Undo or trash for agent writes and deletes
-
-**What:** Keep notes and documents a project-bound agent deletes in a trash (or keep a snapshot) so the user can restore them; record the item's title in delete/update events; consider a per-token delete rate limit.
-
-**Why:** A bound token with `forge:delete` can delete any note or document in its project, including human-written ones, and events carry no content.
-
-**Context:** Deferred by the autoplan CEO review (E5, taste decisions d2/d3) of `docs/designs/agent-tools-and-retention.md`. Deletes today go through `notes_service.delete_note` / documents equivalent with no soft delete.
-
-**Effort:** L
-**Priority:** P2
-**Depends on:** bound-token write tools shipped
-
-### Timeline rows link to the item they mention
-
-**What:** Make a timeline row for a note/document/link event open that item, with a clear state when it was deleted.
-
-**Why:** "Updated a note" without a way to see which note is hard to audit.
-
-**Context:** Deferred by the autoplan CEO review (E6). Rows carry `ref_type`/`ref_id`; `frontend/features/agent-sessions/timeline.tsx` renders them.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** bound-token write tools shipped
-
-### Re-check auth on the live Agent Sessions stream
-
-**What:** Re-check the browser session on each ping of `GET /api/agent-sessions/stream`, or close open streams on lock/logout.
-
-**Why:** The stream checks auth only when it connects; after the session expires or the user locks Forge it keeps sending grant, session and token ids and states (never secret values) until it disconnects.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/api/routes/agent_sessions.py` (stream route).
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
-### Guard the MCP tool-list filter against SDK changes
-
-**What:** Pin the `mcp` minor version, or add a test that fails if `ForgeMCPServer._handle_list_tools` / `_handle_list_resources` stop being called.
-
-**Why:** They override private methods of the MCP SDK; a renamed method would silently stop filtering what each token sees listed (calls stay enforced by the allowlist in `call_tool`).
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/mcp/server.py`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
-### Cheaper idle work in the agent sweeper and call path
-
-**What:** In `expire_due`, check for due grants with a read before opening `BEGIN IMMEDIATE`; in `http_call`, check the per-session call slot before `_plan_call` (which touches the session and decrypts the secret).
-
-**Why:** The sweeper takes SQLite's write lock every 5 seconds even when nothing is due, and a call that will be refused as busy still takes the write lock and decrypts first.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
-### Narrow the bootstrap token once setup is done
-
-**What:** Once any persistent token exists, refuse bootstrap-created tokens (or turn bootstrap off by default), and consider keeping `GET`/`DELETE /api/mcp/tokens` to the browser session.
-
-**Why:** Bootstrap is on by default. Whoever holds it can create an unbound token (never `forge:secrets`) that Deny & end session doesn't pause, and can list or revoke tokens. Today the docs tell users to keep it out of agents' environments and switch it off after setup.
-
-**Context:** Found by the /gstack-ship adversarial and red-team reviews (2026-12-07). `backend/app/api/routes/mcp_tokens.py`; headless first-run provisioning relies on these routes, so keep a path for it.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
-### Tell the agent when a call was sent but its response couldn't be read
-
-**What:** When the upstream request ran but decoding the response failed (`unsupported_encoding`, decoded body over 10 MiB, corrupt gzip/br), say in the error that the request was sent and give the upstream status, or use a distinct code such as `response_unreadable`.
-
-**Why:** Today the agent gets only an error code, so it may retry a POST/PUT/DELETE that already took effect. The timeline records the status, but the agent never sees it.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py` (after `_scrub.scrub` in the call path).
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
-### Revoke grants when a secret's auth settings or value change
-
-**What:** In `set_agent_access`, also revoke live grants when `auth_style`, `auth_header`, `basic_role` or `basic_username` changes; decide whether rotating the value in `update_secret` should revoke them too.
-
-**Why:** Today only turning access off or removing a host revokes grants, so an approved grant keeps sending the key in a new form (or a new key) to the same host for up to 60 minutes without a new approval.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/secrets/service.py` (`set_agent_access`, `update_secret`). Product call: which changes need a fresh approval.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
-### Cap concurrent grant-status waits per session
-
-**What:** Give `forge_grant_status(wait_seconds=…)` a per-session slot, like the call slot, so an agent can't open waits without limit.
-
-**Why:** Each wait adds an event-bus subscriber, and `publish` loops over all of them, so many parallel waits slow every publish, the browser's live stream included.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py`, `_events.py`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
+Every note and document delete now goes to the 30-day Trash: the browser's `DELETE /api/notes/{id}` and `/api/documents/{id}` and unbound tokens' `forge_delete_note`/`forge_delete_document`, as project-bound tokens' already did. The hard-delete service functions are gone, so only the Trash (Delete forever and the 30-day purge, which remove the item's tags and links too) deletes a row for good. The Trash page says "Deleted in Forge" for browser deletes and names the token otherwise; the Notes and Documents confirm dialogs say "Move to Trash". No migration: a browser delete leaves `deleted_by_token_id` null. Decisions: keep the confirm step on delete (DESIGN.md: no silent destructive actions; the copy now says it is restorable); the Settings backup import stays a whole-database replace, not a delete; the AC7 orphan-link tests now purge the trashed item before checking that no `knowledge_links` row survives.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Show one Paused entry per paused token
 
-**What:** In the sessions list, group paused sessions by token and show only each paused token's latest session under Paused; older ones go under Recent. Add a test with two sessions on one paused token.
+The sessions list's Paused group now holds one entry per paused token: its latest session by `started_at`, the same one the list API adds beyond `limit` (`list_paused_sessions`); the token's older sessions go under Recent, and no session of a paused token shows under Live. `groupSessions` moved to `frontend/features/agent-sessions/group-sessions.ts` (no runtime imports) so it can be unit-tested: the frontend now has `npm test` (`node --test` over `features/**/*.test.mjs`, Node 22.18+ type stripping), run in CI. Tests: `group-sessions.test.mjs` (two sessions on one paused token, two paused tokens, revoked/live; failed before the fix), a backend API test with two sessions on one paused token (both listed; with `limit=1` only the latest is added), and a browser E2E flow (one Paused row linking the latest session, the older one under Recent). docs/API.md says the list can be longer than `limit`.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
-**Why:** A paused token that ran several sessions appears once per session, though the API promises the last session of every paused token.
+### Retention setting in Settings UI
 
-**Context:** Found by the /gstack-ship specialist review (2026-12-07). `frontend/features/agent-sessions/api.ts` (`groupSessions`), `backend/app/api/routes/agent_sessions.py` (list route).
+Settings → "Agent timeline retention" shows and edits how long timeline events are kept. Precedence: a value saved there (`app_config.agent_event_retention_days`, migration 0015) overrides `FORGE_AGENT_EVENT_RETENTION_DAYS`; "Use default" clears it (NULL), and 0 keeps everything. Range 0 to 36500 whole days, the same as the env var (422 `validation_error` otherwise, including floats, booleans and strings). `GET`/`PUT /api/settings/agent-event-retention` need the browser session, and the `PUT` also has the `SameOriginDep` CSRF guard. The hourly prune reads the value on every run (no restart), and the session page's "older events were removed" line uses it too. Backups: added afterwards (see "App settings in backups"). The trash's 30-day purge stays fixed. Tests: `tests/test_agent_event_retention_setting.py` (precedence, range, CSRF, auth, the sweeper using a value saved after it started, migration up/down; all failed before the change), plus a browser E2E flow; the two sweeper tests in `test_agent_events_retention.py` now stub the async `_retention_days(db)` instead of the old sync one (same assertions). Docs: Deployment.md, API.md, Database.md, MCP_Usage.md, Security.md, `.env.example`.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
+### Per-token delete rate limit for agent deletes
 
-## Completed
+`forge_delete_note` and `forge_delete_document` now go through `rate_limited_delete` (`app/mcp/tools/_common.py`): a sliding window per token id, in memory, of 10 deletes per 60 seconds. Past that the call fails with `[delete_rate_limited]` (429), nothing is deleted, and the message says how many seconds to wait; a project-bound token's first refusal in each window goes on its timeline as `delete_refused` (naming the item), shown as "Delete refused" in the UI. Deletes that fail for another reason (not found, no `confirm: true`, missing scope) don't use a slot, and a delete that raises gives its slot back. Decision: the limit covers unbound tokens too, since their deletes are permanent. Tool descriptions, docs/MCP_Usage.md, docs/Security.md and threat-model T19 updated.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Guard the MCP tool-list filter against SDK changes
+
+Both: `mcp` is pinned to one minor (`>=2.3,<2.4`) in backend/requirements.txt, and `tests/test_mcp_list_filter_guard.py` fails with a message naming the cause if the SDK drops or changes `MCPServer._handle_list_tools`/`_handle_list_resources` (presence and parameters) or stops routing `tools/list`/`resources/list` through Forge's overrides: it wraps the overrides with call recorders before building a fresh app and checks a project-bound token's lists exclude tools and resources it mustn't see. Checked by renaming the override, which made the test fail with that message.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Re-check auth on the live Agent Sessions stream
+
+`GET /api/agent-sessions/stream` now re-checks the browser session (the same `require_auth` check, in its own short database session) on every ping and, while events keep coming, before an event once `AUTH_CHECK_SECONDS` (10s) have passed since the last check; when it fails the stream ends. Lock and password change also publish an internal `auth_changed` bus message that ends every open stream at once (lock only deletes the browser's cookie copy, so a re-check alone can't see it); the browser's EventSource reconnects and is authenticated like any request. docs/API.md and threat-model T6 updated. Tests: expiry on an idle stream, expiry on a busy stream, and lock.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Narrow the bootstrap token once setup is done
+
+The bootstrap token now creates the first MCP token only: once any token row exists (revoked ones count, so revoking everything doesn't reopen it), `POST /api/mcp/tokens` with it gets 403 `bootstrap_closed`, naming Settings → Claude / MCP access. `GET` and `DELETE /api/mcp/tokens` need the browser session (403 `forbidden` for the bootstrap token). The check and the insert share one `BEGIN IMMEDIATE`, so two concurrent bootstrap requests can't both create a token. Headless first-run provisioning (one curl before anyone unlocks the UI) still works. Decision: first-token-only rather than bootstrap off by default, so the documented headless setup keeps working with no extra step. docs/Security.md, Deployment.md, API.md and `.env.example` updated; MCP test modules that issued one token per test via the bootstrap header now sign in first.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Say "sent" for transport failures after the response started
+
+The transport now notes the status when the host had already answered with a status line before a failure (a raw body over 10 MiB, declared or while streaming; the total timeout; a broken connection while reading the body). The broker turns those into `[response_unreadable]` with the upstream status, like a reply it could not decode, and records the status on the timeline with the cause (`response_too_large`, `timeout`, `upstream_error`). A failure before any status line is unchanged (`[upstream_timeout]` etc.), since Forge cannot tell whether the request ran. Decision: `_http.send` keeps raising its own errors (with `upstream_status` attached) so the transport contract and its tests are unchanged; the broker does the conversion. docs/MCP_Usage.md and the tool description updated.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Cheaper idle work in the agent sweeper and call path
+
+`expire_due` now reads the live grants' status and times first and opens `BEGIN IMMEDIATE` only when one is due (it re-reads inside the lock, so a grant decided in between is left alone); an idle sweep ends its read transaction and takes no write lock. `http_call` checks the Forge-wide and per-session call slots (the token's live session, read only) before `_plan_call`, so a call refused as `[busy]` neither queues for the write lock nor decrypts; `_call_slot` still checks again and claims once the plan names the session. The hourly timeline prune and the 30-day trash purge in the same sweeper loop are unchanged. Small refactor: `_status_at` holds the effective-status rule so the sweep can apply it to plain columns.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Cap concurrent grant-status waits per session
+
+`forge_grant_status` with `wait_seconds` now claims one of 4 wait slots for its token (`MAX_WAITS_PER_SESSION`; a token has one live session and only its grants can be pending, so this is the per-session cap) before it subscribes to the event bus: an in-process counter like the call slot, claimed with no await between check and claim and released on return, timeout, error or cancellation. A fifth concurrent wait fails at once with `[too_many_waits]` (429) without subscribing, so an agent never holds more than 4 bus subscribers. A check without `wait_seconds` now only reads (it no longer subscribes) and is never limited. Decisions: 4 is the 3 pending requests a session can have plus one retry; a wait on an already-decided grant also takes a slot briefly (it returns at once), the price of bounding subscribers strictly. Documented in docs/MCP_Usage.md and the tool description.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Revoke grants when a secret's auth settings or value change
+
+Saving agent access now revokes every approved grant of the secret when how the key is sent changes (`auth_style`, `auth_header`, `basic_role`, `basic_username`), and `update_secret` revokes them when the value actually changes (re-saving the same value doesn't). Both run in the same write transaction as the change and record `grant_revoked` on the timeline like the existing revocations. Decisions: rotation revokes (the user approved a specific key); pending requests are left pending for the user to decide under the new settings, because denying them would tell the agent not to ask again (`revoke_grants_for_secret(approved_only=True)`); a value the transport can't send still turns access off and denies pending requests as before. Security.md and threat-model T14 updated.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Tell the agent when a call was sent but its response couldn't be read
+
+When the upstream answered but Forge can't decode the reply (unknown or stacked `Content-Encoding`, corrupt gzip/deflate/br, over 10 MiB decompressed), `forge_http_call` now fails with `[response_unreadable]`: the message says the request was sent, gives the upstream HTTP status and asks the agent to check whether it took effect before repeating it (`details`: `sent`, `upstream_status`, `cause`). The timeline keeps the specific cause (`unsupported_encoding`, `upstream_error`, `response_too_large`) as the outcome, with the status. The message is fixed Forge text plus the status code, and the error is raised outside the except block so no zlib/brotli exception rides along. Decision: one new code rather than rewording three, so an agent can branch on "sent".
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Timeline rows link to the item they mention
+
+Agent Sessions timeline rows for notes and documents open the item while it exists, show an "In trash" badge that opens its Trash entry (highlighted) while it is trashed, and say "deleted" once it is gone; "Linked" rows name and open both linked items. The events API adds `ref_state` (`live`/`trashed`/`deleted`) and `link_items`, computed when the page is read, so a restore shows on the next load. Decisions: no new endpoint (the state rides on the existing events response, a few batched queries per page); project and prompt rows stay unlinked; an open timeline doesn't live-update an item's state.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Undo or trash for agent writes and deletes
+
+Notes and documents a project-bound token deletes now go to a Trash instead of being deleted: migration 0014 adds `deleted_at` and `deleted_by_token_id` to `notes` and `documents` (and `ref_title` to `agent_events`), with a downgrade that purges trashed rows and drops the columns without copying the FTS tables. Trashed rows are hidden from every list, search, get, count, link list and tool, and a trashed id gives the same error as an unknown one. `/api/trash` lists them (with the deleting token's name), restores them with their tags and links, or deletes them forever; the hourly sweeper purges them after 30 days. A new Trash page (Library → Trash) shows them. Note/document create, update and delete timeline events record the item's title. Decisions: only bound-token deletes are trashed (browser and unbound deletes unchanged; follow-up added); tags and links are kept while trashed and hidden in link lists; retention is a fixed 30 days, not a setting; backups carry the trash state; no per-token rate limit (follow-up added). Also fixed: deleting a tagged note or document failed with a foreign-key error.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Re-add deferred MCP tools for project-bound tokens
 

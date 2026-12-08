@@ -12,7 +12,9 @@ from app.services import activity
 
 
 async def _get_or_404(session: AsyncSession, note_id: str) -> Note:
-    result = await session.execute(select(Note).where(Note.id == note_id))
+    # Trashed items (deleted_at set) are not found: only services/trash
+    # reaches them.
+    result = await session.execute(select(Note).where(Note.id == note_id, Note.deleted_at.is_(None)))
     note = result.scalar_one_or_none()
     if note is None:
         raise NotFoundError("Note not found")
@@ -20,7 +22,7 @@ async def _get_or_404(session: AsyncSession, note_id: str) -> Note:
 
 
 async def list_notes(session: AsyncSession, *, archived: bool = False, project_id: str | None = None) -> list[Note]:
-    stmt = select(Note).where(Note.archived == archived)
+    stmt = select(Note).where(Note.archived == archived, Note.deleted_at.is_(None))
     if project_id:
         stmt = stmt.where(Note.project_id == project_id)
     result = await session.execute(stmt.order_by(Note.pinned.desc(), Note.updated_at.desc()))
@@ -41,7 +43,7 @@ async def search_notes(session: AsyncSession, query: str, *, project_id: str | N
     sql = (
         "SELECT notes.* FROM notes "
         "JOIN notes_fts ON notes.rowid = notes_fts.rowid "
-        "WHERE notes_fts MATCH :query"
+        "WHERE notes_fts MATCH :query AND notes.deleted_at IS NULL"
     )
     params: dict[str, str] = {"query": f'"{query}"*'}
     if project_id is not None:
@@ -52,7 +54,7 @@ async def search_notes(session: AsyncSession, query: str, *, project_id: str | N
     ids = [row.id for row in rows]
     if not ids:
         return []
-    result = await session.execute(select(Note).where(Note.id.in_(ids)))
+    result = await session.execute(select(Note).where(Note.id.in_(ids), Note.deleted_at.is_(None)))
     by_id = {n.id: n for n in result.scalars().all()}
     return [by_id[i] for i in ids if i in by_id]
 
@@ -91,13 +93,26 @@ async def update_note(session: AsyncSession, note_id: str, data) -> Note:
     return note
 
 
-async def delete_note(session: AsyncSession, note_id: str, *, source: str = "ui") -> None:
-    note = await _get_or_404(session, note_id)
-    title = note.title or "Untitled"
-    await session.delete(note)
-    activity.record(session, ActivityAction.deleted, "note", note_id, f'Deleted note "{title}"', source=source)
-    await session.commit()
-
-
 async def get_note(session: AsyncSession, note_id: str) -> Note:
     return await _get_or_404(session, note_id)
+
+
+async def trash_note(
+    session: AsyncSession, note_id: str, *, token_id: str | None, source: str = "ui"
+) -> Note:
+    """Every note delete (the browser route and every MCP token) moves
+    the note to the trash; nothing deletes a live note for good. Tags
+    and knowledge links stay, so a restore brings them back; services/trash
+    restores it or purges it (with its tags and links). ``token_id`` is the
+    deleting MCP token, None for the browser. Returns the trashed row."""
+    note = await _get_or_404(session, note_id)
+    title = note.title or "Untitled"
+    note.deleted_at = utcnow()
+    note.deleted_by_token_id = token_id
+    session.add(note)
+    activity.record(
+        session, ActivityAction.deleted, "note", note_id, f'Moved note "{title}" to trash', source=source
+    )
+    await session.commit()
+    await session.refresh(note)
+    return note

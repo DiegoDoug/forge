@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { useRef, useState } from "react";
 import { Download, Moon, Sun, Upload } from "lucide-react";
@@ -17,10 +17,12 @@ import { formatBytes } from "@/lib/format";
 import { authApi } from "@/features/auth/api";
 import { McpTokensCard } from "@/features/mcp-tokens/mcp-tokens-card";
 import { NotificationSettingsCard } from "@/features/agent-sessions/notification-settings";
-import { settingsApi, type BackupBundle } from "@/features/settings/api";
+import { settingsApi, themeKey, type BackupBundle } from "@/features/settings/api";
+import { RetentionCard } from "@/features/settings/retention-card";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
+  const queryClient = useQueryClient();
   const aboutQuery = useQuery({ queryKey: ["settings", "about"], queryFn: settingsApi.about });
   const statusQuery = useQuery({
     queryKey: ["settings", "system-status"],
@@ -32,7 +34,14 @@ export default function SettingsPage() {
   const [pendingImport, setPendingImport] = useState<BackupBundle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const themeMutation = useMutation({ mutationFn: settingsApi.updateTheme });
+  const themeMutation = useMutation({
+    mutationFn: settingsApi.updateTheme,
+    onError: (err) => {
+      toast.error(err instanceof Error ? `Couldn't save the theme: ${err.message}` : "Couldn't save the theme");
+      // The server's copy wins (theme-sync.ts): refetch it, which puts the saved theme back.
+      void queryClient.invalidateQueries({ queryKey: themeKey });
+    },
+  });
   const passwordMutation = useMutation({
     mutationFn: () => authApi.changePassword(currentPassword, newPassword),
     onSuccess: () => {
@@ -45,12 +54,21 @@ export default function SettingsPage() {
 
   const importMutation = useMutation({
     mutationFn: settingsApi.importBackup,
-    onSuccess: (result) => toast.success(`Imported ${result.secrets} secrets, ${result.notes} notes`),
+    onSuccess: (result) => {
+      // A version 2 backup restores the settings too: refetching them applies
+      // the restored theme (AuthGate's sync) and updates the retention card.
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      toast.success(
+        `Imported ${result.secrets} secrets, ${result.notes} notes${result.settings ? " and your settings" : ""}`,
+      );
+    },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Import failed"),
   });
 
   function setThemeAndSync(next: string) {
     setTheme(next);
+    // Keep the cached server copy in step, so AuthGate's sync doesn't switch back.
+    queryClient.setQueryData(themeKey, { theme: next });
     themeMutation.mutate(next);
   }
 
@@ -63,6 +81,7 @@ export default function SettingsPage() {
     a.download = `forge-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    for (const warning of bundle.warnings ?? []) toast.warning(warning);
   }
 
   function handleImportFile(file: File) {
@@ -168,7 +187,7 @@ export default function SettingsPage() {
                   Import backup
                 </Button>
                 <p className="text-xs text-destructive">
-                  Importing replaces all current secrets, folders, tags, and notes.
+                  Importing replaces all current secrets, folders, tags, and notes, and restores the backup&apos;s theme and timeline retention.
                 </p>
               </div>
               <input
@@ -188,6 +207,7 @@ export default function SettingsPage() {
         <div className="grid gap-4 md:grid-cols-2">
           <McpTokensCard />
           <NotificationSettingsCard />
+          <RetentionCard />
         </div>
       </div>
 
@@ -195,7 +215,7 @@ export default function SettingsPage() {
         open={!!pendingImport}
         onOpenChange={(open) => !open && setPendingImport(null)}
         title="Replace all current data?"
-        description="Importing this backup permanently replaces all current secrets, folders, tags, and notes. This cannot be undone."
+        description="Importing this backup permanently replaces all current secrets, folders, tags, and notes, and restores its theme and timeline retention. This cannot be undone."
         confirmLabel="Import & replace"
         onConfirm={confirmImport}
       />

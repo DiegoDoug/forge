@@ -62,6 +62,9 @@ def env():
 
     app, previous = _fresh_app()
     with TestClient(app) as c:
+        # Signed in: the bootstrap token only creates the FIRST token, and
+        # these tests issue one per test. The session cookie provisions them.
+        assert c.post("/api/setup", json={"master_password": "correct horse battery"}).status_code == 200
         yield c
     _restore_env(previous)
 
@@ -199,7 +202,8 @@ def test_project_create_get_update_list_no_delete_tool(env):
 
 async def test_delete_purges_knowledge_links_no_orphans(env):
     """AC7 - the single highest-value regression test per 07_TESTING.md SS2:
-    deleting a note must not leave orphaned knowledge_links rows."""
+    deleting a note must not leave orphaned knowledge_links rows (once the
+    trashed note is purged)."""
     from app.database.session import get_sessionmaker
     from app.models.knowledge import KnowledgeLink
     from app.services.knowledge import service as knowledge_service
@@ -216,6 +220,15 @@ async def test_delete_purges_knowledge_links_no_orphans(env):
         _call(env, sid, token, "tools/call", {"name": "forge_delete_note", "arguments": {"note_id": note_a["id"], "confirm": True}}, 4)
     )
     assert deleted["deleted"] is True
+
+    # Deletes go to the trash (TODOS "Trash for browser and unbound-token
+    # deletes"): the link is kept for a restore but hidden from the other
+    # end, and the purge ("Delete forever", or 30 days later) removes it.
+    from app.services.trash import service as trash_service
+
+    async with sessionmaker() as session:
+        assert await knowledge_service.list_links(session, "note", note_b["id"]) == []
+        await trash_service.delete_forever(session, "note", note_a["id"])
 
     async with sessionmaker() as session:
         result = await session.execute(
@@ -271,6 +284,15 @@ async def test_document_delete_purges_knowledge_links_no_orphans(env):
         _call(env, sid, token, "tools/call", {"name": "forge_delete_document", "arguments": {"document_id": doc_a["id"], "confirm": True}}, 4)
     )
     assert deleted["deleted"] is True
+
+    # Deletes go to the trash (TODOS "Trash for browser and unbound-token
+    # deletes"): the link is kept for a restore but hidden from the other
+    # end, and the purge ("Delete forever", or 30 days later) removes it.
+    from app.services.trash import service as trash_service
+
+    async with sessionmaker() as session:
+        assert await knowledge_service.list_links(session, "document", doc_b["id"]) == []
+        await trash_service.delete_forever(session, "document", doc_a["id"])
 
     async with sessionmaker() as session:
         result = await session.execute(

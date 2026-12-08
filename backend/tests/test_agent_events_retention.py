@@ -202,6 +202,16 @@ def test_retention_setting_rejects_bad_values_by_name(monkeypatch, value):
     assert repr(value) in message
 
 
+def _fixed_days(days: int):
+    """Stands in for the broker's ``_retention_days(db)`` (the saved
+    Settings value, else the env default)."""
+
+    async def read(db):
+        return days
+
+    return read
+
+
 async def test_sweeper_prunes_after_the_startup_delay_then_hourly(monkeypatch):
     """Driven by a fake clock: the sweep loop runs every tick, the prune at
     60s and then not again until an hour later."""
@@ -229,7 +239,7 @@ async def test_sweeper_prunes_after_the_startup_delay_then_hourly(monkeypatch):
 
     monkeypatch.setattr(broker, "expire_due", fake_expire)
     monkeypatch.setattr(broker, "prune_agent_events", fake_prune)
-    monkeypatch.setattr(broker, "_retention_days", lambda: 90)
+    monkeypatch.setattr(broker, "_retention_days", _fixed_days(90))
     with pytest.raises(asyncio.CancelledError):
         await broker.run_expiry_sweeper(_Db, interval_seconds=0, clock=lambda: now[0])
     # 250 ticks of 30s = 7,500s: at 60s, then 3,660s, then 7,260s.
@@ -237,8 +247,21 @@ async def test_sweeper_prunes_after_the_startup_delay_then_hourly(monkeypatch):
 
 
 async def test_sweeper_logs_a_failed_prune_and_keeps_going(monkeypatch, caplog):
+    # Extended by /gstack-ship test coverage audit (trash purge on the same cadence).
+    # Value: protects=the sweeper (purge_expired's only production caller) purges the trash hourly,
+    # even when the timeline prune fails, and a failed purge is logged, not fatal; fails_when=the
+    # purge call is dropped, gated on a good prune, or its error escapes the loop; why_new=no test
+    # drives the sweeper's trash purge; seam=none; no_claim=what purge_expired deletes (fake
+    # purge here; test_trash.py covers the purge itself)
+    from app.services.trash import service as trash_service
+
     now = [0.0]
     calls = 0
+    trash_purges: list[float] = []
+
+    async def broken_trash_purge(db, at):
+        trash_purges.append(now[0])
+        raise RuntimeError("trash disk full")
 
     async def fake_expire(db):
         now[0] += 100.0
@@ -259,12 +282,17 @@ async def test_sweeper_logs_a_failed_prune_and_keeps_going(monkeypatch, caplog):
 
     monkeypatch.setattr(broker, "expire_due", fake_expire)
     monkeypatch.setattr(broker, "prune_agent_events", broken_prune)
-    monkeypatch.setattr(broker, "_retention_days", lambda: 30)
+    monkeypatch.setattr(broker, "_retention_days", _fixed_days(30))
+    monkeypatch.setattr(trash_service, "purge_expired", broken_trash_purge)
     with caplog.at_level(logging.ERROR, logger="forge.agent_sessions"), pytest.raises(asyncio.CancelledError):
         await broker.run_expiry_sweeper(_Db, interval_seconds=0, clock=lambda: now[0])
     assert calls == 3  # 100s, 3,700s, 7,300s: retried hourly, not every tick
     failures = [r for r in caplog.records if "prune failed" in r.getMessage()]
     assert len(failures) == 3 and "cutoff" in failures[0].getMessage()
+    # The trash is purged on the same hourly cadence, a failed prune doesn't
+    # skip it, and its own failure is logged without stopping the loop.
+    assert trash_purges == [100.0, 3700.0, 7300.0]
+    assert len([r for r in caplog.records if "Trash purge failed" in r.getMessage()]) == 3
 
 
 async def test_prune_pauses_between_batches_and_caps_each_run(sm, monkeypatch):

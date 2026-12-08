@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -52,6 +53,13 @@ class GrantOut(BaseModel):
     past_sessions_using_secret: int
 
 
+class EventRefItemOut(BaseModel):
+    type: str
+    id: str
+    title: str | None  # None once the item is deleted
+    state: Literal["live", "trashed", "deleted"]
+
+
 class AgentEventOut(BaseModel):
     id: str
     session_id: str
@@ -69,6 +77,12 @@ class AgentEventOut(BaseModel):
     secret_name: str | None = None
     ref_type: str | None = None
     ref_id: str | None = None
+    ref_title: str | None = Field(default=None, description="Note/document title when the event was written")
+    # Timeline rows link to the item they mention: "live", "trashed" (in the
+    # Trash) or "deleted"; None for rows that mention no note/document/link.
+    ref_state: Literal["live", "trashed", "deleted"] | None = None
+    # Link rows, while the link exists: its two items and their states.
+    link_items: list[EventRefItemOut] | None = None
 
 
 class ApproveIn(BaseModel):

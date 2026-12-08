@@ -144,8 +144,8 @@ def register(server: MCPServer) -> None:
             "Check a grant from forge_request_secret: pending, approved (with expires_at), "
             "denied or expired. Pass wait_seconds (up to 20) to wait for the user's decision; it "
             "returns as soon as the grant is decided. While it is still pending, call again. On "
-            "denied, do not ask again for the same thing unless the user says so. "
-            "Needs forge:secrets."
+            "denied, do not ask again for the same thing unless the user says so. At most 4 waits "
+            "run at once per session ([too_many_waits]). Needs forge:secrets."
         ),
     )
     async def forge_grant_status(ctx: Context, grant_id: str, wait_seconds: float | None = None) -> dict:
@@ -173,7 +173,10 @@ def register(server: MCPServer) -> None:
             "as [REDACTED:<secret id>], Set-Cookie/Authorization are removed, and bodies over 1 MiB "
             "are cut (truncated: true). Error messages carry a [code]: grant_required, grant_denied, "
             "grant_expired, host_not_allowed, destination_blocked, upstream_timeout (30s), "
-            "response_too_large (10 MiB), unsupported_encoding, upstream_error. Needs forge:secrets."
+            "response_too_large (10 MiB), upstream_error, and response_unreadable: the request WAS "
+            "sent and the message gives the upstream status, but Forge couldn't read the reply "
+            "(unknown or corrupt encoding, over 10 MiB, or a timeout or broken connection after the "
+            "status line) - check whether it took effect before repeating it. Needs forge:secrets."
         ),
     )
     async def forge_http_call(

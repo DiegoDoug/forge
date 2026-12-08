@@ -54,8 +54,8 @@ _INSTRUCTIONS = (
     "across sessions (both are Notes tagged ai-decision/ai-session - find "
     "them again later via forge_search/forge_context, no special tool "
     "needed). Resources: forge://projects (list), forge://projects/{id} "
-    "(detail). Deletes require confirm: true and are permanent - there is "
-    "no trash. Secrets/Settings/Crypto are never reachable through this "
+    "(detail). Deletes require confirm: true and go to the Forge trash "
+    "(the user can restore them for 30 days). Secrets/Settings/Crypto are never reachable through this "
     "server. A project-bound token (Agent Sessions) works only inside its "
     "project and gets a smaller tool set: forge_start_session, the prompt "
     "tools, project-scoped search/context/memory, note/document create/"
@@ -242,7 +242,9 @@ class ForgeMCPServer(MCPServer):
     # per-token filtering sits in the request handlers that call them (eng
     # review D17 expected list_resources to see the context; in this SDK
     # version only the handler does). Both call the SDK's own handler and
-    # only drop entries from its result.
+    # only drop entries from its result. These are private SDK methods: mcp
+    # is pinned to one minor in requirements.txt, and
+    # tests/test_mcp_list_filter_guard.py fails if the SDK stops calling them.
 
     async def _handle_list_tools(self, ctx: Any, params: Any) -> Any:
         result = await super()._handle_list_tools(ctx, params)

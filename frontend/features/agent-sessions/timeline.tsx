@@ -19,15 +19,24 @@ import {
   ShieldOff,
   ShieldX,
   StickyNote,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
-import { agentSessionsApi, EVENTS_PAGE, type AgentEvent } from "@/features/agent-sessions/api";
+import {
+  agentSessionsApi,
+  EVENTS_PAGE,
+  type AgentEvent,
+  type EventRefItem,
+  type RefState,
+} from "@/features/agent-sessions/api";
 import { useAgentLive } from "@/features/agent-sessions/live-provider";
 import { formatClock, parseServerTime } from "@/features/agent-sessions/time";
+import { itemHref } from "@/features/trash/api";
 
 const ANNOUNCE_EVERY_MS = 5000;
 // Live rows kept while a busy agent adds to the top; older ones drop off and
@@ -59,13 +68,15 @@ const ROW_STYLE: Record<string, RowStyle> = {
   document_created: { label: "Doc added", icon: FileText, tone: "neutral" },
   document_updated: { label: "Doc edited", icon: FileText, tone: "neutral" },
   document_deleted: { label: "Doc deleted", icon: FileText, tone: "warning" },
+  delete_refused: { label: "Delete refused", icon: ShieldX, tone: "danger" },
   items_linked: { label: "Linked", icon: Link2, tone: "neutral" },
   items_unlinked: { label: "Unlinked", icon: Link2Off, tone: "neutral" },
   project_updated: { label: "Project edited", icon: FolderPen, tone: "neutral" },
 };
 
-// Rows never fetch the item they mention (it may since have been deleted),
-// so each type has a fixed one-line summary.
+// Each type has a fixed one-line summary; note/document rows add the title
+// recorded with the event, and the row links to the item while it exists
+// (ref_state from the events API: live, in the Trash, or deleted).
 const FIXED_SUMMARY: Record<string, string> = {
   memory_written: "Wrote a memory note",
   prompt_fetched: "Fetched a prompt",
@@ -76,9 +87,22 @@ const FIXED_SUMMARY: Record<string, string> = {
   document_created: "Created a document",
   document_updated: "Updated a document",
   document_deleted: "Deleted a document",
+  delete_refused: "Too many deletes in a minute; Forge refused one",
   items_linked: "Linked two items",
   items_unlinked: "Removed a link between two items",
   project_updated: "Updated the project's details",
+};
+
+// Note/document events name the item by its title at the time (recorded
+// since migration 0014); older events fall back to FIXED_SUMMARY.
+const TITLED_SUMMARY: Record<string, string> = {
+  note_created: "Created note",
+  note_updated: "Updated note",
+  note_deleted: "Deleted note",
+  document_created: "Created document",
+  document_updated: "Updated document",
+  document_deleted: "Deleted document",
+  delete_refused: "Too many deletes in a minute; Forge refused deleting",
 };
 
 function summary(event: AgentEvent): string {
@@ -96,6 +120,9 @@ function summary(event: AgentEvent): string {
       return `${event.method ?? ""} ${event.host ?? ""}${event.path ?? ""} ${result}${took}`;
     }
     default:
+      if (event.ref_title && TITLED_SUMMARY[event.type]) {
+        return `${TITLED_SUMMARY[event.type]} \u201c${event.ref_title}\u201d`;
+      }
       return FIXED_SUMMARY[event.type] ?? target;
   }
 }
@@ -104,6 +131,81 @@ function merge(current: AgentEvent[], incoming: AgentEvent[]): AgentEvent[] {
   const byId = new Map(current.map((e) => [e.id, e]));
   for (const e of incoming) byId.set(e.id, e);
   return Array.from(byId.values()).sort((a, b) => b.seq - a.seq);
+}
+
+const ITEM_TYPES = new Set(["note", "document"]);
+const LINK_CLASS = "underline decoration-border underline-offset-2 hover:decoration-foreground";
+
+/** Where a row's item opens: the item itself, or its Trash entry. */
+function refHref(type: string, id: string, state: RefState): string | null {
+  if (!ITEM_TYPES.has(type)) return null;
+  if (state === "live") return itemHref(type as "note" | "document", id);
+  if (state === "trashed") return `/trash?item=${type}:${id}`;
+  return null;
+}
+
+/** The state shown after a row whose item is no longer live. */
+function RefStateTag({ state, href }: { state: RefState | null | undefined; href?: string | null }) {
+  if (state === "trashed") {
+    const badge = (
+      <StatusBadge tone="warning" icon={Trash2}>
+        In trash
+      </StatusBadge>
+    );
+    return href ? (
+      <Link href={href} aria-label="In trash: open it in the Trash to restore it" className="inline-flex">
+        {badge}
+      </Link>
+    ) : (
+      badge
+    );
+  }
+  if (state === "deleted") return <span className="data-meta">deleted</span>;
+  return null;
+}
+
+function LinkedItem({ item }: { item: EventRefItem }) {
+  const name = item.title ? `\u201c${item.title}\u201d` : `a ${item.type}`;
+  const href = refHref(item.type, item.id, item.state);
+  return (
+    <span className="inline-flex items-baseline gap-1">
+      {href ? (
+        <Link href={href} className={LINK_CLASS}>
+          {name}
+        </Link>
+      ) : (
+        name
+      )}
+      {item.state !== "live" ? <RefStateTag state={item.state} /> : null}
+    </span>
+  );
+}
+
+/** The row's text; a note/document row opens its item (or Trash entry). */
+function RowSummary({ event }: { event: AgentEvent }) {
+  const text = summary(event);
+  if (event.type === "items_linked" && event.link_items?.length === 2) {
+    const [a, b] = event.link_items;
+    return (
+      <span className="data-primary min-w-0 flex-1 font-normal break-words">
+        Linked <LinkedItem item={a} /> and <LinkedItem item={b} />
+      </span>
+    );
+  }
+  const state = event.ref_state;
+  const href = event.ref_type && event.ref_id && state ? refHref(event.ref_type, event.ref_id, state) : null;
+  return (
+    <span className="data-primary inline-flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-normal break-words">
+      {href && state === "live" ? (
+        <Link href={href} className={LINK_CLASS}>
+          {text}
+        </Link>
+      ) : (
+        <span>{text}</span>
+      )}
+      {ITEM_TYPES.has(event.ref_type ?? "") ? <RefStateTag state={state} href={href} /> : null}
+    </span>
+  );
 }
 
 function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
@@ -123,7 +225,7 @@ function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
       <StatusBadge tone={failed ? "danger" : style.tone} icon={style.icon}>
         {style.label}
       </StatusBadge>
-      <span className="data-primary min-w-0 flex-1 font-normal break-words">{summary(event)}</span>
+      <RowSummary event={event} />
       {event.secret_name ? (
         <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 font-mono text-xs">
           <Lock className="h-3 w-3" aria-hidden />
@@ -144,7 +246,7 @@ function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
  * id, so there are no gaps (D29, D34). New rows are announced politely, at
  * most once every 5 seconds (6B).
  *
- * Events older than FORGE_AGENT_EVENT_RETENTION_DAYS are pruned, so a long
+ * Events older than the retention (Settings, else FORGE_AGENT_EVENT_RETENTION_DAYS) are pruned, so a long
  * session's timeline can start after its first action: once the oldest page
  * is shown and it doesn't begin at "Connected", one line says so.
  */

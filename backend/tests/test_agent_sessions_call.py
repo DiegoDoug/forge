@@ -366,6 +366,116 @@ async def test_a_failed_timeline_write_does_not_hide_a_successful_call(sm, monke
     assert result.status_code == 200 and result.body == '{"ok": true}'
 
 
+# ------------------------------------- sent, but the reply was unreadable --
+
+
+def _bomb() -> bytes:
+    import zlib
+
+    packer = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    return packer.compress(b"\0" * (11 * 1024 * 1024)) + packer.flush()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "body", "cause"),
+    [
+        ("zstd", b"\x28\xb5\x2f\xfd", "unsupported_encoding"),
+        ("gzip", b"\x1f\x8b not really gzip", "upstream_error"),
+        ("gzip", None, "response_too_large"),
+    ],
+    ids=["unknown-encoding", "corrupt-gzip", "over-10-mib-decoded"],
+)
+async def test_an_unreadable_reply_tells_the_agent_the_request_was_sent(
+    sm, monkeypatch, encoding, body, cause
+):  # noqa: F811
+    """The POST already ran upstream: a bare decode error would invite the
+    agent to repeat it. The agent learns it was sent, and the status; the
+    timeline keeps the specific cause."""
+    body = _bomb() if body is None else body
+
+    async def send(**_kwargs):
+        return _http.RawResponse(
+            status_code=201,
+            headers=(("Content-Encoding", encoding), ("X-Echo", SECRET)),
+            body=body,
+            duration_ms=3,
+            path="/v1/items",
+        )
+
+    monkeypatch.setattr(broker._http, "send", send)
+    token_id, secret_id, _ = await _granted(sm)
+    with pytest.raises(broker.ResponseUnreadableError) as caught:
+        await _call(sm, token_id, secret_id)
+    error = caught.value
+    assert error.code == "response_unreadable"
+    assert "was sent" in error.message and "HTTP 201" in error.message
+    assert SECRET not in error.message and QUERY not in error.message
+    assert error.details == {"sent": True, "upstream_status": 201, "cause": cause}
+    assert error.__cause__ is None and error.__context__ is None
+    [event] = await _events(sm)
+    assert (event.outcome, event.status_code) == (cause, 201)
+
+
+async def _status_then_stall(writer):
+    writer.write(b"HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\npartial")
+    await writer.drain()
+    await asyncio.sleep(30)
+
+
+async def _status_then_11_mib(writer):
+    writer.write(b"HTTP/1.1 201 Created\r\nConnection: close\r\n\r\n")
+    for _ in range(11):
+        writer.write(b"x" * (1024 * 1024))
+        await writer.drain()
+
+
+async def _declared_11_mib(writer):
+    writer.write(b"HTTP/1.1 201 Created\r\nContent-Length: " + str(11 * 1024 * 1024).encode() + b"\r\n\r\n")
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "cause", "outcome"),
+    [
+        (_status_then_stall, 202, "upstream_timeout", "timeout"),
+        (_status_then_11_mib, 201, "response_too_large", "response_too_large"),
+        (_declared_11_mib, 201, "response_too_large", "response_too_large"),
+    ],
+    ids=["timeout-mid-body", "over-10-mib-streaming", "declared-over-10-mib"],
+)
+async def test_a_transport_failure_after_the_status_line_says_sent(
+    sm, start_twin, route_to, reply, status, cause, outcome
+):  # noqa: F811
+    """The status line arrived, so the request ran upstream: the agent hears
+    it was sent and the status, and the timeline records the status."""
+    twin = await start_twin(reply=reply)
+    route_to(twin, total_timeout=1.0)
+    token_id, secret_id, _ = await _granted(sm)
+    with pytest.raises(broker.ResponseUnreadableError) as caught:
+        await _call(sm, token_id, secret_id)
+    error = caught.value
+    assert error.code == "response_unreadable"
+    assert "was sent" in error.message and f"HTTP {status}" in error.message
+    assert SECRET not in error.message and QUERY not in error.message
+    assert error.details == {"sent": True, "upstream_status": status, "cause": cause}
+    assert error.__cause__ is None and error.__context__ is None
+    [event] = await _events(sm)
+    assert (event.outcome, event.status_code) == (outcome, status)
+
+
+async def test_a_timeout_before_the_status_line_stays_a_plain_timeout(sm, start_twin, route_to):  # noqa: F811
+    """No status line: Forge can't tell whether it ran, so no "sent" claim."""
+
+    async def hang(writer):
+        await asyncio.sleep(30)
+
+    twin = await start_twin(reply=hang)
+    route_to(twin, total_timeout=0.5)
+    token_id, secret_id, _ = await _granted(sm)
+    with pytest.raises(_http.UpstreamTimeoutError) as caught:
+        await _call(sm, token_id, secret_id)
+    assert not isinstance(caught.value, broker.ResponseUnreadableError)
+
+
 # ----------------------------------------------- concurrent call limit ------
 
 
@@ -398,6 +508,36 @@ async def test_a_session_runs_at_most_4_calls_at_once(sm, monkeypatch):  # noqa:
     assert result.status_code == 200
     # Refused calls never reached the network, so they aren't on the timeline.
     assert len(await _events(sm)) == broker.MAX_CALLS_PER_SESSION + 1
+
+
+async def test_a_busy_session_is_refused_before_any_write_or_decrypt(sm, monkeypatch):  # noqa: F811
+    """A call that will be refused as busy must not queue for the write lock
+    or decrypt the key first."""
+    token_id, secret_id, release, tasks = await _hold_calls(
+        sm, monkeypatch, broker.MAX_CALLS_PER_SESSION
+    )
+    work: list[str] = []
+    real_plan, real_decrypt = broker._plan_call, broker.decrypt_for_broker
+
+    async def plan(*args, **kwargs):
+        work.append("plan")
+        return await real_plan(*args, **kwargs)
+
+    async def decrypt(*args, **kwargs):
+        work.append("decrypt")
+        return await real_decrypt(*args, **kwargs)
+
+    monkeypatch.setattr(broker, "_plan_call", plan)
+    monkeypatch.setattr(broker, "decrypt_for_broker", decrypt)
+    with pytest.raises(broker.TooManyCallsError):
+        await _call(sm, token_id, secret_id)
+    monkeypatch.setattr(broker, "MAX_CALLS_PER_SESSION", 100)
+    monkeypatch.setattr(broker, "MAX_CALLS_TOTAL", broker._calls_in_flight())
+    with pytest.raises(broker.TooManyCallsError):
+        await _call(sm, token_id, secret_id)
+    assert work == []
+    release.set()
+    await asyncio.gather(*tasks)
 
 
 async def test_forge_runs_at_most_16_calls_at_once(sm, monkeypatch):  # noqa: F811

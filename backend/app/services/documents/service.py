@@ -12,7 +12,9 @@ from app.services import activity
 
 
 async def _get_or_404(session: AsyncSession, document_id: str) -> Document:
-    result = await session.execute(select(Document).where(Document.id == document_id))
+    # Trashed items (deleted_at set) are not found: only services/trash
+    # reaches them.
+    result = await session.execute(select(Document).where(Document.id == document_id, Document.deleted_at.is_(None)))
     document = result.scalar_one_or_none()
     if document is None:
         raise NotFoundError("Document not found")
@@ -20,7 +22,7 @@ async def _get_or_404(session: AsyncSession, document_id: str) -> Document:
 
 
 async def list_documents(session: AsyncSession, *, project_id: str | None = None) -> list[Document]:
-    stmt = select(Document)
+    stmt = select(Document).where(Document.deleted_at.is_(None))
     if project_id:
         stmt = stmt.where(Document.project_id == project_id)
     result = await session.execute(stmt.order_by(Document.pinned.desc(), Document.updated_at.desc()))
@@ -37,7 +39,7 @@ async def search_documents(session: AsyncSession, query: str, *, project_id: str
     sql = (
         "SELECT documents.* FROM documents "
         "JOIN documents_fts ON documents.rowid = documents_fts.rowid "
-        "WHERE documents_fts MATCH :query"
+        "WHERE documents_fts MATCH :query AND documents.deleted_at IS NULL"
     )
     params: dict[str, str] = {"query": f'"{query}"*'}
     if project_id is not None:
@@ -48,7 +50,7 @@ async def search_documents(session: AsyncSession, query: str, *, project_id: str
     ids = [row.id for row in rows]
     if not ids:
         return []
-    result = await session.execute(select(Document).where(Document.id.in_(ids)))
+    result = await session.execute(select(Document).where(Document.id.in_(ids), Document.deleted_at.is_(None)))
     by_id = {d.id: d for d in result.scalars().all()}
     return [by_id[i] for i in ids if i in by_id]
 
@@ -89,11 +91,22 @@ async def update_document(session: AsyncSession, document_id: str, data) -> Docu
     return document
 
 
-async def delete_document(session: AsyncSession, document_id: str, *, source: str = "ui") -> None:
+async def trash_document(
+    session: AsyncSession, document_id: str, *, token_id: str | None, source: str = "ui"
+) -> Document:
+    """Every document delete (the browser route and every MCP token) moves
+    the document to the trash; nothing deletes a live document for good. Tags
+    and knowledge links stay, so a restore brings them back; services/trash
+    restores it or purges it (with its tags and links). ``token_id`` is the
+    deleting MCP token, None for the browser. Returns the trashed row."""
     document = await _get_or_404(session, document_id)
     title = document.title or "Untitled"
-    await session.delete(document)
+    document.deleted_at = utcnow()
+    document.deleted_by_token_id = token_id
+    session.add(document)
     activity.record(
-        session, ActivityAction.deleted, "document", document_id, f'Deleted document "{title}"', source=source
+        session, ActivityAction.deleted, "document", document_id, f'Moved document "{title}" to trash', source=source
     )
     await session.commit()
+    await session.refresh(document)
+    return document

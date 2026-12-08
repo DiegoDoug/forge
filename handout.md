@@ -3,7 +3,7 @@
 > Orientation document for a new developer or AI agent working in this repository. Complements, does not replace, `docs/` (shipped-app reference) and `forge-docs/` (development methodology and phase history) — see §12 for how those three doc sets relate.
 
 
-> **Historical snapshot.** This handout describes the repo during Phase 11 and isn't kept current. Two claims below are out of date: Secrets are no longer entirely outside MCP (since Agent Sessions, MCP reaches the vault only through the broker in `backend/app/services/agent_sessions/`; see [docs/Security.md](docs/Security.md)), and there is now a browser E2E suite in `frontend/e2e/`. For current behaviour, read `docs/`.
+> **Historical snapshot.** This handout describes the repo during Phase 11 and isn't kept current. Three claims below are out of date: Secrets are no longer entirely outside MCP (since Agent Sessions, MCP reaches the vault only through the broker in `backend/app/services/agent_sessions/`; see [docs/Security.md](docs/Security.md)), there is now a browser E2E suite in `frontend/e2e/`, and the frontend now has unit tests (`npm test` in `frontend/`, run by CI; see [docs/Contributing.md](docs/Contributing.md)). For current behaviour, read `docs/`.
 
 ## 1. Project Overview
 

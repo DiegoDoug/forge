@@ -55,6 +55,10 @@ MAX_WAIT_SECONDS = 20
 # MiB; these bound how many run together in the one Forge process).
 MAX_CALLS_PER_SESSION = 4
 MAX_CALLS_TOTAL = 16
+# forge_grant_status waits at once per session: each is a bus subscriber
+# that every publish loops over (the browser's live stream included).
+# Above the 3 pending requests a session can have, with room for one retry.
+MAX_WAITS_PER_SESSION = 4
 MIN_SECRET_LENGTH = 16
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 EVENTS_PAGE_LIMIT = 50
@@ -135,6 +139,52 @@ class TooManyCallsError(AppError):
         )
 
 
+# Why Forge couldn't read a reply it did receive, by the scrubber's code...
+_UNREADABLE_REASONS = {
+    "unsupported_encoding": "it uses a content encoding Forge can't decode",
+    "response_too_large": "it is larger than 10 MiB once decompressed",
+    "upstream_error": "its compressed body is corrupt",
+}
+# ...or by the transport's, when it failed after the status line arrived.
+_UNREAD_IN_TRANSIT_REASONS = {
+    "response_too_large": "it is larger than 10 MiB",
+    "upstream_timeout": "the body did not arrive in time",
+    "upstream_error": "the connection failed while it was being read",
+}
+
+
+class ResponseUnreadableError(AppError):
+    """The request went out and the host answered, but Forge could not decode
+    the reply, so it can't scrub or return it. Says so, with the upstream
+    status, so the agent doesn't blindly repeat a call that already took
+    effect. ``cause`` is the scrubber's or (``in_transit``, the read failed
+    after the status line) the transport's own code, kept on the timeline. The
+    message holds only Forge's fixed text and the status code."""
+
+    def __init__(self, upstream_status: int, cause: str, *, in_transit: bool = False) -> None:
+        reasons = _UNREAD_IN_TRANSIT_REASONS if in_transit else _UNREADABLE_REASONS
+        reason = reasons.get(cause, "it could not be read")
+        super().__init__(
+            f"The request was sent and the host answered HTTP {upstream_status}, but Forge "
+            f"could not read the response: {reason}. Check whether the request took effect "
+            "before repeating it.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="response_unreadable",
+        )
+        self.cause = cause
+        self.details = {"sent": True, "upstream_status": upstream_status, "cause": cause}
+
+
+class TooManyWaitsError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            f"This session already has {MAX_WAITS_PER_SESSION} forge_grant_status waits running; "
+            "wait for one to return, or call without wait_seconds",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="too_many_waits",
+        )
+
+
 class AlreadyDecidedError(AppError):
     """A decision lost a race (another tab, the session page, the sweeper)."""
 
@@ -195,6 +245,7 @@ class EventInfo:
     secret_id: str | None = None
     ref_type: str | None = None
     ref_id: str | None = None
+    ref_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -215,18 +266,24 @@ def _aware(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=timezone.utc)
 
 
-def _effective_status(grant: SecretGrant, now: datetime) -> GrantStatus:
+def _status_at(
+    status_: str,
+    requested_at: datetime,
+    expires_at: datetime | None,
+    now: datetime,
+) -> GrantStatus:
     """Status as of ``now``, so correctness never waits for the sweeper (D20)."""
-    if (
-        grant.status == GrantStatus.pending
-        and _aware(grant.requested_at) + PENDING_TTL <= now
+    if status_ == GrantStatus.pending and _aware(requested_at) + PENDING_TTL <= now:
+        return GrantStatus.expired
+    if status_ == GrantStatus.approved and (
+        expires_at is None or _aware(expires_at) <= now
     ):
         return GrantStatus.expired
-    if grant.status == GrantStatus.approved and (
-        grant.expires_at is None or _aware(grant.expires_at) <= now
-    ):
-        return GrantStatus.expired
-    return GrantStatus(grant.status)
+    return GrantStatus(status_)
+
+
+def _effective_status(grant: SecretGrant, now: datetime) -> GrantStatus:
+    return _status_at(grant.status, grant.requested_at, grant.expires_at, now)
 
 
 def _session_info(row: AgentSession) -> SessionInfo:
@@ -274,6 +331,7 @@ def _event_info(row: AgentEvent) -> EventInfo:
         secret_id=row.secret_id,
         ref_type=row.ref_type,
         ref_id=row.ref_id,
+        ref_title=row.ref_title,
     )
 
 
@@ -473,13 +531,21 @@ async def record_tool_event(
     *,
     ref_type: str | None = None,
     ref_id: str | None = None,
+    ref_title: str | None = None,
 ) -> EventInfo:
     """Timeline row for an existing tool used by a project-bound token
-    (memory_written, prompt_fetched, search)."""
+    (memory_written, prompt_fetched, search, note/document writes).
+    ``ref_title`` is the item's title at the time (cut to 200 characters)."""
     async with write_transaction(db) as txn:
         row = await _ensure_session_in_txn(db, txn, token_id)
         event = await add_event(
-            db, txn, row.id, type_, ref_type=ref_type, ref_id=ref_id
+            db,
+            txn,
+            row.id,
+            type_,
+            ref_type=ref_type,
+            ref_id=ref_id,
+            ref_title=ref_title[:200] if ref_title is not None else None,
         )
     return _event_info(event)
 
@@ -694,7 +760,9 @@ async def project_context_counts(db: AsyncSession, project_id: str) -> dict[str,
         )
     ).scalars().all()
     memories = (
-        await db.execute(select(func.count()).select_from(Note).where(Note.project_id == project_id))
+        await db.execute(
+            select(func.count()).select_from(Note).where(Note.project_id == project_id, Note.deleted_at.is_(None))
+        )
     ).scalar_one()
     prompts = (
         await db.execute(select(func.count()).select_from(Prompt).where(Prompt.project_id == project_id))
@@ -872,18 +940,49 @@ async def grant_status(
     wait_seconds: float = 0,
 ) -> GrantInfo:
     """``forge_grant_status``. With ``wait_seconds`` (capped at 20), waits on
-    the bus for a decision with **no database session open** (D4)."""
+    the bus for a decision with **no database session open** (D4).
+
+    A check without a wait only reads and never subscribes. A wait claims
+    one of the token's ``MAX_WAITS_PER_SESSION`` slots before it subscribes
+    (a token has one live session, and only its grants can be pending), so
+    an agent never holds more bus subscribers than that; more fail at once
+    with ``too_many_waits``."""
     wait = max(0.0, min(float(wait_seconds or 0), MAX_WAIT_SECONDS))
-    async with (
-        bus.subscribe() as queue
-    ):  # before the read, so no decision slips between
+    if wait == 0:
         async with sessionmaker() as db:
-            info = _grant_info(await _grant_for_token(db, token_id, grant_id))
-        if info.status != GrantStatus.pending.value or wait == 0:
-            return info
-        await wait_for_grant_change(queue, {grant_id}, wait)
+            return _grant_info(await _grant_for_token(db, token_id, grant_id))
+    with _wait_slot(token_id):
+        async with (
+            bus.subscribe() as queue
+        ):  # before the read, so no decision slips between
+            async with sessionmaker() as db:
+                info = _grant_info(await _grant_for_token(db, token_id, grant_id))
+            if info.status != GrantStatus.pending.value:
+                return info
+            await wait_for_grant_change(queue, {grant_id}, wait)
     async with sessionmaker() as db:
         return _grant_info(await _grant_for_token(db, token_id, grant_id))
+
+
+_waits_in_flight: dict[str, int] = {}
+
+
+@contextmanager
+def _wait_slot(token_id: str):
+    """Claims one of the token's (its live session's) grant-status wait
+    slots, or fails at once with ``too_many_waits``. No await between the
+    check and the claim, so the event loop can't interleave two claims."""
+    if _waits_in_flight.get(token_id, 0) >= MAX_WAITS_PER_SESSION:
+        raise TooManyWaitsError()
+    _waits_in_flight[token_id] = _waits_in_flight.get(token_id, 0) + 1
+    try:
+        yield
+    finally:
+        left = _waits_in_flight[token_id] - 1
+        if left:
+            _waits_in_flight[token_id] = left
+        else:
+            del _waits_in_flight[token_id]
 
 
 async def _load_grant(db: AsyncSession, grant_id: str) -> SecretGrant:
@@ -1085,17 +1184,25 @@ async def revoke_grants_for_secret(
     secret_id: str,
     *,
     keep_hosts: frozenset[str] = frozenset(),
+    approved_only: bool = False,
 ) -> int:
     """For callers inside ``write_transaction``: the secret was deleted, moved,
     turned off or shortened (D16). Pending requests are denied, approved
-    grants revoked."""
+    grants revoked.
+
+    ``approved_only`` (the value was rotated, or how the key is sent
+    changed): only approved grants are revoked, since the user approved
+    sending a specific key in a specific form. Pending requests stay for the
+    user to decide under the new settings; denying them would tell the agent
+    not to ask again."""
     now = utcnow()
+    states = (GrantStatus.approved,) if approved_only else _LIVE_GRANT_STATES
     rows = (
         (
             await db.execute(
                 select(SecretGrant).where(
                     SecretGrant.secret_id == secret_id,
-                    SecretGrant.status.in_(_LIVE_GRANT_STATES),
+                    SecretGrant.status.in_(states),
                 )
             )
         )
@@ -1153,8 +1260,26 @@ async def list_session_grants(db: AsyncSession, session_id: str) -> list[GrantIn
 
 async def expire_due(db: AsyncSession) -> int:
     """Marks due grants expired and records it (D20). Run every few seconds by
-    the lifespan sweeper; reads never depend on it."""
+    the lifespan sweeper; reads never depend on it. Reads first and takes
+    the write lock (BEGIN IMMEDIATE) only when something is due, so an idle
+    sweep never makes a writer wait."""
     now = utcnow()
+    live = (
+        (
+            await db.execute(
+                select(SecretGrant.status, SecretGrant.requested_at, SecretGrant.expires_at).where(
+                    SecretGrant.status.in_(_LIVE_GRANT_STATES)
+                )
+            )
+        )
+        .all()
+    )
+    if not any(
+        _status_at(status_, requested_at, expires_at, now) == GrantStatus.expired
+        for status_, requested_at, expires_at in live
+    ):
+        await db.commit()  # ends the read transaction (nothing was written)
+        return 0
     async with write_transaction(db) as txn:
         rows = (
             (
@@ -1283,10 +1408,12 @@ async def prune_agent_events(
     return total
 
 
-def _retention_days() -> int:
-    from app.core.config import get_settings
+async def _retention_days(db: AsyncSession) -> int:
+    """Read on every prune, so a value saved in Settings applies without a
+    restart: the saved value, else FORGE_AGENT_EVENT_RETENTION_DAYS."""
+    from app.services.settings import service as settings_service
 
-    return get_settings().agent_event_retention_days
+    return await settings_service.agent_event_retention_days(db)
 
 
 async def run_expiry_sweeper(
@@ -1306,7 +1433,8 @@ async def run_expiry_sweeper(
     WAL at once fail with "database is locked" (SQLite doesn't wait for that
     lock), so the app's own first requests go first.
 
-    The same loop prunes old timeline events: first about a minute after
+    The same loop prunes old timeline events and purges notes/documents in
+    the trash past its retention (services/trash): first about a minute after
     startup (so a Forge that restarts often still prunes), then hourly."""
     next_prune = clock() + prune_initial_delay
     while True:
@@ -1321,18 +1449,28 @@ async def run_expiry_sweeper(
         if clock() < next_prune:
             continue
         next_prune = clock() + prune_interval
-        days = _retention_days()
         now = utcnow()
+        days: int | None = None
         try:
             async with sessionmaker() as db:
+                days = await _retention_days(db)
                 await prune_agent_events(db, now, retention_days=days)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception(
                 "Agent timeline prune failed (cutoff %s); will retry next hour",
-                (now - timedelta(days=days)).isoformat(),
+                (now - timedelta(days=days)).isoformat() if days is not None else "unknown: retention not read",
             )
+        try:
+            from app.services.trash import service as trash_service
+
+            async with sessionmaker() as db:
+                await trash_service.purge_expired(db, now)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Trash purge failed; will retry next hour")
 
 
 def is_reserved_secret_header(name: str) -> bool:
@@ -1565,6 +1703,14 @@ async def http_call(
     method = _normalize_method(method)
     host = _url_host(url)
     async with sessionmaker() as db:
+        # A call that would be refused as busy is refused before phase 1,
+        # which takes the write lock and decrypts. _call_slot checks again
+        # (and claims) once the plan names the session.
+        if _calls_in_flight() >= MAX_CALLS_TOTAL:
+            raise TooManyCallsError()
+        live = await _live_session_for_token(db, token_id)
+        if live is not None and _in_flight.get(live.id, 0) >= MAX_CALLS_PER_SESSION:
+            raise TooManyCallsError()
         plan = await _plan_call(db, token_id, secret_id, method, host)
     with _call_slot(plan.session_id):
         return await _send_and_record(
@@ -1588,18 +1734,45 @@ async def _send_and_record(
     # Anything but a clean finish is recorded as a failure, never as "ok".
     outcome = "error"
     try:
-        raw = await _http.send(
-            method=method,
-            url=url,
-            expected_host=plan.host,
-            auth=plan.auth,
-            secret_value=plan.secret_value,
-            headers=headers,
-            content=body.encode("utf-8") if body is not None else None,
-        )
+        sent_status: int | None = None
+        try:
+            raw = await _http.send(
+                method=method,
+                url=url,
+                expected_host=plan.host,
+                auth=plan.auth,
+                secret_value=plan.secret_value,
+                headers=headers,
+                content=body.encode("utf-8") if body is not None else None,
+            )
+        except AppError as exc:
+            sent_status = getattr(exc, "upstream_status", None)
+            if sent_status is None:
+                raise
+            transit_cause = exc.code
+        if sent_status is not None:
+            # The host answered before the read failed: the request ran.
+            # Raised outside the except block, like the scrub case below.
+            status_code = sent_status
+            raise ResponseUnreadableError(sent_status, transit_cause, in_transit=True)
         path, status_code, duration_ms = raw.path, raw.status_code, raw.duration_ms
-        scrubbed = _scrub.scrub(raw, secret_id=plan.secret_id, secret_value=plan.secret_value, auth=plan.auth)
+        unreadable: str | None = None
+        try:
+            scrubbed = _scrub.scrub(raw, secret_id=plan.secret_id, secret_value=plan.secret_value, auth=plan.auth)
+        except AppError as exc:
+            unreadable = exc.code
+        if unreadable is not None:
+            # The request already ran upstream: say so, with the status,
+            # rather than a bare decode error the agent might retry on.
+            # Raised outside the except block so no library exception
+            # (a zlib/brotli error under upstream_error) rides along.
+            raise ResponseUnreadableError(raw.status_code, unreadable)
         outcome = "ok"
+    except ResponseUnreadableError as exc:
+        # The timeline keeps the specific reason (a timeout reads "timeout",
+        # as for any other call).
+        outcome = "timeout" if exc.cause == "upstream_timeout" else exc.cause
+        raise
     except AppError as exc:
         outcome = "timeout" if exc.code == "upstream_timeout" else exc.code
         raise
@@ -1760,9 +1933,75 @@ async def grant_views(db: AsyncSession, grants: list[GrantInfo]) -> list[dict]:
     return out
 
 
+_ITEM_REF_TYPES = ("note", "document")
+
+
+async def _item_states(
+    db: AsyncSession, refs: Iterable[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """(type, id) -> (state, current title) for notes/documents that still
+    exist: "live", or "trashed" (services/trash). Missing ones are absent."""
+    from app.models.document import Document
+    from app.models.note import Note
+
+    by_type: dict[str, set[str]] = {}
+    for ref_type, ref_id in refs:
+        if ref_type in _ITEM_REF_TYPES and ref_id:
+            by_type.setdefault(ref_type, set()).add(ref_id)
+    out: dict[tuple[str, str], tuple[str, str]] = {}
+    for ref_type, ids in by_type.items():
+        model = Note if ref_type == "note" else Document
+        rows = await db.execute(
+            select(model.id, model.title, model.deleted_at).where(model.id.in_(ids))
+        )
+        for row_id, title, deleted_at in rows.all():
+            out[(ref_type, row_id)] = ("trashed" if deleted_at else "live", title or "Untitled")
+    return out
+
+
 async def event_views(db: AsyncSession, events: list[EventInfo]) -> list[dict]:
+    """Events plus what the browser needs to render them: the secret's name,
+    and for note/document/link rows the state of the item they mention
+    (``ref_state``: "live", "trashed" or "deleted") so a row can open it or
+    its trash entry. A link row also lists the link's two items
+    (``link_items``) while the link exists."""
+    from app.models.knowledge import KnowledgeLink
+
     secrets = await _name_map(db, Secret, (e.secret_id for e in events))
-    return [{**e.__dict__, "secret_name": secrets.get(e.secret_id)} for e in events]
+    link_ids = {e.ref_id for e in events if e.ref_type == "link" and e.ref_id}
+    links: dict[str, KnowledgeLink] = {}
+    if link_ids:
+        rows = await db.execute(select(KnowledgeLink).where(KnowledgeLink.id.in_(link_ids)))
+        links = {link.id: link for link in rows.scalars().all()}
+    refs = [(e.ref_type, e.ref_id) for e in events if e.ref_type and e.ref_id]
+    for link in links.values():
+        refs += [(link.source_type, link.source_id), (link.target_type, link.target_id)]
+    states = await _item_states(db, refs)
+
+    def item(ref_type: str, ref_id: str) -> dict:
+        state, title = states.get((ref_type, ref_id), ("deleted", None))
+        return {"type": ref_type, "id": ref_id, "title": title, "state": state}
+
+    views = []
+    for e in events:
+        ref_state: str | None = None
+        link_items: list[dict] | None = None
+        if e.ref_type in _ITEM_REF_TYPES and e.ref_id:
+            ref_state = states.get((e.ref_type, e.ref_id), ("deleted", None))[0]
+        elif e.ref_type == "link" and e.ref_id:
+            link = links.get(e.ref_id)
+            ref_state = "live" if link else "deleted"
+            if link:
+                link_items = [item(link.source_type, link.source_id), item(link.target_type, link.target_id)]
+        views.append(
+            {
+                **e.__dict__,
+                "secret_name": secrets.get(e.secret_id),
+                "ref_state": ref_state,
+                "link_items": link_items,
+            }
+        )
+    return views
 
 
 async def recent_agent_use(db: AsyncSession, secret_id: str, *, limit: int = 10) -> list[dict]:
@@ -1795,3 +2034,15 @@ def subscribe():
     """Live bus subscription for the SSE route: an async context manager
     yielding a queue of messages (``None`` = dropped for falling behind)."""
     return bus.subscribe()
+
+
+# Bus message kind that ends every open SSE stream (never sent to the
+# browser): Forge was locked or its master password changed.
+AUTH_CHANGED = "auth_changed"
+
+
+def close_live_streams() -> None:
+    """Ends every open Agent Sessions stream; each browser reconnects and is
+    authenticated again. Called on lock and password change: lock only
+    deletes the browser's cookie copy, so the stream can't tell by itself."""
+    bus.publish({"kind": AUTH_CHANGED})

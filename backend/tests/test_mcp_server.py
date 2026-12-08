@@ -75,6 +75,9 @@ def mcp_client():
 
     app, previous = _fresh_app(_mcp_env("mcp-server-test"))
     with TestClient(app) as c:
+        # Signed in: the bootstrap token only creates the FIRST token, and
+        # these tests issue one per test. The session cookie provisions them.
+        assert c.post("/api/setup", json={"master_password": "correct horse battery"}).status_code == 200
         yield c
     _restore_env(previous)
 
@@ -213,8 +216,11 @@ def test_mcp_token_cannot_authenticate_against_the_rest_api(mcp_client):
     """AC19 - the two auth schemes are provably independent in both
     directions. This half: an MCP bearer token is meaningless to AuthDep,
     which only ever reads the forge_session cookie."""
+    from starlette.testclient import TestClient
+
     token = _provision_token(mcp_client)
-    response = mcp_client.get("/api/projects", headers={"Authorization": f"Bearer {token}"})
+    without_cookie = TestClient(mcp_client.app)  # the module client is signed in
+    response = without_cookie.get("/api/projects", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 401
 
 
@@ -222,8 +228,7 @@ def test_browser_session_cookie_cannot_authenticate_against_mcp():
     """AC19, the other half: a valid forge_session cookie must not satisfy
     McpBearerAuthMiddleware, which only ever reads the Authorization header.
     Uses its own fresh app/client (not the shared module-scoped mcp_client)
-    so completing first-run setup here can't leak state into other tests in
-    this module that assume setup hasn't happened yet."""
+    so its master password and cookie stay independent of the module's."""
     from starlette.testclient import TestClient
 
     app, previous = _fresh_app(_mcp_env("mcp-cookie-independence-test"))

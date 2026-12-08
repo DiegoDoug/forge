@@ -52,9 +52,11 @@ def _link_model_for(item_type: str) -> tuple[type, str]:
 
 async def _get_item_or_404(session: AsyncSession, item_type: str, item_id: str) -> None:
     if item_type == "note":
-        result = await session.execute(select(Note.id).where(Note.id == item_id))
+        result = await session.execute(select(Note.id).where(Note.id == item_id, Note.deleted_at.is_(None)))
     elif item_type == "document":
-        result = await session.execute(select(Document.id).where(Document.id == item_id))
+        result = await session.execute(
+            select(Document.id).where(Document.id == item_id, Document.deleted_at.is_(None))
+        )
     else:
         raise AppError(f"Unknown item type: {item_type!r}", status_code=422, code="unknown_item_type")
     if result.scalar_one_or_none() is None:
@@ -69,6 +71,18 @@ async def _title_for(session: AsyncSession, item_type: str, item_id: str) -> str
     return title or "Untitled"
 
 
+async def _trashed_refs(session: AsyncSession, refs: dict[str, set[str]]) -> set[tuple[str, str]]:
+    """The (type, id) pairs among ``refs`` that are in the trash."""
+    out: set[tuple[str, str]] = set()
+    for item_type, ids in refs.items():
+        if item_type not in ("note", "document") or not ids:
+            continue
+        model = Note if item_type == "note" else Document
+        rows = await session.execute(select(model.id).where(model.id.in_(ids), model.deleted_at.is_not(None)))
+        out.update((item_type, row_id) for row_id in rows.scalars().all())
+    return out
+
+
 # --- Query (T4) ----------------------------------------------------------
 
 
@@ -77,14 +91,16 @@ async def _candidate_notes(session: AsyncSession, q: str) -> list[Note]:
         # Delegates entirely to the existing FTS5-backed search - no MATCH
         # SQL of this module's own, per ADR-0015.
         return await notes_service.search_notes(session, q)
-    result = await session.execute(select(Note).order_by(Note.updated_at.desc()))
+    result = await session.execute(select(Note).where(Note.deleted_at.is_(None)).order_by(Note.updated_at.desc()))
     return list(result.scalars().all())
 
 
 async def _candidate_documents(session: AsyncSession, q: str) -> list[Document]:
     if q.strip():
         return await documents_service.search_documents(session, q)
-    result = await session.execute(select(Document).order_by(Document.updated_at.desc()))
+    result = await session.execute(
+        select(Document).where(Document.deleted_at.is_(None)).order_by(Document.updated_at.desc())
+    )
     return list(result.scalars().all())
 
 
@@ -174,9 +190,15 @@ async def list_knowledge(
 
 async def list_knowledge_tags(session: AsyncSession) -> list[tuple[Tag, int]]:
     """Tags actually assigned to a Note or Document, with counts (FR12) - a
-    tag used only by a Secret does not appear."""
-    note_rows = await session.execute(select(NoteTagLink.tag_id))
-    doc_rows = await session.execute(select(DocumentTagLink.tag_id))
+    tag used only by a Secret does not appear. Trashed items don't count."""
+    note_rows = await session.execute(
+        select(NoteTagLink.tag_id).join(Note, Note.id == NoteTagLink.note_id).where(Note.deleted_at.is_(None))
+    )
+    doc_rows = await session.execute(
+        select(DocumentTagLink.tag_id)
+        .join(Document, Document.id == DocumentTagLink.document_id)
+        .where(Document.deleted_at.is_(None))
+    )
     counts: dict[str, int] = {}
     for (tag_id,) in note_rows.all():
         counts[tag_id] = counts.get(tag_id, 0) + 1
@@ -308,12 +330,22 @@ async def list_links(session: AsyncSession, item_type: str, item_id: str) -> lis
             | ((KnowledgeLink.target_type == item_type) & (KnowledgeLink.target_id == item_id))
         )
     )
+    links = list(result.scalars().all())
+    others: dict[str, set[str]] = {}
+    for link in links:
+        others.setdefault(link.source_type, set()).add(link.source_id)
+        others.setdefault(link.target_type, set()).add(link.target_id)
+    trashed = await _trashed_refs(session, others)
     views: list[KnowledgeLinkView] = []
-    for link in result.scalars().all():
+    for link in links:
         if link.source_type == item_type and link.source_id == item_id:
             other_type, other_id = link.target_type, link.target_id
         else:
             other_type, other_id = link.source_type, link.source_id
+        if (other_type, other_id) in trashed:
+            # Kept while the other end is in the trash, so a restore brings
+            # the link back; hidden until then.
+            continue
         title = await _title_for(session, other_type, other_id)
         views.append(
             KnowledgeLinkView(
@@ -363,13 +395,16 @@ async def list_links_for_items(
         other_refs.setdefault(link.source_type, set()).add(link.source_id)
         other_refs.setdefault(link.target_type, set()).add(link.target_id)
     titles: dict[tuple[str, str], str] = {}
+    trashed: set[tuple[str, str]] = set()
     for other_type, ids in other_refs.items():
         if other_type not in ("note", "document"):
             continue
         model = Note if other_type == "note" else Document
-        rows = await session.execute(select(model.id, model.title).where(model.id.in_(ids)))
-        for row_id, row_title in rows.all():
+        rows = await session.execute(select(model.id, model.title, model.deleted_at).where(model.id.in_(ids)))
+        for row_id, row_title, row_deleted_at in rows.all():
             titles[(other_type, row_id)] = row_title or "Untitled"
+            if row_deleted_at is not None:
+                trashed.add((other_type, row_id))
 
     item_set = set(items)
     seen_by_item: dict[tuple[str, str], set[str]] = {item: set() for item in items}
@@ -377,7 +412,7 @@ async def list_links_for_items(
         source_key = (link.source_type, link.source_id)
         target_key = (link.target_type, link.target_id)
         for owner_key, other_key in ((source_key, target_key), (target_key, source_key)):
-            if owner_key not in item_set or link.id in seen_by_item[owner_key]:
+            if owner_key not in item_set or link.id in seen_by_item[owner_key] or other_key in trashed:
                 continue
             seen_by_item[owner_key].add(link.id)
             result[owner_key].append(
@@ -395,14 +430,20 @@ async def list_links_for_items(
 MISSING = object()  # item_project_id's "no such item" marker
 
 
-async def item_project_id(session: AsyncSession, item_type: str, item_id: str) -> object:
+async def item_project_id(
+    session: AsyncSession, item_type: str, item_id: str, *, include_trashed: bool = False
+) -> object:
     """The project a note/document belongs to (None when unscoped), or
     ``MISSING`` when the item does not exist. Used by the MCP link tools to
-    keep a project-bound token inside its project."""
-    if item_type == "note":
-        result = await session.execute(select(Note.project_id).where(Note.id == item_id))
-    elif item_type == "document":
-        result = await session.execute(select(Document.project_id).where(Document.id == item_id))
+    keep a project-bound token inside its project. A trashed item is
+    ``MISSING`` unless ``include_trashed`` (unlinking: a trashed end still
+    belongs to its project)."""
+    if item_type in ("note", "document"):
+        model = Note if item_type == "note" else Document
+        stmt = select(model.project_id).where(model.id == item_id)
+        if not include_trashed:
+            stmt = stmt.where(model.deleted_at.is_(None))
+        result = await session.execute(stmt)
     else:
         raise AppError(f"Unknown item type: {item_type!r}", status_code=422, code="unknown_item_type")
     row = result.first()
@@ -431,20 +472,13 @@ async def purge_links_for(session: AsyncSession, item_type: str, item_id: str) -
     """Deletes every knowledge_links row referencing (item_type, item_id)
     from either side (FR17) - service-enforced because knowledge_links is
     polymorphic and cannot carry a real FK (04_DATABASE.md SS2). Does not
-    commit: called from the route layer immediately before the owning
-    delete_note/delete_document call, per the T6/03_BACKEND.md SS2.2
-    delete-hook decision below.
+    commit. Called only when a trashed note/document is purged for good
+    (services/trash: "Delete forever" and the 30-day purge); a delete moves
+    the item to the trash and keeps its links for a restore.
 
-    Delete-hook direction decided: routes call this, not
-    services/notes/documents. The alternative (notes/service.py and
-    documents/service.py calling into services/knowledge/service.py
-    directly) would create a circular import - this module already imports
-    notes_service/documents_service at module level to delegate FTS search
-    (SS Query above), so the reverse import cannot also exist at module
-    level. Routing the hook through api/routes/notes.py and
-    api/routes/documents.py (T7) instead keeps both feature services free
-    of any knowledge-module dependency, which is also the narrower,
-    safer choice per 03_BACKEND.md SS2.2's own fallback.
+    Hook direction: services/trash calls this, never services/notes or
+    services/documents, because this module imports those two at module
+    level to delegate FTS search, so the reverse import would be circular.
     """
     result = await session.execute(
         select(KnowledgeLink).where(

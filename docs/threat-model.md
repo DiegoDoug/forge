@@ -2,7 +2,7 @@
 
 > **Purpose:** Name the assets, trust boundaries, attackers and threats for the Secrets vault, and say plainly which ones the current code handles and which it doesn't.
 > **Scope:** The vault (`app/services/secrets/`), the primitives that protect it (`app/core/security.py`), and the auth, backup, MCP and Agent Sessions paths that can reach it. Mechanism details are in [crypto-design.md](crypto-design.md), and gap IDs (G1–G15) refer to its §9.
-> **Status:** Current as of 2026-12-07 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
+> **Status:** Current as of 2026-12-08 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added; T19 agent deletes and the trash added 2026-12-08, its delete rate limit, every delete going to the Trash, and T6's stream re-check 2026-12-08). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
 
 ---
 
@@ -91,7 +91,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 ### T6. X4 replays a stolen session cookie
 
-- The token is valid until `expiry` (12 h default). `/api/auth/lock` only deletes the browser's copy (G9). There's no server-side session list to revoke one session.
+- The token is valid until `expiry` (12 h default). `/api/auth/lock` only deletes the browser's copy (G9). There's no server-side session list to revoke one session. Lock and password change do end every open Agent Sessions stream, and the stream re-checks the cookie on each ping, so an already-open stream doesn't outlive its session; a copied cookie can still reconnect until it expires.
 - Full revocation is possible only by changing the master password (which changes the HMAC key) or `FORGE_MASTER_KEY`.
 - The token isn't bound to IP, user-agent or a nonce.
 - **Status:** **Partial.** HttpOnly blocks JavaScript theft (XSS can't read it), but replay of a copied cookie works.
@@ -147,7 +147,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 - A grant lets the agent send any request with that method to any path on that host until it ends. A steered agent can delete, publish or overspend with a key the user meant for something narrow, and Forge can't tell a good request from a bad one.
 - One method per grant holds at the HTTP layer only. Forge refuses the method-override headers (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`), but an API that reads the method from a query or body parameter (`?_method=DELETE`) can still be told to act as another method, and the timeline records the request's own method.
-- Limits: per-secret allowed hosts; one method per grant (extra methods only if the user ticks them); 5, 15 or 60 minutes; one session; every call on the live timeline with method, host, path and status; Revoke on the grants rail; "Deny & end session" pauses the token at once. The agent's reason is shown marked as agent-written and unverified.
+- Limits: per-secret allowed hosts; one method per grant (extra methods only if the user ticks them); 5, 15 or 60 minutes; one session; every call on the live timeline with method, host, path and status; Revoke on the grants rail; "Deny & end session" pauses the token at once. The agent's reason is shown marked as agent-written and unverified. A grant covers the key and the form the user approved: rotating the value or changing how it is sent (auth style, header name, basic role or username) revokes approved grants in the same write, so a new key or form always needs a new approval.
 - **Status:** **Accepted residual risk.** Choose narrowly scoped keys; the Agent access form says an agent can do anything the key can.
 
 ### T15. X7 wears the user down (approval fatigue)
@@ -174,6 +174,13 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 - The Agent access form warns about this, and the README and docs don't claim that an agent never ends up holding a credential.
 - **Status:** **Accepted residual risk.** Mitigation is the user's choice of key: give agents scoped keys that can't create keys.
 
+### T19. X7 deletes the user's notes and documents
+
+- A bound token with `forge:delete` can delete any note or document in its project, including ones the user wrote; a prompt-injected agent may do so on purpose.
+- Limits: `confirm: true` must be in the structured call; the delete moves the item to the Trash (`deleted_at`), where it is hidden from the agent too and the user can restore it, tags and links included, for 30 days; the timeline row names the item's title; the Trash shows which token deleted it. The agent has no way to reach the Trash (it is `/api` only, browser session). Unbound tokens' and browser deletes go to the same Trash, so no MCP token can delete an item for good.
+- Per-token delete rate limit: any MCP token can delete at most 10 notes or documents per minute (`app/mcp/tools/_common.py::rate_limited_delete`, sliding window in memory); past that the call fails with `[delete_rate_limited]` and nothing is deleted, and a bound token's first refusal in each window goes on its timeline (`delete_refused`). A burst can still trash 10 items a minute, and a restart resets the window.
+- **Status:** **Partial.** Slowed to 10 a minute and recoverable for 30 days; after that, gone.
+
 ## 6. Summary matrix
 
 | Threat | Status | Main gap(s) |
@@ -196,6 +203,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 | T16 SSRF / DNS rebinding | Mitigated | n/a |
 | T17 Key reflection by a host | Partial | non-standard transforms |
 | T18 Credential minting | Accepted | key scope is the user's |
+| T19 Agent deletes user items | Partial | 30-day trash, 10 deletes/minute per token |
 
 ## 7. Suggested hardening, roughly by value per effort
 
