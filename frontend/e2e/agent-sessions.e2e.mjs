@@ -341,6 +341,29 @@ test("Deny & end session pauses the agent until Resume, which starts a new sessi
   await context.close();
 });
 
+test("a paused agent with two sessions has one Paused entry; the older session is under Recent", async () => {
+  await clearQueue();
+  const w = await world();
+  await api("POST", `/api/agent-sessions/${w.sessionId}/end`);
+  const second = await w.agent.tool("forge_start_session", {});
+  assert.notEqual(second.session_id, w.sessionId);
+  const grant = await w.agent.request(w.secret.id, "POST", "two sessions");
+  await api("POST", `/api/agent-sessions/grants/${grant.grant_id}/deny-and-end`);
+
+  const context = await newContext();
+  const page = await openPage(context, "/agent-sessions");
+  const rows = (group) =>
+    page.locator('aside[aria-label="Sessions"]').getByRole("region", { name: group }).getByRole("link", { name: new RegExp(`${w.label}(?!\\d)`) });
+  await rows("Paused").first().waitFor();
+  assert.equal(await rows("Paused").count(), 1, "one Paused entry per paused token");
+  assert.equal(await rows("Paused").first().getAttribute("href"), `/agent-sessions/${second.session_id}`, "the latest session");
+  assert.equal(await rows("Recent").count(), 1, "the older session is under Recent");
+  assert.equal(await rows("Recent").first().getAttribute("href"), `/agent-sessions/${w.sessionId}`);
+  assert.deepEqual(page.errors, []);
+  await api("POST", `/api/agent-sessions/tokens/${w.token.id}/resume`);
+  await context.close();
+});
+
 test("the timeline pages back 50 at a time while live rows land on top", async () => {
   await clearQueue();
   const w = await world();

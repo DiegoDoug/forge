@@ -263,6 +263,37 @@ def test_deny_and_end_pauses_the_agent_until_resumed(client, agent):
     assert [t["paused_at"] for t in tokens if t["id"] == agent["token"]["id"]] == [None]
 
 
+def test_a_paused_token_with_two_sessions_lists_its_latest_beyond_limit(client, agent):
+    """The sessions list shows one PAUSED entry per paused token: the latest
+    session by started_at (frontend groupSessions picks the same one, and
+    puts the token's older sessions under Recent). The list adds that
+    session even when ``limit`` cuts it, and only that one."""
+    first, error = agent["tool"]("forge_start_session", {"client_name": "Claude Code"})
+    assert not error, first
+    _ok(client.post(f"/api/agent-sessions/{first['session_id']}/end"))
+    second, error = agent["tool"]("forge_start_session", {"client_name": "Claude Code"})
+    assert not error, second
+    assert second["session_id"] != first["session_id"]
+    _ok(client.post(f"/api/agent-sessions/grants/{agent['request']()}/deny-and-end"))
+
+    token_id = agent["token"]["id"]
+    sessions = [
+        s for s in _ok(client.get("/api/agent-sessions")) if s["token_id"] == token_id
+    ]
+    assert {s["id"] for s in sessions} == {first["session_id"], second["session_id"]}
+    assert all(s["token_paused"] for s in sessions)
+    latest = max(sessions, key=lambda s: s["started_at"])
+    assert latest["id"] == second["session_id"]
+
+    cut = [
+        s["id"]
+        for s in _ok(client.get("/api/agent-sessions", params={"limit": 1}))
+        if s["token_id"] == token_id
+    ]
+    assert cut == [second["session_id"]], "only the latest session is added beyond limit"
+    _ok(client.post(f"/api/agent-sessions/tokens/{token_id}/resume"), 204)
+
+
 @pytest.mark.parametrize("site", ["same-site", "cross-site"])
 def test_a_form_post_from_another_site_cannot_resume_or_decide(client, agent, site):
     """Security.md (CSRF): these routes take no JSON body, so a plain form

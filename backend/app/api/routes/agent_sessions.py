@@ -161,9 +161,11 @@ async def resume(token_id: str, session: SessionDep) -> None:
 async def list_sessions(
     session: SessionDep, limit: int = Query(default=100, ge=1, le=500)
 ) -> list[dict]:
-    """Live sessions first, then recent. Paused tokens' last sessions are
-    included even when older than ``limit`` so the PAUSED group (D33) is never
-    missing one."""
+    """Live sessions first, then recent. Each paused token's latest session
+    (by started_at) is added even when ``limit`` cuts it, so the PAUSED group
+    (D33) is never missing one; the list can then be longer than ``limit``.
+    The page shows only that session under Paused, and the token's older
+    sessions under Recent (frontend ``groupSessions``)."""
     sessions = await agent_sessions.list_sessions(session, limit=limit)
     seen = {s.id for s in sessions}
     sessions += [

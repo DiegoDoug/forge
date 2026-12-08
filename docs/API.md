@@ -31,7 +31,9 @@ full reference.
   Most have no pagination yet (see [Roadmap.md](Roadmap.md)). The exceptions:
   an Agent Sessions timeline (`/api/agent-sessions/{id}/events`) pages with
   `before`/`after` seq cursors and `limit` (max 50), and the sessions list
-  takes `limit` (default 100, max 500).
+  takes `limit` (default 100, max 500); the latest session of each paused
+  token is added even when `limit` cuts it, so the list can be longer than
+  `limit`.
 
 ## Endpoint groups
 

@@ -26,19 +26,12 @@
 **Priority:** P3
 **Depends on:** trash for agent deletes (shipped)
 
+## Completed
+
 ### Show one Paused entry per paused token
 
-**What:** In the sessions list, group paused sessions by token and show only each paused token's latest session under Paused; older ones go under Recent. Add a test with two sessions on one paused token.
-
-**Why:** A paused token that ran several sessions appears once per session, though the API promises the last session of every paused token.
-
-**Context:** Found by the /gstack-ship specialist review (2026-12-07). `frontend/features/agent-sessions/api.ts` (`groupSessions`), `backend/app/api/routes/agent_sessions.py` (list route).
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
-## Completed
+The sessions list's Paused group now holds one entry per paused token: its latest session by `started_at`, the same one the list API adds beyond `limit` (`list_paused_sessions`); the token's older sessions go under Recent, and no session of a paused token shows under Live. `groupSessions` moved to `frontend/features/agent-sessions/group-sessions.ts` (no runtime imports) so it can be unit-tested: the frontend now has `npm test` (`node --test` over `features/**/*.test.mjs`, Node 22.18+ type stripping), run in CI. Tests: `group-sessions.test.mjs` (two sessions on one paused token, two paused tokens, revoked/live; failed before the fix), a backend API test with two sessions on one paused token (both listed; with `limit=1` only the latest is added), and a browser E2E flow (one Paused row linking the latest session, the older one under Recent). docs/API.md says the list can be longer than `limit`.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Per-token delete rate limit for agent deletes
 

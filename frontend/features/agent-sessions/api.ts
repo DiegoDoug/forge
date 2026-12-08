@@ -127,10 +127,4 @@ export function mcpAddCommand(token = "<token>"): string {
   return `claude mcp add --transport http forge ${origin}/mcp --header "Authorization: Bearer ${token}"`;
 }
 
-/** Live first, then paused agents (D33), then recent. */
-export function groupSessions(sessions: AgentSession[]) {
-  const paused = sessions.filter((s) => s.token_paused && !s.token_revoked);
-  const live = sessions.filter((s) => s.live && !paused.includes(s));
-  const recent = sessions.filter((s) => !live.includes(s) && !paused.includes(s));
-  return { live, paused, recent };
-}
+export { groupSessions } from "./group-sessions";

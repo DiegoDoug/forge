@@ -37,8 +37,11 @@ Converters/Utilities):
 - CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes
   to `master`: the backend suite (`python -m pytest` in `backend/`), the FDK
   framework tests (`pytest tools/tests`), the Claude hook tests
-  (`pytest tests/claude_hooks`), and `npm run lint` + `npm run build` in
+  (`pytest tests/claude_hooks`), and `npm run lint` + `npm test` + `npm run build` in
   `frontend/`. Run the ones your change touches locally first.
+- `npm test` in `frontend/` runs the frontend's unit tests (`node --test`
+  over `features/**/*.test.mjs`; Node 22.18+ loads the `.ts` modules they
+  import by stripping types, so keep those modules free of `@/` imports).
 - `npm run build` in `frontend/` must pass (it runs `tsc` as part of the
   Next.js build) — **don't** run this at the same time as `npm run dev`,
   they corrupt each other's `.next/` cache.
