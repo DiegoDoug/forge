@@ -6,6 +6,7 @@ from app.api.deps import AuthDep, SessionDep, session_cookie_kwargs
 from app.core.config import get_settings
 from app.core.security import issue_session_token
 from app.schemas.auth import ChangePasswordIn, MasterPasswordIn, SessionOut, SetupStatusOut
+from app.services.agent_sessions import service as agent_sessions
 from app.services.settings import service as settings_service
 
 router = APIRouter(tags=["auth"])
@@ -33,6 +34,7 @@ async def unlock(body: MasterPasswordIn, session: SessionDep, response: Response
 @router.post("/auth/lock", response_model=SessionOut, dependencies=[AuthDep])
 async def lock(response: Response) -> SessionOut:
     response.delete_cookie(get_settings().session_cookie_name, path="/")
+    agent_sessions.close_live_streams()
     return SessionOut(authenticated=False)
 
 
@@ -45,6 +47,7 @@ async def check_session() -> SessionOut:
 async def change_password(body: ChangePasswordIn, session: SessionDep, response: Response) -> SessionOut:
     config = await settings_service.change_master_password(session, body.current_password, body.new_password)
     _set_session_cookie(response, config.master_password_hash)
+    agent_sessions.close_live_streams()  # old cookies no longer verify
     return SessionOut(authenticated=True)
 
 

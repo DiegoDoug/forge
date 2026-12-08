@@ -38,18 +38,6 @@
 **Priority:** P3
 **Depends on:** trash for agent deletes (shipped)
 
-### Re-check auth on the live Agent Sessions stream
-
-**What:** Re-check the browser session on each ping of `GET /api/agent-sessions/stream`, or close open streams on lock/logout.
-
-**Why:** The stream checks auth only when it connects; after the session expires or the user locks Forge it keeps sending grant, session and token ids and states (never secret values) until it disconnects.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/api/routes/agent_sessions.py` (stream route).
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
 ### Guard the MCP tool-list filter against SDK changes
 
 **What:** Pin the `mcp` minor version, or add a test that fails if `ForgeMCPServer._handle_list_tools` / `_handle_list_resources` stop being called.
@@ -75,6 +63,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Re-check auth on the live Agent Sessions stream
+
+`GET /api/agent-sessions/stream` now re-checks the browser session (the same `require_auth` check, in its own short database session) on every ping and, while events keep coming, before an event once `AUTH_CHECK_SECONDS` (10s) have passed since the last check; when it fails the stream ends. Lock and password change also publish an internal `auth_changed` bus message that ends every open stream at once (lock only deletes the browser's cookie copy, so a re-check alone can't see it); the browser's EventSource reconnects and is authenticated like any request. docs/API.md and threat-model T6 updated. Tests: expiry on an idle stream, expiry on a busy stream, and lock.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Narrow the bootstrap token once setup is done
 

@@ -91,7 +91,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 
 ### T6. X4 replays a stolen session cookie
 
-- The token is valid until `expiry` (12 h default). `/api/auth/lock` only deletes the browser's copy (G9). There's no server-side session list to revoke one session.
+- The token is valid until `expiry` (12 h default). `/api/auth/lock` only deletes the browser's copy (G9). There's no server-side session list to revoke one session. Lock and password change do end every open Agent Sessions stream, and the stream re-checks the cookie on each ping, so an already-open stream doesn't outlive its session; a copied cookie can still reconnect until it expires.
 - Full revocation is possible only by changing the master password (which changes the HMAC key) or `FORGE_MASTER_KEY`.
 - The token isn't bound to IP, user-agent or a nonce.
 - **Status:** **Partial.** HttpOnly blocks JavaScript theft (XSS can't read it), but replay of a copied cookie works.

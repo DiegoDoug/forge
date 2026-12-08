@@ -454,6 +454,62 @@ def test_an_idle_stream_sends_a_ping_the_page_can_see(client, monkeypatch):
     assert lines[0] == "event: ready" and "event: ping" in lines
 
 
+def _drain(lines):
+    """Reads the stream until it ends; the helper fails the test after 10s
+    if it never does."""
+    return list(lines)
+
+
+def test_the_stream_closes_once_the_browser_session_expires(client, monkeypatch):
+    # Auth used to be checked only on connect: an expired session kept
+    # receiving grant/session/token ids and states until it disconnected.
+    import types
+
+    from app.api.routes import agent_sessions as routes
+    from app.core import security
+
+    monkeypatch.setattr(routes, "PING_SECONDS", 0.05)
+    with _live_stream(client) as (_, lines):
+        assert _next_event(lines)[0] == "ready"
+        later = time.time() + 365 * 24 * 3600
+        monkeypatch.setattr(security, "time", types.SimpleNamespace(time=lambda: later))
+        rest = _drain(lines)
+    # It may get one ping out before the check; it must end, not keep going.
+    assert rest.count("event: ping") <= 1
+
+
+def test_the_stream_re_checks_auth_while_events_keep_coming(client, agent, monkeypatch):
+    # A busy stream never goes silent long enough to ping, so the check
+    # can't hang off the ping alone.
+    import types
+
+    from app.api.routes import agent_sessions as routes
+    from app.core import security
+
+    monkeypatch.setattr(routes, "PING_SECONDS", 30.0)  # no ping in this test
+    monkeypatch.setattr(routes, "AUTH_CHECK_SECONDS", 0.0)  # check on every event
+    with _live_stream(client) as (_, lines):
+        assert _next_event(lines)[0] == "ready"
+        later = time.time() + 365 * 24 * 3600
+        monkeypatch.setattr(security, "time", types.SimpleNamespace(time=lambda: later))
+        agent["request"]()
+        rest = _drain(lines)
+    assert "event: grant" not in rest and "event: ping" not in rest
+
+
+def test_locking_forge_closes_open_streams(client):
+    # Lock only deletes the browser's cookie copy; the open stream must not
+    # outlive it.
+    try:
+        with _live_stream(client) as (_, lines):
+            assert _next_event(lines)[0] == "ready"
+            assert client.post("/api/auth/lock").status_code == 200
+            rest = _drain(lines)
+        assert "event: ping" not in rest
+    finally:
+        _ok(client.post("/api/auth/unlock", json={"master_password": "correct horse battery"}))
+
+
 def test_the_stream_says_ready_then_carries_grant_events(client, agent):
     with _live_stream(client) as (headers, lines):
         assert headers["content-type"].startswith("text/event-stream")

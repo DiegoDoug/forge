@@ -2031,3 +2031,15 @@ def subscribe():
     """Live bus subscription for the SSE route: an async context manager
     yielding a queue of messages (``None`` = dropped for falling behind)."""
     return bus.subscribe()
+
+
+# Bus message kind that ends every open SSE stream (never sent to the
+# browser): Forge was locked or its master password changed.
+AUTH_CHANGED = "auth_changed"
+
+
+def close_live_streams() -> None:
+    """Ends every open Agent Sessions stream; each browser reconnects and is
+    authenticated again. Called on lock and password change: lock only
+    deletes the browser's cookie copy, so the stream can't tell by itself."""
+    bus.publish({"kind": AUTH_CHANGED})

@@ -12,8 +12,10 @@ from collections.abc import AsyncIterable
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
-from app.api.deps import AuthDep, SameOriginDep, SessionDep
+from app.api.deps import AuthDep, SameOriginDep, SessionDep, require_auth
 from app.core.config import get_settings
+from app.core.errors import AppError
+from app.database.session import get_sessionmaker
 from app.schemas.agent_sessions import (
     AgentEventOut,
     AgentSessionOut,
@@ -49,6 +51,23 @@ def _no_transform(response: Response) -> None:
 # died looks like (found by the browser E2E). Keep it well under the
 # client's STALE_MS in frontend/features/agent-sessions/live-events.ts.
 PING_SECONDS = 10.0
+# The stream re-checks the browser session on every ping, and before an
+# event once this long has passed since the last check (a busy stream may
+# never go quiet long enough to ping).
+AUTH_CHECK_SECONDS = PING_SECONDS
+
+_PING = ServerSentEvent(event="ping", data={})
+
+
+async def _still_signed_in(cookie: str | None) -> bool:
+    """The connect-time check (AuthDep), again, in its own short database
+    session: the request's session isn't held open for the stream's life."""
+    try:
+        async with get_sessionmaker()() as db:
+            await require_auth(db, cookie)
+    except AppError:
+        return False
+    return True
 
 
 @router.get("/stream", response_class=EventSourceResponse, dependencies=[Depends(_no_transform)])
@@ -58,20 +77,35 @@ async def stream(request: Request) -> AsyncIterable[ServerSentEvent]:
     refetch the pending queue and the open timeline without a gap (D29, D32).
     Messages carry ids and states only; the client fetches details. FastAPI
     sends keep-alive comments, and a ``ping`` event goes out after
-    PING_SECONDS of silence (D1: heartbeat at least every 30 seconds)."""
+    PING_SECONDS of silence (D1: heartbeat at least every 30 seconds).
+
+    The stream ends when the browser session stops being valid (expired, or
+    the master password changed), checked on each ping and at least every
+    AUTH_CHECK_SECONDS while events flow, and at once when Forge is locked
+    or its password changed (``auth_changed``). The client reconnects, and
+    the reconnect is authenticated like any request."""
+    cookie = request.cookies.get("forge_session")  # what AuthDep read on connect
+    loop = asyncio.get_running_loop()
     async with agent_sessions.subscribe() as queue:
         yield ServerSentEvent(event="ready", data={}, retry=3000)
+        checked_at = loop.time()
         while not await request.is_disconnected():
             try:
                 message = await asyncio.wait_for(queue.get(), timeout=PING_SECONDS)
             except TimeoutError:
-                yield ServerSentEvent(event="ping", data={})
-                continue
-            if (
-                message is None
-            ):  # fell too far behind: end; the client reconnects and resyncs
+                message = _PING
+            if message is None:  # fell too far behind: end; the client reconnects and resyncs
                 return
-            yield ServerSentEvent(event=message.get("kind", "message"), data=message)
+            if message is not _PING and message.get("kind") == agent_sessions.AUTH_CHANGED:
+                return
+            if message is _PING or loop.time() - checked_at >= AUTH_CHECK_SECONDS:
+                if not await _still_signed_in(cookie):
+                    return
+                checked_at = loop.time()
+            if message is _PING:
+                yield _PING
+            else:
+                yield ServerSentEvent(event=message.get("kind", "message"), data=message)
 
 
 # ---------------------------------------------------------------- requests --
