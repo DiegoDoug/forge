@@ -393,6 +393,55 @@ test("Settings saves the timeline retention, which the session page then shows",
   await context.close();
 });
 
+test("a note deleted in the browser waits in the Trash: restore it, then delete it forever", async () => {
+  const title = `Trash e2e ${Date.now()}`;
+  // Off to the side: other flows leave notes at the board's origin, on top of it.
+  const note = await api("POST", "/api/notes", { title, content: "restore me", pos_x: 640, pos_y: 360 });
+  const context = await newContext();
+  const page = await openPage(context, "/notes");
+  const card = () => page.locator(`xpath=//input[@value="${title}"]/ancestor::div[contains(@class, "absolute")][1]`);
+  const deleteFromBoard = async () => {
+    await card().getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+    await dialog.getByText("The note moves to the Trash").waitFor();
+    await dialog.getByRole("button", { name: "Move to Trash" }).click();
+    await eventually(async () => (await card().count()) === 0, { message: "the note leaves the board" });
+  };
+
+  await card().waitFor();
+  await deleteFromBoard();
+  assert.ok(!(await api("GET", "/api/notes")).some((n) => n.id === note.id), "a trashed note isn't listed");
+
+  // Library -> Trash, from the sidebar.
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Trash" }).click();
+  await page.waitForURL(/\/trash/);
+  const row = page.locator(`#trash-note-${note.id}`);
+  await row.getByText(title).waitFor();
+  await row.getByText(/Deleted in Forge/).waitFor();
+
+  await row.getByRole("button", { name: `Restore "${title}"` }).click();
+  await page.getByText(`Restored "${title}"`).waitFor();
+  await eventually(async () => (await row.count()) === 0, { message: "the row leaves the Trash" });
+  assert.ok((await api("GET", "/api/notes")).some((n) => n.id === note.id), "the note is back");
+  await page.goto(`${BASE}/notes`);
+  await card().waitFor();
+
+  await deleteFromBoard();
+  await page.goto(`${BASE}/trash`);
+  await row.getByText(/Deleted in Forge/).waitFor();
+  await row.getByRole("button", { name: `Delete "${title}" forever` }).click();
+  const confirm = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  await confirm.getByText("can't be restored").waitFor();
+  await confirm.getByRole("button", { name: "Delete forever" }).click();
+  await page.getByText(`Deleted "${title}" for good`).waitFor();
+  await eventually(async () => (await row.count()) === 0, { message: "the row is gone" });
+  const trash = await api("GET", "/api/trash");
+  assert.ok(!trash.items.some((i) => i.id === note.id), "gone from the Trash");
+  assert.ok(!(await api("GET", "/api/notes")).some((n) => n.id === note.id), "and from the notes");
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
 test("the timeline pages back 50 at a time while live rows land on top", async () => {
   await clearQueue();
   const w = await world();
