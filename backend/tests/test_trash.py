@@ -410,6 +410,18 @@ def test_purge_expired_removes_only_items_past_retention(env, world):
     assert ("note", old) not in ids and ("note", recent) in ids
 
 
+def test_trash_list_shows_a_140_character_excerpt(env, world):
+    # Value: protects=the Trash list excerpt is the item's first 140 characters (now cut in SQL);
+    # fails_when=the substr length or column changes; why_new=no test read the excerpt; seam=none;
+    # no_claim=memory use of the list (not measured)
+    body = "x" * 500
+    note = _note(env, world, "long trash", content=body)
+    _ok(env, world["bound"], "forge_delete_note", {"note_id": note, "confirm": True})
+    item = next(i for i in _trash(env)["items"] if i["id"] == note)
+    assert item["excerpt"] == body[:140]
+    assert env.post(f"/api/trash/note/{note}/restore").status_code == 200
+
+
 # ---------------------------------------------------------------- backup ---
 
 

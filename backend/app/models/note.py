@@ -28,7 +28,7 @@ class Note(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow, index=True)
 
-    # Trash (0014): set when a project-bound MCP token deletes the note. A
+    # Trash (0014): set when the note is deleted (browser or any MCP token). A
     # trashed note is hidden from every list, search and get until it is
     # restored or purged (services/trash).
     deleted_at: datetime | None = Field(default=None, index=True)

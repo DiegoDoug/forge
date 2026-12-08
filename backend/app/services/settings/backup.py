@@ -97,7 +97,9 @@ async def export_backup(session: AsyncSession) -> dict:
         # Instance settings the user chose. Never the master password hash
         # (a restore must not change the password) or setup timestamps.
         "settings": {
-            "theme": config.theme,
+            # A theme the import would refuse (only storable through the API
+            # before its length check) is left out, so the backup restores.
+            **({"theme": config.theme} if config.theme and len(config.theme) <= THEME_MAX_LENGTH else {}),
             "agent_event_retention_days": config.agent_event_retention_days,
         },
         "folders": [{"id": f.id, "name": f.name, "parent_id": f.parent_id} for f in folders],

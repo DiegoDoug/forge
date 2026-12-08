@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -77,15 +77,24 @@ async def _get_trashed_or_404(session: AsyncSession, item_type: str, item_id: st
 
 async def list_trash(session: AsyncSession, *, project_id: str | None = None) -> list[TrashItem]:
     """Every trashed note and document, newest deletion first."""
-    rows: list[tuple[str, Note | Document]] = []
+    # Only the columns the list shows, and a short excerpt cut in SQL: the
+    # trash can hold up to 30 days of deletes, so full contents stay unread.
+    rows: list[tuple[str, tuple]] = []
     for item_type, model in _MODELS.items():
-        stmt = select(model).where(model.deleted_at.is_not(None))
+        stmt = select(
+            model.id,
+            model.title,
+            func.substr(model.content, 1, _EXCERPT_LENGTH),
+            model.project_id,
+            model.deleted_at,
+            model.deleted_by_token_id,
+        ).where(model.deleted_at.is_not(None))
         if project_id:
             stmt = stmt.where(model.project_id == project_id)
         result = await session.execute(stmt)
-        rows.extend((item_type, row) for row in result.scalars().all())
+        rows.extend((item_type, row) for row in result.all())
 
-    token_ids = {row.deleted_by_token_id for _, row in rows if row.deleted_by_token_id}
+    token_ids = {row[5] for _, row in rows if row[5]}
     names: dict[str, str] = {}
     if token_ids:
         result = await session.execute(select(McpToken.id, McpToken.name).where(McpToken.id.in_(token_ids)))
@@ -94,16 +103,16 @@ async def list_trash(session: AsyncSession, *, project_id: str | None = None) ->
     items = [
         TrashItem(
             type=item_type,
-            id=row.id,
-            title=row.title or "Untitled",
-            excerpt=row.content[:_EXCERPT_LENGTH],
-            project_id=row.project_id,
-            deleted_at=_aware(row.deleted_at),
-            purge_at=_aware(row.deleted_at) + timedelta(days=TRASH_RETENTION_DAYS),
-            deleted_by_token_id=row.deleted_by_token_id,
-            deleted_by_token_name=names.get(row.deleted_by_token_id) if row.deleted_by_token_id else None,
+            id=item_id,
+            title=title or "Untitled",
+            excerpt=excerpt or "",
+            project_id=item_project_id,
+            deleted_at=_aware(deleted_at),
+            purge_at=_aware(deleted_at) + timedelta(days=TRASH_RETENTION_DAYS),
+            deleted_by_token_id=token_id,
+            deleted_by_token_name=names.get(token_id) if token_id else None,
         )
-        for item_type, row in rows
+        for item_type, (item_id, title, excerpt, item_project_id, deleted_at, token_id) in rows
     ]
     items.sort(key=lambda item: item.deleted_at, reverse=True)
     return items
@@ -111,15 +120,20 @@ async def list_trash(session: AsyncSession, *, project_id: str | None = None) ->
 
 async def restore(session: AsyncSession, item_type: str, item_id: str) -> Note | Document:
     """Takes an item out of the trash, with its tags and links. Its project
-    is kept, or is empty if that project was deleted meanwhile."""
-    row = await _get_trashed_or_404(session, item_type, item_id)
-    row.deleted_at = None
-    row.deleted_by_token_id = None
-    session.add(row)
-    activity.record(
-        session, ActivityAction.updated, item_type, item_id, f'Restored {item_type} "{row.title or "Untitled"}" from trash'
-    )
-    await session.commit()
+    is kept, or is empty if that project was deleted meanwhile.
+
+    Runs under BEGIN IMMEDIATE like the hourly purge, so a restore racing
+    the purge either wins or finds the item gone ("not found in trash")."""
+    from app.services.agent_sessions.service import write_transaction
+
+    async with write_transaction(session):
+        row = await _get_trashed_or_404(session, item_type, item_id)
+        row.deleted_at = None
+        row.deleted_by_token_id = None
+        session.add(row)
+        activity.record(
+            session, ActivityAction.updated, item_type, item_id, f'Restored {item_type} "{row.title or "Untitled"}" from trash'
+        )
     await session.refresh(row)
     return row
 
@@ -137,12 +151,14 @@ async def _purge_row(session: AsyncSession, item_type: str, row: Note | Document
 
 async def delete_forever(session: AsyncSession, item_type: str, item_id: str) -> None:
     """"Delete forever" from the Trash view. Only trashed items: a live item
-    is "not found in trash"."""
-    row = await _get_trashed_or_404(session, item_type, item_id)
-    title = row.title or "Untitled"
-    await _purge_row(session, item_type, row)
-    activity.record(session, ActivityAction.deleted, item_type, item_id, f'Permanently deleted {item_type} "{title}"')
-    await session.commit()
+    is "not found in trash". Runs under BEGIN IMMEDIATE like the purge."""
+    from app.services.agent_sessions.service import write_transaction
+
+    async with write_transaction(session):
+        row = await _get_trashed_or_404(session, item_type, item_id)
+        title = row.title or "Untitled"
+        await _purge_row(session, item_type, row)
+        activity.record(session, ActivityAction.deleted, item_type, item_id, f'Permanently deleted {item_type} "{title}"')
 
 
 async def purge_expired(
@@ -152,9 +168,8 @@ async def purge_expired(
     one transaction; returns how many went. Run hourly by the Agent Sessions
     sweeper.
 
-    Runs under BEGIN IMMEDIATE (the broker's write_transaction), so a row
-    restored while the purge runs is either restored first (and skipped) or
-    waits for the purge: the select and the delete see the same state."""
+    Runs under BEGIN IMMEDIATE (the broker's write_transaction), as do
+    restore and delete forever, so they never interleave with the purge."""
     from app.services.agent_sessions.service import write_transaction
 
     cutoff = now - timedelta(days=retention_days)

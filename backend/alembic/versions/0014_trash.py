@@ -1,10 +1,10 @@
-"""Trash for notes and documents a project-bound agent deletes, and item
+"""Trash for deleted notes and documents, and item
 titles on timeline events.
 
 Adds to ``notes`` and ``documents``:
 
-- ``deleted_at`` (nullable, indexed): set when a project-bound MCP token
-  deletes the item. The row stays, hidden from every list, search and get,
+- ``deleted_at`` (nullable, indexed): set when the item is deleted (at
+  first only by project-bound MCP tokens; later every delete). The row stays, hidden from every list, search and get,
   until the user restores it or it is purged (explicitly, or 30 days later).
 - ``deleted_by_token_id`` (nullable, no FK): the token that deleted it, so
   the Trash view can say which agent did it after the token is gone.
