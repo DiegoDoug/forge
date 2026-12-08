@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { OutputField } from "@/components/output-field";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
 
 const ALGORITHMS: { label: string; value: "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512" }[] = [
   { label: "SHA-1", value: "SHA-1" },
@@ -21,7 +22,7 @@ function toHex(buffer: ArrayBuffer): string {
 }
 
 export function ChecksumTool() {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(useToolInput(""));
   const [textHashes, setTextHashes] = useState<Record<string, string>>({});
   const [file, setFile] = useState<File | null>(null);
   const [fileHashes, setFileHashes] = useState<Record<string, string>>({});

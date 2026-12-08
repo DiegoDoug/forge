@@ -5,9 +5,10 @@ import { useMemo, useState } from "react";
 
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function DiffTool() {
-  const [left, setLeft] = useState("line one\nline two\nline three");
+  const [left, setLeft] = useState(useToolInput("line one\nline two\nline three"));
   const [right, setRight] = useState("line one\nline TWO\nline three\nline four");
 
   const changes = useMemo(() => diffLines(left, right), [left, right]);

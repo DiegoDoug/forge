@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { CopyButton } from "@/components/copy-button";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function JsonTool() {
-  const [input, setInput] = useState('{\n  "hello": "world"\n}');
+  const [input, setInput] = useState(useToolInput('{\n  "hello": "world"\n}'));
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
 

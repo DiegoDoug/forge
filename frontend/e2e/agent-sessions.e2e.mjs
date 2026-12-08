@@ -614,7 +614,7 @@ test("a leader tab whose timers are throttled keeps the stream on a LAN origin (
 test("copy buttons work on a plain-HTTP LAN origin (no Clipboard API)", async () => {
   if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
   const context = await newContext({}, LAN_BASE);
-  const page = await openPage(context, "/converters", LAN_BASE);
+  const page = await openPage(context, "/tools/json", LAN_BASE);
   const env = await page.evaluate(() => ({ secure: window.isSecureContext, clipboard: !!navigator.clipboard }));
   assert.deepEqual(env, { secure: false, clipboard: false }, "this origin must lack the Clipboard API");
   // What a copy actually puts on the clipboard: the copy event's payload.

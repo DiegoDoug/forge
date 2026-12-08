@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { CopyButton } from "@/components/copy-button";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function YamlTool() {
-  const [input, setInput] = useState("hello: world\nlist:\n  - one\n  - two\n");
+  const [input, setInput] = useState(useToolInput("hello: world\nlist:\n  - one\n  - two\n"));
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
 

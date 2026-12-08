@@ -11,36 +11,47 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { cryptoApi } from "./api";
+import { decodeJwt } from "@/lib/detect/parsers";
+import { useToolInput } from "@/features/tools/tool-input";
 
 const ALGORITHMS = ["HS256", "HS384", "HS512"];
 
 export function JwtDecodeTool() {
-  const [token, setToken] = useState("");
-  const decode = useMutation({
-    mutationFn: () => cryptoApi.jwtDecode(token),
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Invalid JWT"),
-  });
+  const [token, setToken] = useState(useToolInput(""));
+  // Decoding is a pure read of the token's first two segments, so it happens
+  // in the browser as you type; the token never leaves the page.
+  const decoded = token.trim() ? decodeJwt(token) : null;
 
   return (
     <ToolCard title="Decode" description="Inspect a JWT's header and payload (no signature check)">
-      <Textarea value={token} onChange={(e) => setToken(e.target.value)} placeholder="eyJhbGciOi…" rows={3} className="font-mono text-xs" />
-      <Button size="sm" variant="outline" className="w-fit" onClick={() => decode.mutate()} disabled={!token}>
-        Decode
-      </Button>
-      {decode.data ? (
-        <div className="grid grid-cols-2 gap-2">
+      <Textarea
+        value={token}
+        onChange={(e) => setToken(e.target.value)}
+        placeholder="eyJhbGciOi…"
+        rows={3}
+        aria-label="JWT"
+        className="font-mono text-xs"
+      />
+      {decoded && !decoded.ok ? <p className="text-xs text-destructive">{decoded.error.message}</p> : null}
+      {decoded?.ok ? (
+        <div className="grid gap-2 sm:grid-cols-2">
           <div>
             <p className="mb-1 text-xs font-medium text-muted-foreground">Header</p>
-            <pre className="max-h-40 overflow-auto rounded-lg border border-border bg-muted/40 p-2 text-xs">
-              {JSON.stringify(decode.data.header, null, 2)}
+            <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-muted/40 p-2 text-xs">
+              {JSON.stringify(decoded.value.header, null, 2)}
             </pre>
           </div>
           <div>
             <p className="mb-1 text-xs font-medium text-muted-foreground">Payload</p>
-            <pre className="max-h-40 overflow-auto rounded-lg border border-border bg-muted/40 p-2 text-xs">
-              {JSON.stringify(decode.data.payload, null, 2)}
+            <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-muted/40 p-2 text-xs">
+              {JSON.stringify(decoded.value.payload, null, 2)}
             </pre>
           </div>
+          {decoded.value.exp !== null ? (
+            <p className="text-xs text-muted-foreground sm:col-span-2">
+              Expires {new Date(decoded.value.exp * 1000).toISOString()}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </ToolCard>
@@ -48,7 +59,7 @@ export function JwtDecodeTool() {
 }
 
 export function JwtVerifyTool() {
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(useToolInput(""));
   const [secret, setSecret] = useState("");
   const [algorithm, setAlgorithm] = useState("HS256");
   const verify = useMutation({ mutationFn: () => cryptoApi.jwtVerify(token, secret, algorithm) });

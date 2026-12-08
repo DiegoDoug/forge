@@ -1,3 +1,6 @@
+"use client";
+
+import { useStandaloneTool } from "@/features/tools/tool-input";
 import { cn } from "@/lib/utils";
 
 export function ToolCard({
@@ -11,6 +14,9 @@ export function ToolCard({
   children: React.ReactNode;
   className?: string;
 }) {
+  // On its own /tools/<id> page the page header already names the tool, so
+  // the card drops its title and border and is just the tool's body.
+  if (useStandaloneTool()) return <div className="flex flex-col gap-3">{children}</div>;
   return (
     <div className={cn("flex flex-col gap-3 rounded-xl border border-border p-4", className)}>
       <div>

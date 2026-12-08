@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { OutputField } from "@/components/output-field";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
 
 function hexToRgb(hex: string): [number, number, number] | null {
   const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex.trim());
@@ -40,7 +41,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 }
 
 export function ColorTool() {
-  const [hex, setHex] = useState("#6366f1");
+  const [hex, setHex] = useState(useToolInput("#6366f1"));
 
   const rgb = useMemo(() => hexToRgb(hex), [hex]);
   const hsl = rgb ? rgbToHsl(...rgb) : null;

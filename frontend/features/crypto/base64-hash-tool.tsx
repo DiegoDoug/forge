@@ -10,11 +10,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { cryptoApi } from "./api";
+import { useToolInput } from "@/features/tools/tool-input";
 
 const HASH_ALGORITHMS = ["md5", "sha1", "sha256", "sha384", "sha512", "blake2b", "blake2s"];
 
 export function Base64Tool() {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(useToolInput(""));
   const [urlSafe, setUrlSafe] = useState(false);
 
   const encode = useMutation({ mutationFn: () => cryptoApi.base64Encode(text, urlSafe) });
@@ -41,7 +42,7 @@ export function Base64Tool() {
 }
 
 export function HashTool() {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(useToolInput(""));
   const [algorithm, setAlgorithm] = useState("sha256");
   const [expected, setExpected] = useState("");
 

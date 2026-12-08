@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { OutputField } from "@/components/output-field";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function UrlEncodeTool() {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(useToolInput(""));
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -42,7 +43,7 @@ export function UrlEncodeTool() {
 }
 
 export function UnicodeInspector() {
-  const [text, setText] = useState("café 👋");
+  const [text, setText] = useState(useToolInput("café 👋"));
 
   const chars = Array.from(text).map((ch) => ({
     ch,

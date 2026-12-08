@@ -3,6 +3,7 @@ import { CommandPaletteProvider } from "@/components/command-palette/command-pal
 import { AppShell } from "@/components/app-shell/app-shell";
 import { AgentLiveProvider } from "@/features/agent-sessions/live-provider";
 import { ApprovalRequestCard } from "@/features/agent-sessions/approval-request-card";
+import { HandoffGuard } from "@/features/tools/handoff-guard";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -13,6 +14,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <CommandPaletteProvider>
           <AppShell>{children}</AppShell>
           <ApprovalRequestCard />
+          <HandoffGuard />
         </CommandPaletteProvider>
       </AgentLiveProvider>
     </AuthGate>

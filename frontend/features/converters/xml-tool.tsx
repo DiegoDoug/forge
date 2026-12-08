@@ -7,12 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { CopyButton } from "@/components/copy-button";
+import { useToolInput } from "@/features/tools/tool-input";
 
 const parser = new XMLParser({ ignoreAttributes: false });
 const builder = new XMLBuilder({ ignoreAttributes: false, format: true });
 
 export function XmlTool() {
-  const [input, setInput] = useState('<root>\n  <hello id="1">world</hello>\n</root>');
+  const [input, setInput] = useState(useToolInput('<root>\n  <hello id="1">world</hello>\n</root>'));
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
 
