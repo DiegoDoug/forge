@@ -1472,3 +1472,5 @@ Eng Completion Summary
 | 23 | Eng | `/tools/[id]` lazy route and client redirect pages (E7) | Mechanical | P3 | Per-tool bundles; `redirects()` cannot map `tab` | Config redirects |
 | 24 | Eng | detect() cap, ReDoS fixtures, DOM-safe masking (E8) | Mechanical | P1 | A large paste must not freeze the tab | No cap |
 | 25 | Eng | Keep the backend tool_ids.json copy (T-ENG-3) | Taste | P5 | Keeps CEO X2 and the strict catalog | Pattern-validated keys |
+
+**Final gate (2026-12-08):** APPROVED by the owner with `rec`. All 18 taste decisions took the recommended option (d1–d18 = a); p1 = approve as-is. No user challenges.
