@@ -442,6 +442,41 @@ test("a note deleted in the browser waits in the Trash: restore it, then delete 
   await context.close();
 });
 
+test("the theme saved on the server wins over the browser's copy, without painting the app in the old one", async () => {
+  await api("PUT", "/api/settings/theme", { theme: "light" });
+  const context = await newContext();
+  // This browser's own copy says dark. Record the theme the app shell first
+  // renders with (the sidebar's first appearance).
+  await context.addInitScript(() => {
+    if (!localStorage.getItem("theme")) localStorage.setItem("theme", "dark");
+    new MutationObserver((_, observer) => {
+      if (document.querySelector('nav[aria-label="Primary"]')) {
+        window.__firstShellClass = document.documentElement.className;
+        observer.disconnect();
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  try {
+    const page = await openPage(context, "/settings");
+    await page.getByRole("navigation", { name: "Primary" }).waitFor();
+    assert.match(await page.evaluate(() => window.__firstShellClass), /\blight\b/, "the shell's first paint is already light");
+    assert.equal(await page.evaluate(() => localStorage.getItem("theme")), "light", "the local copy follows the server");
+
+    // A choice here is saved and sticks: no switch back on reload.
+    await page.getByRole("button", { name: "Dark", exact: true }).click();
+    await eventually(async () => (await api("GET", "/api/settings/theme")).theme === "dark", { message: "the server saves dark" });
+    await page.reload();
+    await page.getByRole("navigation", { name: "Primary" }).waitFor();
+    assert.match(await page.evaluate(() => window.__firstShellClass), /\bdark\b/);
+    await sleep(500);
+    assert.match(await page.evaluate(() => document.documentElement.className), /\bdark\b/);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await api("PUT", "/api/settings/theme", { theme: "dark" });
+    await context.close();
+  }
+});
+
 test("the timeline pages back 50 at a time while live rows land on top", async () => {
   await clearQueue();
   const w = await world();

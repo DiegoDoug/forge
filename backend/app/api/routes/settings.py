@@ -25,6 +25,15 @@ async def about() -> AboutOut:
     return AboutOut(name="Forge", version=VERSION, environment=settings.environment)
 
 
+@router.get("/theme")
+async def get_theme(session: SessionDep) -> dict:
+    """The theme last chosen in any browser. The browser applies it after
+    unlock: the server's copy wins over the browser's own (localStorage),
+    which only paints the first frames."""
+    config = await settings_service.get_config(session)
+    return {"theme": config.theme}
+
+
 @router.put("/theme")
 async def update_theme(body: ThemeIn, session: SessionDep) -> dict:
     config = await settings_service.update_theme(session, body.theme)

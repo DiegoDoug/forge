@@ -27,7 +27,11 @@ export interface AgentEventRetention {
   max_days: number;
 }
 
+/** The theme saved on the server; it wins over the browser's copy (features/settings/theme-sync.ts). */
+export const themeKey = ["settings", "theme"] as const;
+
 export const settingsApi = {
+  theme: () => api.get<{ theme: string }>("/api/settings/theme"),
   about: () => api.get<AboutInfo>("/api/settings/about"),
   updateTheme: (theme: string) => api.put<{ theme: string }>("/api/settings/theme", { theme }),
   exportBackup: () => api.get<BackupBundle>("/api/settings/backup"),

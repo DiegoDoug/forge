@@ -17,7 +17,7 @@ import { formatBytes } from "@/lib/format";
 import { authApi } from "@/features/auth/api";
 import { McpTokensCard } from "@/features/mcp-tokens/mcp-tokens-card";
 import { NotificationSettingsCard } from "@/features/agent-sessions/notification-settings";
-import { settingsApi, type BackupBundle } from "@/features/settings/api";
+import { settingsApi, themeKey, type BackupBundle } from "@/features/settings/api";
 import { RetentionCard } from "@/features/settings/retention-card";
 
 export default function SettingsPage() {
@@ -34,7 +34,14 @@ export default function SettingsPage() {
   const [pendingImport, setPendingImport] = useState<BackupBundle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const themeMutation = useMutation({ mutationFn: settingsApi.updateTheme });
+  const themeMutation = useMutation({
+    mutationFn: settingsApi.updateTheme,
+    onError: (err) => {
+      toast.error(err instanceof Error ? `Couldn't save the theme: ${err.message}` : "Couldn't save the theme");
+      // The server's copy wins (theme-sync.ts): refetch it, which puts the saved theme back.
+      void queryClient.invalidateQueries({ queryKey: themeKey });
+    },
+  });
   const passwordMutation = useMutation({
     mutationFn: () => authApi.changePassword(currentPassword, newPassword),
     onSuccess: () => {
@@ -47,11 +54,9 @@ export default function SettingsPage() {
 
   const importMutation = useMutation({
     mutationFn: settingsApi.importBackup,
-    onSuccess: (result, bundle) => {
-      // A version 2 backup restores the settings too: apply its theme here
-      // (the browser keeps its own copy) and refetch the retention card.
-      const restored = bundle.settings?.theme;
-      if (restored === "dark" || restored === "light" || restored === "system") setTheme(restored);
+    onSuccess: (result) => {
+      // A version 2 backup restores the settings too: refetching them applies
+      // the restored theme (AuthGate's sync) and updates the retention card.
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
       toast.success(
         `Imported ${result.secrets} secrets, ${result.notes} notes${result.settings ? " and your settings" : ""}`,
@@ -62,6 +67,8 @@ export default function SettingsPage() {
 
   function setThemeAndSync(next: string) {
     setTheme(next);
+    // Keep the cached server copy in step, so AuthGate's sync doesn't switch back.
+    queryClient.setQueryData(themeKey, { theme: next });
     themeMutation.mutate(next);
   }
 

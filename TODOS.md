@@ -1,24 +1,15 @@
 # TODOS
 
-## Agent Sessions
+## Completed
 
 ### Theme from the server
 
-**What:** Read the theme saved in `app_config` back into the browser (on unlock, or on a fresh browser), instead of only writing it.
-
-**Why:** The browser keeps its own theme (next-themes, localStorage); `PUT /api/settings/theme` stores it but nothing reads it. A restored backup's theme reaches the browser that did the import (the Settings page applies it), not other browsers.
-
-**Context:** `frontend/app/(app)/settings/page.tsx` (`setThemeAndSync`, import `onSuccess`), `backend/app/services/settings/service.py` (`update_theme`); no GET exposes the theme today.
-
-**Effort:** S
-**Priority:** P4
-**Depends on:** None
-
-## Completed
+The browser now reads the saved theme (`GET /api/settings/theme`, browser session) after unlock. Precedence: the server's copy is the last choice from any browser, so it wins; the browser's localStorage copy (next-themes) only paints the page until the server answers. `AuthGate` fetches it with the session check and keeps its loading screen up until it is applied, so the app never paints in the old theme; a failed read keeps the browser's copy and doesn't hold the app back. It applies when the server's copy arrives or changes, not when the local copy does (next-themes syncs localStorage across tabs, which could otherwise bounce two tabs), and only the first load waits, so a later refetch (after a backup import) switches the theme in place. Choosing a theme in Settings updates the cached copy with the save; a failed save shows a toast and puts the saved theme back. Nothing needs HTTPS, so plain-HTTP LAN deploys work the same. Tests: `features/settings/theme-sync.test.mjs` (precedence), two API tests in `test_backup_settings.py`, and a browser E2E that records the theme the app shell first renders with (failed before the change). Docs: API.md, Database.md, DESIGN.md (Colors: how the theme is chosen).
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### App settings in backups
 
-Settings backups are now version 2 and carry `settings`: `theme` and `agent_event_retention_days` from `app_config` (null = the env default); the master password hash and setup/creation timestamps are never exported. Import checks the settings before replacing anything (422 `validation_error` and nothing replaced for a bad one, or for an unknown version), applies only the keys present, in the same transaction, and returns a `settings` count; the Settings page also applies a restored theme to the browser and refreshes the retention card. A version 1 bundle (no `settings`) still imports and leaves the current settings alone. `PUT /api/settings/theme` now takes 1-20 characters (the column's size), so every stored theme fits a backup. Tests: `tests/test_backup_settings.py` (export, round trip, null retention, version 1 import, partial settings, bad settings, unknown version, the service's own check, theme length; failed before the change). Docs: API.md, Database.md, Deployment.md. Follow-up: "Theme from the server".
+Settings backups are now version 2 and carry `settings`: `theme` and `agent_event_retention_days` from `app_config` (null = the env default); the master password hash and setup/creation timestamps are never exported. Import checks the settings before replacing anything (422 `validation_error` and nothing replaced for a bad one, or for an unknown version), applies only the keys present, in the same transaction, and returns a `settings` count; the Settings page also applies a restored theme to the browser and refreshes the retention card. A version 1 bundle (no `settings`) still imports and leaves the current settings alone. `PUT /api/settings/theme` now takes 1-20 characters (the column's size), so every stored theme fits a backup. Tests: `tests/test_backup_settings.py` (export, round trip, null retention, version 1 import, partial settings, bad settings, unknown version, the service's own check, theme length; failed before the change). Docs: API.md, Database.md, Deployment.md. Follow-up: "Theme from the server" (done).
 **Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Trash for browser and unbound-token deletes

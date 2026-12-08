@@ -172,3 +172,19 @@ def test_a_theme_that_would_not_fit_a_backup_is_refused(client, theme):
     """PUT /api/settings/theme takes what a backup's settings take, so an
     export always restores."""
     assert client.put("/api/settings/theme", json={"theme": theme}).status_code == 422
+
+
+def test_the_browser_can_read_the_saved_theme(client):
+    """GET /api/settings/theme: the browser applies it after unlock (the
+    server's copy wins over the browser's own)."""
+    _ok(client.put("/api/settings/theme", json={"theme": "light"}))
+    assert _ok(client.get("/api/settings/theme")) == {"theme": "light"}
+    _ok(client.put("/api/settings/theme", json={"theme": "system"}))
+    assert _ok(client.get("/api/settings/theme")) == {"theme": "system"}
+
+
+def test_reading_the_theme_needs_the_browser_session(client):
+    from starlette.testclient import TestClient
+
+    anonymous = TestClient(client.app, headers={"X-Forge-Request": "1"})
+    assert anonymous.get("/api/settings/theme").status_code == 401

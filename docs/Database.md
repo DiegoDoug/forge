@@ -9,7 +9,7 @@ migrations run from the FastAPI lifespan on startup).
 
 | Table | Purpose |
 |---|---|
-| `app_config` | Single row (`id=1`): master password hash, theme, setup timestamp, and `agent_event_retention_days` (`0015_agent_event_retention_setting.py`; nullable: the timeline retention saved in Settings, NULL = use `FORGE_AGENT_EVENT_RETENTION_DAYS`) |
+| `app_config` | Single row (`id=1`): master password hash, theme (the last choice from any browser; it wins over a browser's localStorage copy, which only paints the page until the server answers), setup timestamp, and `agent_event_retention_days` (`0015_agent_event_retention_setting.py`; nullable: the timeline retention saved in Settings, NULL = use `FORGE_AGENT_EVENT_RETENTION_DAYS`) |
 | `folders` | Secrets folders (self-referential `parent_id` for nesting) |
 | `tags` | Secrets tags (name + color) |
 | `secrets` | Secrets entries — `encrypted_value`/`encrypted_metadata` are PyNaCl ciphertext, never plaintext. The Agent access settings (`agent_enabled`, `agent_allowed_hosts` as a JSON list, `agent_auth_style`, `agent_auth_header`, `agent_basic_role`, `agent_basic_username`; `0012_agent_sessions.py`) are plain columns, off by default |
