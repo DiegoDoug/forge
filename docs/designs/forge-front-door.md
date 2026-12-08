@@ -92,9 +92,12 @@ because none of them has any.
      clipboard.
    - It routes to tools and to storage.
    - Pasted input never appears in URLs, history, logs or recents. A deep link
-     from the box to a tool hands the input over through sessionStorage, read
-     once and cleared. The hand-off key is also cleared on lock, after 60
-     seconds, and on any navigation that does not land on the target tool.
+     from the box to a tool hands the input over through an in-memory store in
+     the client app (`{toolId, value, expiresAt}`), never sessionStorage or
+     any other persistent storage, so a reload or a duplicated tab never
+     carries it. It is read once and cleared, and also cleared on lock, when
+     `expiresAt` (60 seconds) has passed (checked on read, not only by a
+     timer), and on any navigation that does not land on the target tool.
    - "Recent tools" stores tool names only, never inputs.
    - **Server search is gated.** Today the palette sends every query over one
      character to `GET /api/search?q=` and offers "View all results", which
@@ -110,6 +113,15 @@ because none of them has any.
      paste path, the edit-after-paste path, the cancelled request, and the
      typed path. The `/search` page stays as an unlisted page, reached only
      through "View all results" on a typed, ungated palette query.
+     "Arrived by paste" means any `beforeinput` whose `inputType` is
+     `insertFromPaste`, `insertFromDrop`, `insertFromYank` or
+     `insertReplacementText`, or one input event that inserts 8 or more
+     characters (autofill, keyboard suggestions). Typed input that becomes
+     sensitive only once complete can still send its earlier prefixes;
+     server-side log stripping (M1) is the backstop for that case. The same
+     gate hook guards the Notes, Documents and Knowledge search fields (and
+     the M2 unified list), which call `/api/notes/search` and
+     `/api/documents/search`.
 5. **AI tools are cut to what is used.** Agent Sessions and MCP tokens stay,
    under Agents. Prompt Studio and Model Playground are removed from the UI.
    Project Init stays, under Agents (assumed; see Open Questions). Model
@@ -165,6 +177,20 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   generic encodings (base64, hex, URL-encoded), before plain text. Home
   expands the top candidate's answer and shows up to two more as collapsed
   rows. Fixtures assert the full ranked order, ambiguous inputs included.
+  `detect()` reads at most the first 200 KB, and its `.env`, PEM and
+  high-entropy patterns are checked for catastrophic backtracking by a
+  fixture with a time budget; the high-entropy rule has a fixed threshold and
+  minimum length, asserted by fixtures (UUIDs and hex hashes count as
+  high-entropy, by design).
+- Inline answers are computed in the browser, by the same TypeScript parsers
+  the tool pages then use (JWT decode, JSON, base64, hex, URL encoding, UUID,
+  timestamps, PEM headers, connection strings, `.env`, and cron field
+  validation with a plain-language description). Pasted input is never sent
+  to the server to compute an answer. Server endpoints stay only where a
+  library is needed (cron next runs through croniter), called on an
+  explicit action on the tool page. A parity fixture runs the same inputs
+  through the TypeScript parser and the existing API where both exist (JWT
+  decode, cron validity) and asserts the same result.
 - Inline palette as Home: detected panel with the inline answer and actions,
   then three sections:
   - **Pinned tools** come from the existing Workbench pins (`/api/workbench`).
@@ -172,12 +198,17 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
     which turns pins on and off. Reordering moves out of the retired customize
     mode onto the Home row itself: each pin is sortable in place (drag handle,
     plus Alt+Up/Down from the keyboard), saved through
-    `PUT /api/workbench/layout`.
+    `PUT /api/workbench/layout`. Saves are serialized: one request in
+    flight, later moves coalesced into the latest order, and a failure rolls
+    back to the last order the server confirmed. Home sends back the
+    `panels` it received, unchanged.
   - **Recent tools** are kept in the browser only, in localStorage key
     `forge.recentTools`. It holds registry tool IDs, never inputs, with at most
     8, newest first. It is written when a tool page opens and cleared on lock,
     on logout and when the auth gate redirects to `/unlock` after a server-side
-    lock or expiry.
+    lock or expiry. All of these exits call one `onSessionEnded` hook, which
+    also clears the hand-off store and the TanStack query cache (typed
+    palette queries live in its keys).
   - **Recent notes** come from `/api/workbench` `recent_notes`; M2 extends it
     to documents.
 - Home retires the rest of the Workbench grid: the customize mode, the reset
@@ -221,12 +252,28 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   `--log-config` file that installs the query-stripping filter on the
   `uvicorn.access` logger (not a filter added at app import, which uvicorn's
   own logger setup can bypass); nginx sets `access_log` with the new format
-  and an `error_log` level of `warn`. The `validation_error` handler drops the
+  and an `error_log` level of `crit` (an `error` entry for an upstream 502 or
+  timeout carries the request line). The format also omits `$request_uri`
+  and `$http_referer`, because API calls made from the unlisted `/search?q=`
+  page carry the query in `Referer`, and every `location` uses it. Both
+  database engines (`backend/app/database/session.py`) set
+  `hide_parameters=True`, so a SQLAlchemy error during a search cannot put
+  `[parameters: ('%<q>%',)]` into the exception that `errors.py` logs. The
+  log-config file sets `disable_existing_loggers: false` and keeps the root
+  and `app.*` handlers, so existing warnings (backup, sweepers) keep their
+  output; `backend/tests/test_agent_sessions_shutdown.py`, which runs
+  uvicorn with the Dockerfile CMD options, resolves the config path from the
+  backend directory. The dev `uvicorn --reload` command uses the same file. The `validation_error` handler drops the
   `input` field from `details` on the search endpoints, so a 422 body never
   echoes the query. The marker test also covers a 422 on
   `/api/notes/search` and a forced 500, and asserts the marker is in neither
   the log nor the response body. README documents this guarantee and how to
-  check it (`docker compose logs backend frontend | grep <marker>`).
+  check it (`docker compose logs nginx backend frontend | grep <marker>`).
+  The forced-500 case raises a real `sqlalchemy.exc.OperationalError` from
+  inside the search query, and the marker assertion covers every logger's
+  output, not only the access logger. The config test also forbids
+  `$request_uri` and `$http_referer` and requires the format on every
+  `location`.
 - Empty Home shows four example chips (a sample JWT, cron expression, JSON
   blob and base64 string); clicking one fills the box. This ships in M1 so the
   front door demos from day one; M3 adds demo data and the README GIF.
@@ -237,7 +284,10 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   after Reveal; it never reveals itself through the copy fallback.
 - Flat Tools page: filter box, category chips and one list; each tool at its
   own URL, opened input-ready. Enter in the filter box, as in the palette,
-  opens the highlighted tool.
+  opens the highlighted tool. Tools live at `/tools/[id]`, one dynamic route
+  driven by a single registry table (id → lazy `next/dynamic` component →
+  `focusTarget`), so each tool loads its own bundle. The Files tools share
+  one job-list provider (today's ingest dropzone and job list).
 - Interim nav: Home, Secrets, Notes, Documents, Knowledge, Tools, Agents, plus
   the Trash/Settings utility corner. Documents and Knowledge keep their pages
   and URLs until M2 replaces them, so every item stays reachable after M1.
@@ -245,7 +295,9 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
 - Redirects: `/converters` and `/developer-toolkit` (with their tab query
   parameters) go to the matching tool on `/tools` (an unknown or renamed
   `tab` value lands on `/tools` with the old page's category chip
-  preselected and the same one-time toast); `/prompt-studio` goes to
+  preselected and the same one-time toast; both old pages become small
+  client redirect pages, because config `redirects()` cannot map each `tab`
+  value, and no old URL 404s at any commit); `/prompt-studio` goes to
   Home; `/model-playground` goes to the AI providers section of Settings.
 - Agents keeps its existing URLs: `/agent-sessions` (sessions and MCP tokens)
   and `/project-init`. The Agents nav entry opens `/agent-sessions`, whose
@@ -269,7 +321,10 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   context type (`frontend/features/agent-sessions/api.ts`). Existing
   `prompt_fetched` events keep their timeline label, so old sessions still
   render. For one release, a call to `forge_list_prompts` or
-  `forge_get_prompt` returns an MCP error (`isError`) whose message starts
+  `forge_get_prompt` (checked against a `RETIRED_TOOLS` set at the very top of
+  `ForgeMCPServer.call_tool`, before the bound-token allowlist, which would
+  otherwise answer `tool_not_allowed`; no stub is registered, so `tools/list`
+  omits both) returns an MCP error (`isError`) whose message starts
   with `tool_removed:` and says the prompt tools were removed and prompts are
   no longer exposed, instead of a generic unknown-tool error (the tool
   allowlists are code constants, so no stored token data changes).
@@ -370,7 +425,9 @@ Layout, desktop (main column max 45rem, left-aligned under `.heading-page`
   and a bare integer ranks as a Unix timestamp before a JSON number.
 - Sensitive fields in an answer (the password in a connection string, PEM
   bodies, `.env` values, JWT signature) render masked with a per-field
-  "Reveal" control; masking follows a `sensitiveFields` rule per kind.
+  "Reveal" control; masking follows a `sensitiveFields` rule per kind. The
+  unmasked value is not in the DOM until Reveal (a placeholder is rendered,
+  not CSS-hidden text), so DOM snapshots and axe artifacts never hold it.
 - Gated indicator: while the field is gated (pasted or sensitive input), a
   `data-meta` line under the box shows a lock icon and "Pasted input stays
   local · Clear to search".
@@ -393,7 +450,7 @@ Layout, desktop (main column max 45rem, left-aligned under `.heading-page`
 |---|---|---|---|---|---|
 | Detected panel | detection is synchronous; debounced 150ms while typing, immediate on paste | Idle layout | invalid input of a recognised kind (bad JSON, bad cron field, malformed JWT segment) shows the kind label and the parse error as `{position, expected, got}` (for example "cron field 3 (day of month): 32 is outside 1–31") in `{colors.error}`; fixtures assert the message for the ~10 most common malformations | answer + actions | input over 200 KB: answer truncated with "Open in tool to see everything"; no prettify above the cap |
 | No match | — | "No format recognised" in `data-meta`; typed, ungated input falls through to tool names | a `detect()` exception falls back to this state and logs to the console without the input value | — | — |
-| Save as secret (Home) | button shows a spinner, box disabled | — | vault locked → unlock prompt keeps the value in memory only until the prompt closes, and clears it on cancel, navigation, lock and after 60 s (the hand-off rules); duplicate name → inline error under the name field | toast "Saved to Secrets" with "View", box clears | — |
+| Save as secret (Home) | button shows a spinner, box disabled | — | vault locked → unlock prompt keeps the value in memory only until the prompt closes, and clears it on cancel, navigation, lock and after 60 s (the hand-off rules); a server-side session expiry redirects to `/unlock` and drops the held value, by design; duplicate name → inline error under the name field | toast "Saved to Secrets" with "View", box clears | — |
 | Pinned tools | 1 skeleton row of chips | "Pin tools you use" with "Edit pins" | inline `ErrorState` with retry | chips | — |
 | Recent tools | none (local) | section hidden | a localStorage failure (quota, private mode) hides the section silently | names, with a "Clear" link in the section header | — |
 | Recent notes | 5 skeleton rows | section hidden | inline `ErrorState` with retry | rows | — |
@@ -409,8 +466,8 @@ prefilled from the kind (for example `jwt-token`); Enter saves.
   (`data-primary`) and one-line description (`data-meta`). Filtered-empty
   state: "No tool matches" with "Clear filters".
 - Each registry entry carries `focusTarget` (`text`, `file`, or `options`).
-  Only `text` tools accept the sessionStorage hand-off; Home never writes the
-  hand-off key for a `file` or `options` target. File tools focus their drop
+  Only `text` tools accept the in-memory hand-off; Home never writes a
+  hand-off for a `file` or `options` target. File tools focus their drop
   zone, generators their first option. A `text` tool reached after the
   hand-off expired (60 s, lock) shows a `data-meta` line "Pasted input
   expired; paste again".
@@ -495,9 +552,10 @@ prefilled from the kind (for example `jwt-token`); Enter saves.
   Playground but did not mention Project Init. This design keeps it under
   Agents; confirm at the final approval gate.
 - **Prompt Studio data.** Prompt rows stay in the database and in backups,
-  unreachable from the UI. Should a later migration drop them? Playground run
-  rows are not part of this question: Project AI depends on them. To settle
-  in eng review.
+  unreachable from the UI. Settled in eng review: they stay through M3, and a
+  later migration drops them only after a backup has been taken (tracked in
+  TODOS.md). Playground run rows are not part of this question: Project AI
+  depends on them.
 
 ## Success Criteria
 
@@ -538,7 +596,7 @@ hosted demo) is a separate decision after M3.
 
 1. `detect()` library and its fixture set (M1).
 2. Inline palette as Home, sharing the Ctrl+K component (M1).
-3. Flat Tools page with per-tool URLs and sessionStorage hand-off (M1).
+3. Flat Tools page with per-tool URLs and the in-memory hand-off (M1).
 4. Nav cut, redirects, Prompt Studio and Model Playground removal, provider
    connections moved to Settings (M1).
 5. Unified Notes space and project chips (M2).
@@ -770,6 +828,17 @@ No blocking findings remain. The 13 open minor finding(s) below are recorded for
 - DX6: Errors on Home are actionable: parse errors give `{position, expected, got}`; the copy-failure toast names the cause and the manual step, and masked fields copy only after Reveal; a `detect()` exception falls back to "No format recognised" and logs no input; a localStorage failure hides Recent tools silently. Verify: fixture tests for parse messages; a unit test that a thrown `detect()` leaves no input in console arguments.
 - DX7: Docs and clocks: a new `CHANGELOG.md` with an M1 entry and a README "Upgrading" note ship in M1; the upgrade notice links to it and promises nothing about later releases; registry entries carry an `example` used by the chips, fixtures and "Try an example"; Recent tools gets "Clear"; the self-host clock runs from `git clone` with a 10-minute target and is recorded beside the 2-minute first-run clock. Verify: a test that every `text` registry entry has an example that `detect()` classifies as its own kind; the walkthrough notes record both clocks.
 <!-- /autoplan-accepted:dx -->
+
+<!-- autoplan-accepted:eng -->
+- E1: Logging closes the 500 and nginx gaps: `hide_parameters=True` on both engines; nginx `error_log crit`; the access format omits `$request_uri` and `$http_referer` and applies to every `location`; the log-config keeps existing loggers (`disable_existing_loggers: false`) and the shutdown test still resolves the CMD; the README check includes `nginx`. Verify: a marker test with a real `OperationalError` inside the search query, asserting across all logger output and response bodies; the nginx config test forbids `$request`, `$args`, `$request_uri` and `$http_referer` and requires the format on every `location`; `test_agent_sessions_shutdown.py` passes.
+- E2: Retired MCP tools are checked first in `ForgeMCPServer.call_tool` against `RETIRED_TOOLS`, before the bound-token allowlist, with no stub registered. Verify: bound and unbound calls to each retired tool return `tool_removed:`, and `tools/list` omits both.
+- E3: Inline answers are computed in the browser by the same TypeScript parsers the tool pages use; pasted input is never sent to compute an answer; server endpoints remain for library-only work (cron next runs) on explicit action. Verify: a parity fixture for JWT decode and cron validity against the existing API.
+- E4: The paste gate keys on `beforeinput` types (`insertFromPaste`, `insertFromDrop`, `insertFromYank`, `insertReplacementText`) or one insert of 8 or more characters, and guards the Notes, Documents, Knowledge and M2 search fields too; the plan states that typed prefixes are covered by log stripping instead. Verify: unit tests for each input type and the 8-character rule; an E2E test that drag-and-drop sends no search request.
+- E5: The hand-off is an in-memory store `{toolId, value, expiresAt}`, never persistent storage, with expiry checked on read; one `onSessionEnded` hook clears it, Recent tools and the TanStack query cache. Verify: unit tests for expiry on read, lock, non-target navigation and reload; a test that every exit path calls the hook.
+- E6: Pin saves are serialized, coalesced and rolled back to the last confirmed order; Home sends back the `panels` it received; `serialize_layout` and `update_layout` share one mapping function. Verify: a unit test of three rapid moves with the first save failing; the backend mapping-symmetry test.
+- E7: Tools live at `/tools/[id]` from one registry table with lazy components, and the Files tools share one job-list provider; `/converters` and `/developer-toolkit` are client redirect pages. Verify: X2(c) route resolution and the unknown-`tab` E2E test.
+- E8: `detect()` reads at most 200 KB, with ReDoS fixtures under a time budget and a fixed high-entropy threshold; masked values are not in the DOM before Reveal; a server-side session expiry drops a held value by design; prompt rows stay through M3, with a later migration tracked in TODOS.md. Verify: the ReDoS fixture and the 300 KB E2E test; a DOM assertion before Reveal.
+<!-- /autoplan-accepted:eng -->
 ## Review record
 
 ### CEO review (autoplan, SELECTIVE EXPANSION) — Step 0
@@ -1209,3 +1278,166 @@ DX IMPLEMENTATION CHECKLIST
 ```
 
 Unresolved: none beyond T-DX-1..4 (decided provisionally, confirmed at the gate).
+
+<!-- autoplan-baseline-edits:eng {"sourceSha256":"23e99c6cc635842a081ec84a27c61e4f85d54a114765e5fe97f14ba1f8f05e3f","replacements":[{"oldText":"and an `error_log` level of `warn`.","newText":"and an `error_log` level of `crit` (an `error` entry for an upstream 502 or\n  timeout carries the request line). The format also omits `$request_uri`\n  and `$http_referer`, because API calls made from the unlisted `/search?q=`\n  page carry the query in `Referer`, and every `location` uses it. Both\n  database engines (`backend/app/database/session.py`) set\n  `hide_parameters=True`, so a SQLAlchemy error during a search cannot put\n  `[parameters: ('%<q>%',)]` into the exception that `errors.py` logs. The\n  log-config file sets `disable_existing_loggers: false` and keeps the root\n  and `app.*` handlers, so existing warnings (backup, sweepers) keep their\n  output; `backend/tests/test_agent_sessions_shutdown.py`, which runs\n  uvicorn with the Dockerfile CMD options, resolves the config path from the\n  backend directory. The dev `uvicorn --reload` command uses the same file."},{"oldText":"  check it (`docker compose logs backend frontend | grep <marker>`).","newText":"  check it (`docker compose logs nginx backend frontend | grep <marker>`).\n  The forced-500 case raises a real `sqlalchemy.exc.OperationalError` from\n  inside the search query, and the marker assertion covers every logger's\n  output, not only the access logger. The config test also forbids\n  `$request_uri` and `$http_referer` and requires the format on every\n  `location`."},{"oldText":"  render. For one release, a call to `forge_list_prompts` or\n  `forge_get_prompt` returns","newText":"  render. For one release, a call to `forge_list_prompts` or\n  `forge_get_prompt` (checked against a `RETIRED_TOOLS` set at the very top of\n  `ForgeMCPServer.call_tool`, before the bound-token allowlist, which would\n  otherwise answer `tool_not_allowed`; no stub is registered, so `tools/list`\n  omits both) returns"},{"oldText":"  rows. Fixtures assert the full ranked order, ambiguous inputs included.","newText":"  rows. Fixtures assert the full ranked order, ambiguous inputs included.\n  `detect()` reads at most the first 200 KB, and its `.env`, PEM and\n  high-entropy patterns are checked for catastrophic backtracking by a\n  fixture with a time budget; the high-entropy rule has a fixed threshold and\n  minimum length, asserted by fixtures (UUIDs and hex hashes count as\n  high-entropy, by design).\n- Inline answers are computed in the browser, by the same TypeScript parsers\n  the tool pages then use (JWT decode, JSON, base64, hex, URL encoding, UUID,\n  timestamps, PEM headers, connection strings, `.env`, and cron field\n  validation with a plain-language description). Pasted input is never sent\n  to the server to compute an answer. Server endpoints stay only where a\n  library is needed (cron next runs through croniter), called on an\n  explicit action on the tool page. A parity fixture runs the same inputs\n  through the TypeScript parser and the existing API where both exist (JWT\n  decode, cron validity) and asserts the same result."},{"oldText":"     through \"View all results\" on a typed, ungated palette query.","newText":"     through \"View all results\" on a typed, ungated palette query.\n     \"Arrived by paste\" means any `beforeinput` whose `inputType` is\n     `insertFromPaste`, `insertFromDrop`, `insertFromYank` or\n     `insertReplacementText`, or one input event that inserts 8 or more\n     characters (autofill, keyboard suggestions). Typed input that becomes\n     sensitive only once complete can still send its earlier prefixes;\n     server-side log stripping (M1) is the backstop for that case. The same\n     gate hook guards the Notes, Documents and Knowledge search fields (and\n     the M2 unified list), which call `/api/notes/search` and\n     `/api/documents/search`."},{"oldText":"from the box to a tool hands the input over through sessionStorage, read\n     once and cleared. The hand-off key is also cleared on lock, after 60\n     seconds, and on any navigation that does not land on the target tool.","newText":"from the box to a tool hands the input over through an in-memory store in\n     the client app (`{toolId, value, expiresAt}`), never sessionStorage or\n     any other persistent storage, so a reload or a duplicated tab never\n     carries it. It is read once and cleared, and also cleared on lock, when\n     `expiresAt` (60 seconds) has passed (checked on read, not only by a\n     timer), and on any navigation that does not land on the target tool."},{"oldText":"    plus Alt+Up/Down from the keyboard), saved through\n    `PUT /api/workbench/layout`.","newText":"    plus Alt+Up/Down from the keyboard), saved through\n    `PUT /api/workbench/layout`. Saves are serialized: one request in\n    flight, later moves coalesced into the latest order, and a failure rolls\n    back to the last order the server confirmed. Home sends back the\n    `panels` it received, unchanged."},{"oldText":"  own URL, opened input-ready. Enter in the filter box, as in the palette,\n  opens the highlighted tool.","newText":"  own URL, opened input-ready. Enter in the filter box, as in the palette,\n  opens the highlighted tool. Tools live at `/tools/[id]`, one dynamic route\n  driven by a single registry table (id → lazy `next/dynamic` component →\n  `focusTarget`), so each tool loads its own bundle. The Files tools share\n  one job-list provider (today's ingest dropzone and job list)."},{"oldText":"  preselected and the same one-time toast); `/prompt-studio` goes to","newText":"  preselected and the same one-time toast; both old pages become small\n  client redirect pages, because config `redirects()` cannot map each `tab`\n  value, and no old URL 404s at any commit); `/prompt-studio` goes to"},{"oldText":"and clears it on cancel, navigation, lock and after 60 s (the hand-off rules);","newText":"and clears it on cancel, navigation, lock and after 60 s (the hand-off rules); a server-side session expiry redirects to `/unlock` and drops the held value, by design;"},{"oldText":"    on logout and when the auth gate redirects to `/unlock` after a server-side\n    lock or expiry.","newText":"    on logout and when the auth gate redirects to `/unlock` after a server-side\n    lock or expiry. All of these exits call one `onSessionEnded` hook, which\n    also clears the hand-off store and the TanStack query cache (typed\n    palette queries live in its keys)."},{"oldText":"  \"Reveal\" control; masking follows a `sensitiveFields` rule per kind.","newText":"  \"Reveal\" control; masking follows a `sensitiveFields` rule per kind. The\n  unmasked value is not in the DOM until Reveal (a placeholder is rendered,\n  not CSS-hidden text), so DOM snapshots and axe artifacts never hold it."},{"oldText":"  unreachable from the UI. Should a later migration drop them? Playground run\n  rows are not part of this question: Project AI depends on them. To settle\n  in eng review.","newText":"  unreachable from the UI. Settled in eng review: they stay through M3, and a\n  later migration drops them only after a backup has been taken (tracked in\n  TODOS.md). Playground run rows are not part of this question: Project AI\n  depends on them."},{"oldText":"  Only `text` tools accept the sessionStorage hand-off; Home never writes the\n  hand-off key for","newText":"  Only `text` tools accept the in-memory hand-off; Home never writes a\n  hand-off for"},{"oldText":"3. Flat Tools page with per-tool URLs and sessionStorage hand-off (M1).","newText":"3. Flat Tools page with per-tool URLs and the in-memory hand-off (M1)."}]} -->
+
+<!-- autoplan-accepted:eng -->
+- E1: Logging closes the 500 and nginx gaps: `hide_parameters=True` on both engines; nginx `error_log crit`; the access format omits `$request_uri` and `$http_referer` and applies to every `location`; the log-config keeps existing loggers (`disable_existing_loggers: false`) and the shutdown test still resolves the CMD; the README check includes `nginx`. Verify: a marker test with a real `OperationalError` inside the search query, asserting across all logger output and response bodies; the nginx config test forbids `$request`, `$args`, `$request_uri` and `$http_referer` and requires the format on every `location`; `test_agent_sessions_shutdown.py` passes.
+- E2: Retired MCP tools are checked first in `ForgeMCPServer.call_tool` against `RETIRED_TOOLS`, before the bound-token allowlist, with no stub registered. Verify: bound and unbound calls to each retired tool return `tool_removed:`, and `tools/list` omits both.
+- E3: Inline answers are computed in the browser by the same TypeScript parsers the tool pages use; pasted input is never sent to compute an answer; server endpoints remain for library-only work (cron next runs) on explicit action. Verify: a parity fixture for JWT decode and cron validity against the existing API.
+- E4: The paste gate keys on `beforeinput` types (`insertFromPaste`, `insertFromDrop`, `insertFromYank`, `insertReplacementText`) or one insert of 8 or more characters, and guards the Notes, Documents, Knowledge and M2 search fields too; the plan states that typed prefixes are covered by log stripping instead. Verify: unit tests for each input type and the 8-character rule; an E2E test that drag-and-drop sends no search request.
+- E5: The hand-off is an in-memory store `{toolId, value, expiresAt}`, never persistent storage, with expiry checked on read; one `onSessionEnded` hook clears it, Recent tools and the TanStack query cache. Verify: unit tests for expiry on read, lock, non-target navigation and reload; a test that every exit path calls the hook.
+- E6: Pin saves are serialized, coalesced and rolled back to the last confirmed order; Home sends back the `panels` it received; `serialize_layout` and `update_layout` share one mapping function. Verify: a unit test of three rapid moves with the first save failing; the backend mapping-symmetry test.
+- E7: Tools live at `/tools/[id]` from one registry table with lazy components, and the Files tools share one job-list provider; `/converters` and `/developer-toolkit` are client redirect pages. Verify: X2(c) route resolution and the unknown-`tab` E2E test.
+- E8: `detect()` reads at most 200 KB, with ReDoS fixtures under a time budget and a fixed high-entropy threshold; masked values are not in the DOM before Reveal; a server-side session expiry drops a held value by design; prompt rows stay through M3, with a later migration tracked in TODOS.md. Verify: the ReDoS fixture and the 300 KB E2E test; a DOM assertion before Reveal.
+<!-- /autoplan-accepted:eng -->
+
+### Eng phase (autoplan)
+- Scope Challenge: scope accepted as-is (P2: never reduce). Complexity is high, with an estimated 60+ changed files and new modules `detect`, `tool-registry`, the hand-off store and the logging config. The milestones already keep the structure as small as it can be: M1, M2 and M3 each ship alone. Structure: original arrangement (three milestones), auto-decided. The scope is unchanged, so there are no feature cuts.
+- What already solves each sub-problem: the cmdk palette (`frontend/components/command-palette*`); Workbench pins and layout (`backend/app/services/workbench.py`, `backend/app/api/routes/workbench.py:17`); `copyText` (`frontend/lib/clipboard.ts`); the JWT and cron server endpoints (`frontend/features/crypto/api.ts:17`, `frontend/features/converters/cron-tool.tsx:20`); `ProjectPicker`; the `AppError` envelope (`backend/app/core/errors.py:70-83`); the MCP allowlists (`backend/app/mcp/server.py:71-100,208-215`); the Next.js redirects (`frontend/next.config.ts:12`).
+- Search check: none run. The patterns are standard (`beforeinput` types, uvicorn `--log-config`, nginx `log_format`, SQLAlchemy `hide_parameters`) **[Layer 1]**.
+- Voices: the native eng subagent completed, with INPUT `eng 526051f1…` matching the snapshot. It found 16 issues: 4 high, 7 medium, 5 low. The outside voice is unavailable because Codex is not installed `[subagent-only]`. Claims checked: `session.py:28,51` (no `hide_parameters`); `server.py:208-215` (allowlist before dispatch); `errors.py:83` (`logger.exception`); `crypto/api.ts:17` and `cron-tool.tsx:20` (parsing runs on the server today); `test_agent_sessions_shutdown.py:32` (parses the CMD); `docker-compose.yml:34` (an `nginx` service exists).
+
+```
+ENG DUAL VOICES — CONSENSUS TABLE [subagent-only]:
+  Dimension                           Claude  Codex  Consensus
+  1. Architecture sound?               yes*    N/A    N/A
+  2. Test coverage sufficient?         no→fixed N/A   N/A
+  3. Perf risks + budget/bench named?  no→fixed N/A   N/A
+  4. Security threats covered?         no→fixed N/A   N/A
+  5. Error paths handled?              mostly  N/A    N/A
+  6. Deployment risk manageable?       yes     N/A    N/A
+* gaps in where answers are computed (E3) and the retired-tool order (E2).
+Single-voice high findings: E1 log leak via 500, E2 nginx gaps, E3 inline-answer location, E4 tool_removed unreachable.
+```
+
+Section 1 (Architecture): 4 issues. E3 is accepted (client parsers, parity test); E4 and E2 are accepted as plan items; E7 (backend tool-ID copy) is taste T-ENG-3.
+```
+ Browser                                               Server (FastAPI)            nginx
+ ┌───────────────────────────────────────────┐
+ │ Home / Ctrl+K palette (one component)      │
+ │   ├─ gate hook (beforeinput, ≥8 chars) ────┼─ typed+ungated ─▶ /api/search ──▶ access log ($uri only)
+ │   ├─ detect() ── 200 KB cap ─▶ ranked kinds │                    (hide_parameters, no input in 422)
+ │   │     └─ TS parsers ─▶ inline answer     │
+ │   ├─ tool-registry.ts ◀─ tool-ids.json ─┐  │
+ │   │     ├─ /tools/[id] (lazy component) │  │   backend/app/services/tool_ids.json
+ │   │     ├─ actions {primary,secondary,  │  │     └─ WORKBENCH_TOOL_KEYS + retired-key map
+ │   │     │   storage} ─▶ Save as secret ─┼──┼──▶ /api/secrets
+ │   │     └─ pins ─ serialized PUT ───────┼──┼──▶ /api/workbench/layout (map on read+write)
+ │   ├─ hand-off store {toolId,value,exp}  │  │
+ │   └─ onSessionEnded ─ clears store,     │  │   MCP call_tool: RETIRED_TOOLS → tool_removed
+ │        recents, query cache             │  │     → bound allowlist → tools
+ └─────────────────────────────────────────┘  drift test keeps both JSON copies equal
+```
+Design-twice: the new public module is `detect()`.
+- Shape A: one pure function `detect(text) → Candidate[]` with per-kind validators and parsers in one registry.
+- Shape B: per-tool plugins, each registering its own `match()`.
+- Picked A. It hides ranking, tie-breaks and caps behind one call. B scatters the ranking policy across every tool (red flag 2, information leakage).
+Red flags:
+- Hand-synced list (flag 8): there are two `tool_ids.json` copies. The drift test guards them, and a single-copy alternative is taste T-ENG-3.
+- Two ways to do one task (flag 6): parsing exists on both client and server. Mitigated by having tool pages use the same TS parsers, plus the parity test.
+- No other flags.
+
+Section 2 (Code quality): 3 issues.
+- E12: one `onSessionEnded` hook instead of three call sites. Accepted.
+- E11d: read and write share one mapping function. Accepted.
+- E9: dictConfig side effects. Accepted.
+- No shared-code extraction is proposed beyond these. They pass the rubric: two or more verified callers (lock, logout, `/unlock` redirect; `serialize_layout`, `update_layout`).
+
+Section 3 (Tests): the diagram is below, with 18 gaps identified (all planned). Test plan on disk: `/root/.gstack/projects/DiegoDoug-forge/root-claude-eloquent-euler-khs3ta-eng-review-test-plan-20261208-210410.md`.
+```
+CODE PATHS                                         USER FLOWS
+[+] frontend/lib/detect (new)                      [+] Home paste → answer → tool
+  ├─ [GAP] ranked order + tie-break fixtures         ├─ [GAP] [→E2E] (browser) JWT paste → Enter → tool filled
+  ├─ [GAP] 200 KB cap, ReDoS time budget             ├─ [GAP] [→E2E] (browser) chip click → answer
+  └─ [GAP] TS parser ↔ API parity (JWT, cron)        └─ [GAP] [→E2E] (browser) 375px no h-scroll, axe
+[+] gate hook (new)                                [+] Search hygiene
+  ├─ [GAP] each beforeinput type + 8-char rule       ├─ [GAP] [→E2E] (browser) paste → no /api/search, no View all
+  └─ [GAP] sticky until cleared, cancels debounce    └─ [GAP] [→E2E] (browser) drag-drop gated
+[+] hand-off store + onSessionEnded (new)          [+] Upgrade
+  └─ [GAP] expiry on read, lock, nav, reload          ├─ [GAP] [→E2E] (browser) old URLs incl. unknown tab
+[+] backend workbench mapping                         └─ [GAP] [→E2E] (browser) one-time notice + toast
+  ├─ [★★ TESTED] current keys — backend/tests (workbench) [+] Storage (M3)
+  └─ [GAP] retired keys on PUT, read/write symmetry   ├─ [GAP] [→E2E] (browser) Esc on held paste, no autosave
+[+] logging                                          └─ [GAP] .env partial import + retry (backend)
+  └─ [GAP] marker: 200 / 422 / real 500, all loggers; nginx config
+[+] MCP call_tool
+  ├─ [★★★ TESTED] bound allowlist — test_mcp_bound_tokens.py
+  └─ [GAP] retired tools bound+unbound, tools/list
+COVERAGE: 2/20 paths tested today (new work)  |  GAPS: 18 (9 E2E browser, 9 unit/backend)
+```
+Tests to retire or rewrite: the Workbench catalog and default-layout tests, the prompt-tool MCP tests, the Prompt Studio and Model Playground E2E tests, and the prompt-count assertion. Regression rule: Project AI must still run after Model Playground is removed (a critical path in the test plan).
+
+Section 4 (Performance): 2 issues.
+- E11a: `detect()` runs on the main thread. Capped at 200 KB, with a ReDoS budget. Accepted.
+- E10: tool bundles are split per route with lazy loading. Accepted.
+- Scale: on paste, one synchronous detect over at most 200 KB; typing is debounced at 150 ms. There are no new queries in loops. The pin PUT is coalesced.
+
+Failure modes:
+| Path | Realistic failure | Test | Handling | User sees |
+|---|---|---|---|---|
+| Search logging | DB error during search logs the query | marker test (real OperationalError) | hide_parameters | nothing (500 toast) |
+| nginx | upstream 502 logs request line | config test | error_log crit | 502 page |
+| Inline answer | TS and server parsers disagree | parity fixture | one parser set | consistent result |
+| Paste gate | drag-drop bypasses paste event | unit + E2E | beforeinput types | gated line |
+| Hand-off | duplicated tab copies value | unit | in-memory store | "Pasted input expired" |
+| Pin reorder | out-of-order PUTs | unit | serialize + coalesce | final order kept |
+| Retired MCP tool | bound token gets tool_not_allowed | MCP test | RETIRED_TOOLS first | `tool_removed:` |
+| detect() | 5 MB / ReDoS paste freezes tab | fixture budget | 200 KB cap | truncation notice |
+| Redirect | unknown tab 404 | E2E | client redirect page | /tools + toast |
+Critical gaps (no test, no handling, silent): 0 after the plan changes.
+
+Worktree parallelization:
+| Step | Modules touched | Depends on |
+|---|---|---|
+| A detect + parsers | frontend/lib/detect, frontend/features/* parsers | — |
+| B logging hardening | backend/app/core, backend/app/database, docker/, backend/Dockerfile | — |
+| C MCP retirement + docs | backend/app/mcp, docs/ | — |
+| D registry + Tools page + redirects | frontend/lib, frontend/app/(app)/tools, frontend/app/(app)/converters | A |
+| E Home + pins + hand-off | frontend/app/(app)/page, frontend/features/workbench, backend/app/services/workbench | A, D |
+| F Settings AI providers + removals | frontend/app/(app)/settings, frontend/features/projects | C |
+- Lane 1: A → D → E. Lane 2: B. Lane 3: C → F.
+- Launch lanes 1, 2 and 3 together. Merge B and C, then finish D and E. The CHANGELOG comes last.
+- Conflict flags: `frontend/lib` is shared by A and D, so sequence them within Lane 1. `docs/` is touched by C and the CHANGELOG step.
+
+Taste decisions for the gate:
+- T-ENG-1: Inline answers are computed in the browser by TypeScript parsers that the tool pages also adopt, replacing today's server-side JWT and cron parsing for those pages. The alternative calls the backend for each answer, which sends the pasted value to the server.
+- T-ENG-2: The hand-off is in memory rather than in sessionStorage. This changes the mechanism written in Premise 4 and CEO X9. The trade-off is that a reload loses the hand-off.
+- T-ENG-3: Keep the backend copy of `tool_ids.json` with a drift test (CEO X2). The reviewer proposes instead that the backend accept any `^[a-z0-9_]{1,40}$` key (at most 30, no duplicates), which removes the second file and the 422 path for new tools.
+
+NOT in scope (eng): a Python implementation of the `{position, expected, got}` contract (the parsers are client-side); remappable shortcuts; prebuilt images, the hosted demo, the TLS profile and RFC 9457 errors (TODOS.md); dropping prompt rows before M3 (TODOS.md).
+
+TODOS.md: 5 items added under "Front door (revamp follow-ups)": drop prompt rows after M3, prebuilt images, the hosted demo and TLS profile, RFC 9457 errors, and note-to-document promotion. These cover the deferred CEO (X3, X4, TLS), DX and office-hours items.
+
+Reality rows:
+```
+REALITY: premise-table pass 9 claims checked, unverified=0 (backend/app/database/session.py:28, backend/app/mcp/server.py:208, backend/app/core/errors.py:83, frontend/features/crypto/api.ts:17, frontend/features/converters/cron-tool.tsx:20, backend/tests/test_agent_sessions_shutdown.py:32, docker-compose.yml:34, frontend/next.config.ts:12, backend/app/api/routes/workbench.py:17) backend/app/database/session.py:28
+REALITY: already-done pass origin/master f0bcdc8 has no front-door work since 2026-12-08 on the named files frontend/app
+REALITY: surface-check pass PUT /api/workbench/layout exists; /api/crypto/jwt/decode and /api/converters/cron/parse exist; uvicorn --log-config and nginx error_log crit are standard backend/app/api/routes/workbench.py:17
+REALITY: binding-decisions pass prior branch decisions (fail-closed bound-token allowlist) are kept; the retired-tool check refuses earlier and widens nothing backend/app/mcp/server.py:208
+REALITY: numbers pass 944 tests [measured: pytest --collect-only 2026-12-08] docs/designs/forge-front-door.md:869; ~22 tools, ~60 files and TTHW times [estimated] docs/designs/forge-front-door.md:560
+REALITY: deferred-asks pass no linked issue; every part of the owner's ask (UI polish, tab regrouping, fewer clicks, tool rethink) maps to M1–M3 docs/designs/forge-front-door.md:13-38
+REALITY: pr-count pass no .gstack/ship-policy.json, so one PR per wave; three waves (M1, M2, M3), each shipped alone docs/designs/forge-front-door.md:165
+REALITY: recall pass search query plans are unchanged; only logging and the client gate change backend/app/api/routes/search.py:12
+REALITY: transaction-semantics pass no driver or pool change; hide_parameters affects only error text; .env import per row backend/app/database/session.py:51
+```
+
+Implementation tasks (eng): E-T1 logging hardening (P1); E-T2 RETIRED_TOOLS (P1); E-T3 client parsers + parity (P1); E-T4 gate hook on all search fields (P1); E-T5 in-memory hand-off + onSessionEnded (P1); E-T6 serialized pin saves + shared mapping (P2); E-T7 `/tools/[id]` + redirect pages (P1); E-T8 detect cap/ReDoS + DOM masking (P2).
+
+```
+Eng Completion Summary
+- Step 0: Scope Challenge — scope accepted as-is
+- Reality rows: 9/9 applicable rows emitted, 0 unverified premises
+- Architecture Review: 4 issues found
+- Code Quality Review: 3 issues found
+- Test Review: diagram produced, 18 gaps identified
+- Performance Review: 2 issues found
+- NOT in scope: written
+- What already exists: written
+- TODOS.md updates: 5 items written (autoplan auto-write)
+- Failure modes: 0 critical gaps flagged
+- Unresolved decisions: 3 taste (T-ENG-1..3), to the gate
+- Outside voice: codex, unavailable (not installed)
+- Parallelization: 3 lanes, 3 parallel / 6 steps sequenced within lanes
+- Lake Score: N/A (auto-decided)
+```

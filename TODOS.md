@@ -1,5 +1,54 @@
 # TODOS
 
+## Front door (revamp follow-ups)
+
+Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-12-08).
+
+### Drop Prompt Studio rows after M3
+
+**What:** Add a migration that drops the prompt tables once M3 has shipped.
+**Why:** After M1 the prompt rows are unreachable from the UI and MCP; they only take space in backups.
+**Context:** The eng review decided to keep them through M3. The migration should refuse to run unless a backup has been taken since the upgrade. Playground run rows stay: Project AI reads them.
+**Effort:** S
+**Priority:** P3
+**Depends on:** M3 shipped
+
+### Prebuilt images on a registry
+
+**What:** Publish backend and frontend images so `docker compose up` pulls instead of building.
+**Why:** The first build dominates the clone-to-first-result time (about 10 minutes, estimated); IT-Tools starts in about one.
+**Context:** Needs CI to build and push multi-arch images and a compose file that names them. It is a distribution decision, taken with the public-release question after M3.
+**Effort:** M
+**Priority:** P3
+**Depends on:** public release decision
+
+### Hosted demo and TLS profile
+
+**What:** A hosted, read-only demo for recruiters, and a compose profile that serves Forge over TLS.
+**Why:** The demo is the fastest path for a portfolio reader. TLS removes the plain-HTTP limits (clipboard, secure-context APIs) and the shared-LAN risk the README will state.
+**Context:** The CEO review deferred both (X3, X4, TLS profile). The demo needs seeded data and a lock on writes.
+**Effort:** L
+**Priority:** P3
+**Depends on:** M3 demo data
+
+### RFC 9457 error bodies and doc anchors
+
+**What:** Move the API error envelope to `application/problem+json` with a `type` URL per `AppError.code`.
+**Why:** Agents and API clients could then link each error to its doc anchor.
+**Context:** Today's envelope is `{"error":{code,message,details}}` (`backend/app/core/errors.py`). This is pre-existing and affects the whole API, so the DX review kept it out of the front-door scope.
+**Effort:** M
+**Priority:** P4
+**Depends on:** None
+
+### Promote a note to a document
+
+**What:** Convert a markdown note into an HTML document, keeping its knowledge links.
+**Why:** Notes and documents now share one list, so users will expect to move between the two.
+**Context:** It was deferred in office hours because links are keyed by `item_type` + `item_id` and must be rewritten.
+**Effort:** M
+**Priority:** P4
+**Depends on:** M2
+
 ## Completed
 
 ### Theme from the server
