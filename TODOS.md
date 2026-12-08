@@ -86,18 +86,6 @@
 **Priority:** P2
 **Depends on:** None
 
-### Tell the agent when a call was sent but its response couldn't be read
-
-**What:** When the upstream request ran but decoding the response failed (`unsupported_encoding`, decoded body over 10 MiB, corrupt gzip/br), say in the error that the request was sent and give the upstream status, or use a distinct code such as `response_unreadable`.
-
-**Why:** Today the agent gets only an error code, so it may retry a POST/PUT/DELETE that already took effect. The timeline records the status, but the agent never sees it.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py` (after `_scrub.scrub` in the call path).
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
 ### Revoke grants when a secret's auth settings or value change
 
 **What:** In `set_agent_access`, also revoke live grants when `auth_style`, `auth_header`, `basic_role` or `basic_username` changes; decide whether rotating the value in `update_secret` should revoke them too.
@@ -134,7 +122,24 @@
 **Priority:** P3
 **Depends on:** None
 
+### Say "sent" for transport failures after the response started
+
+**What:** When the raw body passes 10 MiB while streaming (`response_too_large` from `_http._read_capped`) or the total timeout fires after the status line arrived, the request was also sent; report it like `response_unreadable` (with the status where known) and record the status on the timeline.
+
+**Why:** The agent may retry a POST that already took effect; today the timeline shows no status for these and the agent sees only the code.
+
+**Context:** Follow-up from "Tell the agent when a call was sent but its response couldn't be read" (2026-12-08), which covered only failures after the full body was read. `backend/app/services/agent_sessions/_http.py` (`_exchange`, `send`) and `service._send_and_record`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ## Completed
+
+### Tell the agent when a call was sent but its response couldn't be read
+
+When the upstream answered but Forge can't decode the reply (unknown or stacked `Content-Encoding`, corrupt gzip/deflate/br, over 10 MiB decompressed), `forge_http_call` now fails with `[response_unreadable]`: the message says the request was sent, gives the upstream HTTP status and asks the agent to check whether it took effect before repeating it (`details`: `sent`, `upstream_status`, `cause`). The timeline keeps the specific cause (`unsupported_encoding`, `upstream_error`, `response_too_large`) as the outcome, with the status. The message is fixed Forge text plus the status code, and the error is raised outside the except block so no zlib/brotli exception rides along. Decision: one new code rather than rewording three, so an agent can branch on "sent".
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Timeline rows link to the item they mention
 

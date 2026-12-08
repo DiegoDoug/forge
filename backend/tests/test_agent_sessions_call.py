@@ -366,6 +366,56 @@ async def test_a_failed_timeline_write_does_not_hide_a_successful_call(sm, monke
     assert result.status_code == 200 and result.body == '{"ok": true}'
 
 
+# ------------------------------------- sent, but the reply was unreadable --
+
+
+def _bomb() -> bytes:
+    import zlib
+
+    packer = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    return packer.compress(b"\0" * (11 * 1024 * 1024)) + packer.flush()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "body", "cause"),
+    [
+        ("zstd", b"\x28\xb5\x2f\xfd", "unsupported_encoding"),
+        ("gzip", b"\x1f\x8b not really gzip", "upstream_error"),
+        ("gzip", None, "response_too_large"),
+    ],
+    ids=["unknown-encoding", "corrupt-gzip", "over-10-mib-decoded"],
+)
+async def test_an_unreadable_reply_tells_the_agent_the_request_was_sent(
+    sm, monkeypatch, encoding, body, cause
+):  # noqa: F811
+    """The POST already ran upstream: a bare decode error would invite the
+    agent to repeat it. The agent learns it was sent, and the status; the
+    timeline keeps the specific cause."""
+    body = _bomb() if body is None else body
+
+    async def send(**_kwargs):
+        return _http.RawResponse(
+            status_code=201,
+            headers=(("Content-Encoding", encoding), ("X-Echo", SECRET)),
+            body=body,
+            duration_ms=3,
+            path="/v1/items",
+        )
+
+    monkeypatch.setattr(broker._http, "send", send)
+    token_id, secret_id, _ = await _granted(sm)
+    with pytest.raises(broker.ResponseUnreadableError) as caught:
+        await _call(sm, token_id, secret_id)
+    error = caught.value
+    assert error.code == "response_unreadable"
+    assert "was sent" in error.message and "HTTP 201" in error.message
+    assert SECRET not in error.message and QUERY not in error.message
+    assert error.details == {"sent": True, "upstream_status": 201, "cause": cause}
+    assert error.__cause__ is None and error.__context__ is None
+    [event] = await _events(sm)
+    assert (event.outcome, event.status_code) == (cause, 201)
+
+
 # ----------------------------------------------- concurrent call limit ------
 
 

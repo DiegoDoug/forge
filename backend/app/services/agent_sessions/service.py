@@ -135,6 +135,34 @@ class TooManyCallsError(AppError):
         )
 
 
+# Why Forge couldn't read a reply it did receive, by the scrubber's code.
+_UNREADABLE_REASONS = {
+    "unsupported_encoding": "it uses a content encoding Forge can't decode",
+    "response_too_large": "it is larger than 10 MiB once decompressed",
+    "upstream_error": "its compressed body is corrupt",
+}
+
+
+class ResponseUnreadableError(AppError):
+    """The request went out and the host answered, but Forge could not decode
+    the reply, so it can't scrub or return it. Says so, with the upstream
+    status, so the agent doesn't blindly repeat a call that already took
+    effect. ``cause`` is the scrubber's own code (kept on the timeline). The
+    message holds only Forge's fixed text and the status code."""
+
+    def __init__(self, upstream_status: int, cause: str) -> None:
+        reason = _UNREADABLE_REASONS.get(cause, "it could not be decoded")
+        super().__init__(
+            f"The request was sent and the host answered HTTP {upstream_status}, but Forge "
+            f"could not read the response: {reason}. Check whether the request took effect "
+            "before repeating it.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            code="response_unreadable",
+        )
+        self.cause = cause
+        self.details = {"sent": True, "upstream_status": upstream_status, "cause": cause}
+
+
 class AlreadyDecidedError(AppError):
     """A decision lost a race (another tab, the session page, the sweeper)."""
 
@@ -1620,8 +1648,21 @@ async def _send_and_record(
             content=body.encode("utf-8") if body is not None else None,
         )
         path, status_code, duration_ms = raw.path, raw.status_code, raw.duration_ms
-        scrubbed = _scrub.scrub(raw, secret_id=plan.secret_id, secret_value=plan.secret_value, auth=plan.auth)
+        unreadable: str | None = None
+        try:
+            scrubbed = _scrub.scrub(raw, secret_id=plan.secret_id, secret_value=plan.secret_value, auth=plan.auth)
+        except AppError as exc:
+            unreadable = exc.code
+        if unreadable is not None:
+            # The request already ran upstream: say so, with the status,
+            # rather than a bare decode error the agent might retry on.
+            # Raised outside the except block so no library exception
+            # (a zlib/brotli error under upstream_error) rides along.
+            raise ResponseUnreadableError(raw.status_code, unreadable)
         outcome = "ok"
+    except ResponseUnreadableError as exc:
+        outcome = exc.cause  # the timeline keeps the specific reason
+        raise
     except AppError as exc:
         outcome = "timeout" if exc.code == "upstream_timeout" else exc.code
         raise

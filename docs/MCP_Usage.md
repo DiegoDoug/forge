@@ -202,7 +202,11 @@ handling: `[grant_required]`, `[grant_denied]` (don't ask again),
 already waiting), `[agent_paused]`, `[busy]`, `[host_not_allowed]`,
 `[not_grantable]`, `[destination_blocked]` (the host resolved to a private
 address), `[upstream_timeout]`, `[upstream_error]`, `[response_too_large]`,
-`[unsupported_encoding]`, `[invalid_request]`, `[tool_not_allowed]`,
+`[response_unreadable]` (the request **was sent** and the host answered,
+but Forge couldn't decode the reply: an unknown or corrupt content encoding,
+or over 10 MiB once decompressed; the message gives the upstream HTTP status,
+so check whether a POST/PUT/DELETE took effect before repeating it; the
+session timeline shows the specific cause, such as `unsupported_encoding`), `[invalid_request]`, `[tool_not_allowed]`,
 `[bound_token_required]`, `[wrong_project]`, `[bound_cannot_archive]`,
 `[forbidden]` (missing scope; the message says which, and to ask the user
 for a token with it) and `[not_found]`.

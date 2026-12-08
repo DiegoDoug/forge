@@ -173,7 +173,10 @@ def register(server: MCPServer) -> None:
             "as [REDACTED:<secret id>], Set-Cookie/Authorization are removed, and bodies over 1 MiB "
             "are cut (truncated: true). Error messages carry a [code]: grant_required, grant_denied, "
             "grant_expired, host_not_allowed, destination_blocked, upstream_timeout (30s), "
-            "response_too_large (10 MiB), unsupported_encoding, upstream_error. Needs forge:secrets."
+            "response_too_large (10 MiB), upstream_error, and response_unreadable: the request WAS "
+            "sent and the message gives the upstream status, but Forge couldn't decode the reply "
+            "(unknown or corrupt encoding, over 10 MiB decompressed) - check whether it took effect "
+            "before repeating it. Needs forge:secrets."
         ),
     )
     async def forge_http_call(
