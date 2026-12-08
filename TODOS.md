@@ -38,18 +38,6 @@
 **Priority:** P3
 **Depends on:** trash for agent deletes (shipped)
 
-### Timeline rows link to the item they mention
-
-**What:** Make a timeline row for a note/document/link event open that item, with a clear state when it was deleted.
-
-**Why:** "Updated a note" without a way to see which note is hard to audit.
-
-**Context:** Deferred by the autoplan CEO review (E6). Rows carry `ref_type`/`ref_id`; `frontend/features/agent-sessions/timeline.tsx` renders them.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** bound-token write tools shipped
-
 ### Re-check auth on the live Agent Sessions stream
 
 **What:** Re-check the browser session on each ping of `GET /api/agent-sessions/stream`, or close open streams on lock/logout.
@@ -147,6 +135,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Timeline rows link to the item they mention
+
+Agent Sessions timeline rows for notes and documents open the item while it exists, show an "In trash" badge that opens its Trash entry (highlighted) while it is trashed, and say "deleted" once it is gone; "Linked" rows name and open both linked items. The events API adds `ref_state` (`live`/`trashed`/`deleted`) and `link_items`, computed when the page is read, so a restore shows on the next load. Decisions: no new endpoint (the state rides on the existing events response, a few batched queries per page); project and prompt rows stay unlinked; an open timeline doesn't live-update an item's state.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Undo or trash for agent writes and deletes
 

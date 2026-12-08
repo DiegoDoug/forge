@@ -19,15 +19,24 @@ import {
   ShieldOff,
   ShieldX,
   StickyNote,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
-import { agentSessionsApi, EVENTS_PAGE, type AgentEvent } from "@/features/agent-sessions/api";
+import {
+  agentSessionsApi,
+  EVENTS_PAGE,
+  type AgentEvent,
+  type EventRefItem,
+  type RefState,
+} from "@/features/agent-sessions/api";
 import { useAgentLive } from "@/features/agent-sessions/live-provider";
 import { formatClock, parseServerTime } from "@/features/agent-sessions/time";
+import { itemHref } from "@/features/trash/api";
 
 const ANNOUNCE_EVERY_MS = 5000;
 // Live rows kept while a busy agent adds to the top; older ones drop off and
@@ -64,8 +73,9 @@ const ROW_STYLE: Record<string, RowStyle> = {
   project_updated: { label: "Project edited", icon: FolderPen, tone: "neutral" },
 };
 
-// Rows never fetch the item they mention (it may since have been deleted),
-// so each type has a fixed one-line summary.
+// Each type has a fixed one-line summary; note/document rows add the title
+// recorded with the event, and the row links to the item while it exists
+// (ref_state from the events API: live, in the Trash, or deleted).
 const FIXED_SUMMARY: Record<string, string> = {
   memory_written: "Wrote a memory note",
   prompt_fetched: "Fetched a prompt",
@@ -120,6 +130,81 @@ function merge(current: AgentEvent[], incoming: AgentEvent[]): AgentEvent[] {
   return Array.from(byId.values()).sort((a, b) => b.seq - a.seq);
 }
 
+const ITEM_TYPES = new Set(["note", "document"]);
+const LINK_CLASS = "underline decoration-border underline-offset-2 hover:decoration-foreground";
+
+/** Where a row's item opens: the item itself, or its Trash entry. */
+function refHref(type: string, id: string, state: RefState): string | null {
+  if (!ITEM_TYPES.has(type)) return null;
+  if (state === "live") return itemHref(type as "note" | "document", id);
+  if (state === "trashed") return `/trash?item=${type}:${id}`;
+  return null;
+}
+
+/** The state shown after a row whose item is no longer live. */
+function RefStateTag({ state, href }: { state: RefState | null | undefined; href?: string | null }) {
+  if (state === "trashed") {
+    const badge = (
+      <StatusBadge tone="warning" icon={Trash2}>
+        In trash
+      </StatusBadge>
+    );
+    return href ? (
+      <Link href={href} aria-label="In trash: open it in the Trash to restore it" className="inline-flex">
+        {badge}
+      </Link>
+    ) : (
+      badge
+    );
+  }
+  if (state === "deleted") return <span className="data-meta">deleted</span>;
+  return null;
+}
+
+function LinkedItem({ item }: { item: EventRefItem }) {
+  const name = item.title ? `\u201c${item.title}\u201d` : `a ${item.type}`;
+  const href = refHref(item.type, item.id, item.state);
+  return (
+    <span className="inline-flex items-baseline gap-1">
+      {href ? (
+        <Link href={href} className={LINK_CLASS}>
+          {name}
+        </Link>
+      ) : (
+        name
+      )}
+      {item.state !== "live" ? <RefStateTag state={item.state} /> : null}
+    </span>
+  );
+}
+
+/** The row's text; a note/document row opens its item (or Trash entry). */
+function RowSummary({ event }: { event: AgentEvent }) {
+  const text = summary(event);
+  if (event.type === "items_linked" && event.link_items?.length === 2) {
+    const [a, b] = event.link_items;
+    return (
+      <span className="data-primary min-w-0 flex-1 font-normal break-words">
+        Linked <LinkedItem item={a} /> and <LinkedItem item={b} />
+      </span>
+    );
+  }
+  const state = event.ref_state;
+  const href = event.ref_type && event.ref_id && state ? refHref(event.ref_type, event.ref_id, state) : null;
+  return (
+    <span className="data-primary inline-flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-normal break-words">
+      {href && state === "live" ? (
+        <Link href={href} className={LINK_CLASS}>
+          {text}
+        </Link>
+      ) : (
+        <span>{text}</span>
+      )}
+      {ITEM_TYPES.has(event.ref_type ?? "") ? <RefStateTag state={state} href={href} /> : null}
+    </span>
+  );
+}
+
 function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
   const style = ROW_STYLE[event.type] ?? { label: event.type, icon: Globe, tone: "neutral" as const };
   const failed = event.type === "http_call" && event.outcome && event.outcome !== "ok";
@@ -137,7 +222,7 @@ function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
       <StatusBadge tone={failed ? "danger" : style.tone} icon={style.icon}>
         {style.label}
       </StatusBadge>
-      <span className="data-primary min-w-0 flex-1 font-normal break-words">{summary(event)}</span>
+      <RowSummary event={event} />
       {event.secret_name ? (
         <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 font-mono text-xs">
           <Lock className="h-3 w-3" aria-hidden />

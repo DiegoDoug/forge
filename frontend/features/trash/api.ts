@@ -46,10 +46,11 @@ export function useTrash() {
 
 export function useTrashMutations() {
   const qc = useQueryClient();
-  // A restore or purge changes every list that shows notes/documents, and
-  // the Agent Sessions timeline's "in trash" state for the item.
+  // A restore or purge changes every list that shows notes/documents. (An
+  // open Agent Sessions timeline keeps its rows' "In trash" state until it
+  // reloads: it holds its events itself, outside the query cache.)
   const invalidate = () => {
-    for (const key of [trashKeys.all, ["notes"], ["documents"], ["knowledge"], ["projects"], ["agent-sessions", "events"]]) {
+    for (const key of [trashKeys.all, ["notes"], ["documents"], ["knowledge"], ["projects"]]) {
       qc.invalidateQueries({ queryKey: key });
     }
   };

@@ -482,3 +482,53 @@ def test_migration_0014_downgrade_purges_trash_and_keeps_fts_then_upgrades_again
         else:
             os.environ["FORGE_DATA_DIR"] = previous
         get_settings.cache_clear()
+
+
+# ------------------------------------------- timeline rows link to items ---
+
+
+def test_timeline_rows_report_the_state_of_the_item_they_mention(env, world):
+    """TODOS "Timeline rows link to the item they mention": each note,
+    document or link event says whether its item is live, in the trash or
+    gone, so the row can open it (or its trash entry)."""
+    live = _ok(env, world["bound"], "forge_create_note", {"title": "still here"})["id"]
+    trashed = _ok(env, world["bound"], "forge_create_document", {"title": "binned", "content": "<p>x</p>"})["id"]
+    gone = _ok(env, world["bound"], "forge_create_note", {"title": "really gone"})["id"]
+    link = _ok(env, world["bound"], "forge_link_items", {
+        "source_type": "note", "source_id": live, "target_type": "document", "target_id": trashed,
+    })["id"]
+    _ok(env, world["bound"], "forge_delete_document", {"document_id": trashed, "confirm": True})
+    _ok(env, world["admin"], "forge_delete_note", {"note_id": gone, "confirm": True})  # unbound: permanent
+    other = _ok(env, world["bound"], "forge_create_note", {"title": "unlink me"})["id"]
+    dropped = _ok(env, world["bound"], "forge_link_items", {
+        "source_type": "note", "source_id": live, "target_type": "note", "target_id": other,
+    })["id"]
+    _ok(env, world["bound"], "forge_unlink_items", {"link_id": dropped})
+
+    sessions = env.get("/api/agent-sessions").json()
+    sid = next(s["id"] for s in sessions if s["token_id"] == world["bound"][2])
+    rows = env.get(f"/api/agent-sessions/{sid}/events").json()
+
+    def row(type_, ref_id):
+        return next(r for r in rows if r["type"] == type_ and r["ref_id"] == ref_id)
+
+    assert row("note_created", live)["ref_state"] == "live"
+    assert row("document_created", trashed)["ref_state"] == "trashed"
+    assert row("document_deleted", trashed)["ref_state"] == "trashed"
+    assert row("note_created", gone)["ref_state"] == "deleted"
+    linked = row("items_linked", link)
+    assert linked["ref_state"] == "live"
+    assert sorted((i["type"], i["id"], i["title"], i["state"]) for i in linked["link_items"]) == [
+        ("document", trashed, "binned", "trashed"),
+        ("note", live, "still here", "live"),
+    ]
+    unlinked = row("items_unlinked", dropped)
+    assert unlinked["ref_state"] == "deleted" and unlinked["link_items"] is None
+    # Rows that mention no item carry no state.
+    bound_row = next(r for r in rows if r["type"] == "session_bound")
+    assert bound_row["ref_state"] is None and bound_row["link_items"] is None
+
+    # Restoring moves the item back to "live".
+    assert env.post(f"/api/trash/document/{trashed}/restore").status_code == 200
+    rows = env.get(f"/api/agent-sessions/{sid}/events").json()
+    assert row("document_deleted", trashed)["ref_state"] == "live"

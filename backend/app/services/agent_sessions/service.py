@@ -1782,9 +1782,75 @@ async def grant_views(db: AsyncSession, grants: list[GrantInfo]) -> list[dict]:
     return out
 
 
+_ITEM_REF_TYPES = ("note", "document")
+
+
+async def _item_states(
+    db: AsyncSession, refs: Iterable[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """(type, id) -> (state, current title) for notes/documents that still
+    exist: "live", or "trashed" (services/trash). Missing ones are absent."""
+    from app.models.document import Document
+    from app.models.note import Note
+
+    by_type: dict[str, set[str]] = {}
+    for ref_type, ref_id in refs:
+        if ref_type in _ITEM_REF_TYPES and ref_id:
+            by_type.setdefault(ref_type, set()).add(ref_id)
+    out: dict[tuple[str, str], tuple[str, str]] = {}
+    for ref_type, ids in by_type.items():
+        model = Note if ref_type == "note" else Document
+        rows = await db.execute(
+            select(model.id, model.title, model.deleted_at).where(model.id.in_(ids))
+        )
+        for row_id, title, deleted_at in rows.all():
+            out[(ref_type, row_id)] = ("trashed" if deleted_at else "live", title or "Untitled")
+    return out
+
+
 async def event_views(db: AsyncSession, events: list[EventInfo]) -> list[dict]:
+    """Events plus what the browser needs to render them: the secret's name,
+    and for note/document/link rows the state of the item they mention
+    (``ref_state``: "live", "trashed" or "deleted") so a row can open it or
+    its trash entry. A link row also lists the link's two items
+    (``link_items``) while the link exists."""
+    from app.models.knowledge import KnowledgeLink
+
     secrets = await _name_map(db, Secret, (e.secret_id for e in events))
-    return [{**e.__dict__, "secret_name": secrets.get(e.secret_id)} for e in events]
+    link_ids = {e.ref_id for e in events if e.ref_type == "link" and e.ref_id}
+    links: dict[str, KnowledgeLink] = {}
+    if link_ids:
+        rows = await db.execute(select(KnowledgeLink).where(KnowledgeLink.id.in_(link_ids)))
+        links = {link.id: link for link in rows.scalars().all()}
+    refs = [(e.ref_type, e.ref_id) for e in events if e.ref_type and e.ref_id]
+    for link in links.values():
+        refs += [(link.source_type, link.source_id), (link.target_type, link.target_id)]
+    states = await _item_states(db, refs)
+
+    def item(ref_type: str, ref_id: str) -> dict:
+        state, title = states.get((ref_type, ref_id), ("deleted", None))
+        return {"type": ref_type, "id": ref_id, "title": title, "state": state}
+
+    views = []
+    for e in events:
+        ref_state: str | None = None
+        link_items: list[dict] | None = None
+        if e.ref_type in _ITEM_REF_TYPES and e.ref_id:
+            ref_state = states.get((e.ref_type, e.ref_id), ("deleted", None))[0]
+        elif e.ref_type == "link" and e.ref_id:
+            link = links.get(e.ref_id)
+            ref_state = "live" if link else "deleted"
+            if link:
+                link_items = [item(link.source_type, link.source_id), item(link.target_type, link.target_id)]
+        views.append(
+            {
+                **e.__dict__,
+                "secret_name": secrets.get(e.secret_id),
+                "ref_state": ref_state,
+                "link_items": link_items,
+            }
+        )
+    return views
 
 
 async def recent_agent_use(db: AsyncSession, secret_id: str, *, limit: int = 10) -> list[dict]:

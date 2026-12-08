@@ -178,7 +178,9 @@ recorded on the session's timeline on the Agent Sessions page:
 link is made), `items_unlinked` and `project_updated`, alongside the
 existing `memory_written`, `prompt_fetched` and `search`. Note and
 document events record the item's title at the time (`ref_title`), so a row
-reads "Deleted note “Release plan”". The timeline is best-effort: if recording
+reads "Deleted note “Release plan”". A row opens the item it mentions while
+it exists, opens its Trash entry while it is in the trash, and says
+"deleted" once it is gone; a link row names and opens both linked items. The timeline is best-effort: if recording
 an event fails, the tool call still succeeds and Forge logs the lost event
 at ERROR. Events older than `FORGE_AGENT_EVENT_RETENTION_DAYS` (90 by
 default) are removed; see [Deployment.md](Deployment.md#agent-timeline-retention).
