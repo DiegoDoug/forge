@@ -93,7 +93,8 @@ because none of them has any.
    - It routes to tools and to storage.
    - Pasted input never appears in URLs, history, logs or recents. A deep link
      from the box to a tool hands the input over through sessionStorage, read
-     once and cleared.
+     once and cleared. The hand-off key is also cleared on lock, after 60
+     seconds, and on any navigation that does not land on the target tool.
    - "Recent tools" stores tool names only, never inputs.
    - **Server search is gated.** Today the palette sends every query over one
      character to `GET /api/search?q=` and offers "View all results", which
@@ -107,7 +108,8 @@ because none of them has any.
      until it is cleared, however it is edited afterwards. A paste also
      cancels any pending or debounced search request. Hygiene tests assert the
      paste path, the edit-after-paste path, the cancelled request, and the
-     typed path.
+     typed path. The `/search` page stays as an unlisted page, reached only
+     through "View all results" on a typed, ungated palette query.
 5. **AI tools are cut to what is used.** Agent Sessions and MCP tokens stay,
    under Agents. Prompt Studio and Model Playground are removed from the UI.
    Project Init stays, under Agents (assumed; see Open Questions). Model
@@ -202,6 +204,17 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   - `DEFAULT_PINNED_TOOLS` becomes `secrets`, `notes`, `jwt`, `json` and
     `base64`. `frontend/features/workbench/tool-metadata.ts` stops deriving
     pins from `NAV_ITEMS` and reads the registry.
+- Server logs never record query strings. `docker/nginx.conf` gets a
+  `log_format` that logs `$uri` (path only) instead of `$request`, and the
+  uvicorn access log gets a filter that drops the query string. This covers
+  every GET search endpoint (`/api/search`, `/api/notes/search`,
+  `/api/documents/search`), not only the Home/palette gate, which stays as
+  defence in depth. A backend test asserts that a request to
+  `/api/search?q=<marker>` leaves no `<marker>` in the access log, and a
+  config test asserts the nginx format omits `$request` and `$args`.
+- Empty Home shows four example chips (a sample JWT, cron expression, JSON
+  blob and base64 string); clicking one fills the box. This ships in M1 so the
+  front door demos from day one; M3 adds demo data and the README GIF.
 - Copy actions use the existing `copyText` fallback (`frontend/lib/clipboard.ts`);
   a failed copy shows an error toast and selects the text for manual copy.
 - Flat Tools page: filter box, category chips and one list; each tool at its
@@ -239,7 +252,8 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
 - Unified list of notes and documents with chips (All, Notes, Docs, tags,
   Project, Board view). The sticky board becomes a view of the same list and
   shows notes only, because documents have no position or colour; choosing
-  Board view sets the type filter to Notes.
+  Board view sets the type filter to Notes and shows a "Docs are hidden in
+  Board view" hint.
 - Knowledge search, tags and links folded into this space.
 - Nav reaches its final five entries: Documents and Knowledge leave it, and
   `/documents` and `/knowledge` redirect into the Notes space, carrying
@@ -255,9 +269,16 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   never autosaved and never enters document history. "Move to vault" saves it
   as a secret and inserts the secret's name in its place; "Keep as text"
   inserts the pasted text; dismissing the chip counts as "Keep as text". The
-  choice is not remembered: each secret-shaped paste asks again.
+  choice is not remembered: each secret-shaped paste asks again. The chip has
+  an editable name field prefilled from the detected kind (for example
+  `postgres-url`). When the paste mixes a secret with other text, only the
+  detected span moves to the vault and the rest is inserted; a paste with
+  several secrets, or a `.env` block, opens the `.env` review table instead.
 - `.env` bulk import into Secrets with a review table.
-- First-run Home with example chips, "Load demo data", README GIF.
+- First-run Home: "Load demo data" is offered only while the vault and notes
+  are empty. Demo items carry a `demo` tag, and Settings has one-click "Remove
+  demo data". README GIF of the paste flow, and a README note on the
+  plain-HTTP default with the risk stated for secrets on a shared LAN.
 
 ## Open Questions
 
@@ -283,10 +304,15 @@ Approach C. Each milestone ships on its own and stands on its own in a demo.
   separate page.
 - No pasted value appears in a URL, browser history entry, server log line or
   recents store (asserted by tests).
-- `detect()` passes its fixture suite; existing backend (944), frontend and
-  E2E suites stay green.
+- `detect()` passes its fixture suite. The current backend suite (944 tests
+  collected by `pytest --collect-only` on 2026-12-08), the frontend and E2E
+  suites pass after the tests for removed features (prompt tools, Workbench
+  defaults and catalog) are deleted or updated.
 - A developer who has never seen Forge reaches a first useful result within
-  two minutes of the first-run screen.
+  two minutes of the first-run screen, checked by a timed, scripted
+  walkthrough with at least one person new to Forge.
+- From Home, a pasted connection string is saved to the vault with one click
+  ("Save as secret"), and the stored-routing path is part of the walkthrough.
 
 ## Distribution Plan
 
@@ -510,6 +536,10 @@ No blocking findings remain. The 13 open minor finding(s) below are recorded for
 - X2: A single tool registry (`frontend/lib/tool-registry.ts`, IDs in committed `frontend/lib/tool-ids.json`) feeds the Tools page, the palette (every tool by name), `detect()` routing and pins. The backend keeps a copy at `backend/app/services/tool_ids.json` (its image is built from `./backend` only) and builds `WORKBENCH_TOOL_KEYS` from it plus the section pins `secrets`, `notes`, `documents` and `tools`; section pins are registry entries of kind `section`, kept out of `tool-ids.json`, the Tools page and Recent tools. M2 removes the `documents` section pin and maps saved `documents` pins to `notes`. Saved layouts are mapped on read and rewritten on next save: `converters` and `developer_toolkit` become `tools`, `documents` stays a section pin until M2 maps it to `notes`, and `search`, `prompt_studio` and `model_playground` are dropped, with duplicates removed. `DEFAULT_PINNED_TOOLS` becomes `secrets`, `notes`, `jwt`, `json` and `base64`. `tool-metadata.ts` reads the registry instead of `NAV_ITEMS`. Verify: (a) a backend test that the two `tool_ids` JSON copies are identical and the catalog equals them plus the section pins; (b) a backend test that a layout pinning each retired key comes back mapped or dropped with no error; (c) a frontend test that every `detect()` candidate kind maps to a registry entry, every registry route resolves to a page, and each old redirect source (`/converters?tab=…`, `/developer-toolkit?tab=…`) maps to a registry entry, and every backend catalog key has registry metadata.
 - Copy actions in the Home answer and the tools use the existing `copyText` fallback (`frontend/lib/clipboard.ts`). A failed copy shows an error toast and selects the text for manual copy. Verify: an E2E run on the LAN origin (`FORGE_E2E_LAN_BASE`, not localhost, because localhost is a secure context).
 - Success criterion "interaction" is defined: one click, one shortcut (Ctrl+K), or one typed query ending in Enter; Enter in the Tools filter and the palette opens the highlighted tool.
+- X7: Server access logs drop query strings (nginx `log_format` with `$uri`, uvicorn access-log filter) so no search query reaches a log from any field. Verify: backend test that `/api/search?q=<marker>` leaves no marker in the access log; config test that the nginx format omits `$request` and `$args`.
+- X8: Empty Home shows four example chips (JWT, cron, JSON, base64) in M1. Verify: E2E that clicking a chip fills the box and shows the inline answer.
+- X9: Open minors closed: sessionStorage hand-off cleared on lock, after 60 s and on non-target navigation (unit test); Move to vault has an editable prefilled name, moves only the detected span, and sends multi-secret or `.env` pastes to the review table; demo data offered only on an empty instance, tagged `demo`, removable in Settings; Board view shows a "Docs are hidden" hint; README states the plain-HTTP risk; success criteria cite the measured suite and a timed walkthrough.
+- X10: `/search` stays as an unlisted page, reached only through "View all results" on a typed, ungated palette query (closes R3-11). Verify: E2E that a pasted query shows no "View all results" link and a typed query does.
 <!-- /autoplan-accepted:ceo -->
 ## Review record
 
@@ -590,11 +620,133 @@ HOLD checks:
 - Effort: about 2–3 weeks for a human team per milestone; about 1–2 CC + gstack sessions per milestone.
 
 Baseline edits after CEO spec review round 1 (C1, C2, K1, R3-8 fixes):
-<!-- autoplan-baseline-edits:ceo {"sourceSha256":"9ef6a7f6ab0181ec0a31c3e80c9fb9cfbdcfd2d5595fdee8a352d737a0b4a620","replacements":[{"oldText":"- Inline palette as Home: detected panel with the inline answer and actions,\n  then \"Pinned tools\" (the existing Workbench pins, with \"Edit pins\" opening\n  the existing pin picker), \"Recent tools\" (names only) and \"Recent notes\",\n  all from `/api/workbench`. The Workbench customize grid is retired; saved\n  pins naming removed tools are dropped on read.\n- One tool registry (`frontend/lib/tool-registry.ts`) feeds the Tools page,\n  the palette (every tool indexed by name) and `detect()` routing.","newText":"- Inline palette as Home: detected panel with the inline answer and actions,\n  then three sections:\n  - **Pinned tools** come from the existing Workbench pins (`/api/workbench`).\n    An \"Edit pins\" link in the section header opens the existing pin picker,\n    which turns pins on and off. Reordering moves out of the retired customize\n    mode onto the Home row itself: each pin is sortable in place (drag handle,\n    plus Alt+Up/Down from the keyboard), saved through\n    `PUT /api/workbench/layout`.\n  - **Recent tools** are kept in the browser only, in localStorage key\n    `forge.recentTools`. It holds registry tool IDs, never inputs, with at most\n    8, newest first. It is written when a tool page opens and cleared on lock,\n    on logout and when the auth gate redirects to `/unlock` after a server-side\n    lock or expiry.\n  - **Recent notes** come from `/api/workbench` `recent_notes`; M2 extends it\n    to documents.\n- Home retires the rest of the Workbench grid: the customize mode, the reset\n  button and the recent-activity, quick-actions, system-status and\n  recent-projects panels. `PUT /api/workbench/layout` still accepts `panels`\n  for compatibility; Home ignores it.\n- One tool registry (`frontend/lib/tool-registry.ts`) feeds the Tools page,\n  the palette (every tool indexed by name), `detect()` routing and pins.\n  - Registry IDs live in a committed `frontend/lib/tool-ids.json`, which the\n    registry imports. The backend image is built from `./backend` only, so the\n    backend keeps its own copy at `backend/app/services/tool_ids.json`, and\n    `WORKBENCH_TOOL_KEYS` is built from that copy plus the section pins\n    `secrets`, `notes`, `documents` and `tools`. A backend test fails if the\n    two JSON files differ.\n  - Section pins are registry entries of kind `section` (title, icon, route),\n    so every catalog key has metadata to render. Section IDs are not in\n    `tool-ids.json`, which lists kind `tool` only; the Tools page lists, and\n    Recent tools records, kind `tool` only.\n  - Saved layouts are mapped on read and rewritten on the next save:\n    - `converters` and `developer_toolkit` become `tools`; `documents` stays a\n      section pin until M2, which maps it to `notes`;\n    - `search`, `prompt_studio` and `model_playground` are dropped;\n    - duplicates are removed.\n  - `DEFAULT_PINNED_TOOLS` becomes `secrets`, `notes`, `jwt`, `json` and\n    `base64`. `frontend/features/workbench/tool-metadata.ts` stops deriving\n    pins from `NAV_ITEMS` and reads the registry."},{"oldText":"  search, or Tools page filter).","newText":"  search, or Tools page filter). An interaction is one click, one shortcut\n  (Ctrl+K opens the palette), or one typed query ending in Enter."},{"oldText":"- Flat Tools page: filter box, category chips and one list; each tool at its\n  own URL, opened input-ready.","newText":"- Flat Tools page: filter box, category chips and one list; each tool at its\n  own URL, opened input-ready. Enter in the filter box, as in the palette,\n  opens the highlighted tool."},{"oldText":"- Project filter chips on Secrets and Notes; Project field on save.","newText":"- Project filter chips on Secrets and Notes; Project field on save.\n- Workbench pins: remove the `documents` section pin, map saved `documents`\n  pins to `notes` (deduplicated), and update the catalog test."}]} -->
+<!-- autoplan-baseline-edits:ceo {"sourceSha256":"9ef6a7f6ab0181ec0a31c3e80c9fb9cfbdcfd2d5595fdee8a352d737a0b4a620","replacements":[{"oldText":"- Inline palette as Home: detected panel with the inline answer and actions,\n  then \"Pinned tools\" (the existing Workbench pins, with \"Edit pins\" opening\n  the existing pin picker), \"Recent tools\" (names only) and \"Recent notes\",\n  all from `/api/workbench`. The Workbench customize grid is retired; saved\n  pins naming removed tools are dropped on read.\n- One tool registry (`frontend/lib/tool-registry.ts`) feeds the Tools page,\n  the palette (every tool indexed by name) and `detect()` routing.","newText":"- Inline palette as Home: detected panel with the inline answer and actions,\n  then three sections:\n  - **Pinned tools** come from the existing Workbench pins (`/api/workbench`).\n    An \"Edit pins\" link in the section header opens the existing pin picker,\n    which turns pins on and off. Reordering moves out of the retired customize\n    mode onto the Home row itself: each pin is sortable in place (drag handle,\n    plus Alt+Up/Down from the keyboard), saved through\n    `PUT /api/workbench/layout`.\n  - **Recent tools** are kept in the browser only, in localStorage key\n    `forge.recentTools`. It holds registry tool IDs, never inputs, with at most\n    8, newest first. It is written when a tool page opens and cleared on lock,\n    on logout and when the auth gate redirects to `/unlock` after a server-side\n    lock or expiry.\n  - **Recent notes** come from `/api/workbench` `recent_notes`; M2 extends it\n    to documents.\n- Home retires the rest of the Workbench grid: the customize mode, the reset\n  button and the recent-activity, quick-actions, system-status and\n  recent-projects panels. `PUT /api/workbench/layout` still accepts `panels`\n  for compatibility; Home ignores it.\n- One tool registry (`frontend/lib/tool-registry.ts`) feeds the Tools page,\n  the palette (every tool indexed by name), `detect()` routing and pins.\n  - Registry IDs live in a committed `frontend/lib/tool-ids.json`, which the\n    registry imports. The backend image is built from `./backend` only, so the\n    backend keeps its own copy at `backend/app/services/tool_ids.json`, and\n    `WORKBENCH_TOOL_KEYS` is built from that copy plus the section pins\n    `secrets`, `notes`, `documents` and `tools`. A backend test fails if the\n    two JSON files differ.\n  - Section pins are registry entries of kind `section` (title, icon, route),\n    so every catalog key has metadata to render. Section IDs are not in\n    `tool-ids.json`, which lists kind `tool` only; the Tools page lists, and\n    Recent tools records, kind `tool` only.\n  - Saved layouts are mapped on read and rewritten on the next save:\n    - `converters` and `developer_toolkit` become `tools`; `documents` stays a\n      section pin until M2, which maps it to `notes`;\n    - `search`, `prompt_studio` and `model_playground` are dropped;\n    - duplicates are removed.\n  - `DEFAULT_PINNED_TOOLS` becomes `secrets`, `notes`, `jwt`, `json` and\n    `base64`. `frontend/features/workbench/tool-metadata.ts` stops deriving\n    pins from `NAV_ITEMS` and reads the registry."},{"oldText":"  search, or Tools page filter).","newText":"  search, or Tools page filter). An interaction is one click, one shortcut\n  (Ctrl+K opens the palette), or one typed query ending in Enter."},{"oldText":"- Flat Tools page: filter box, category chips and one list; each tool at its\n  own URL, opened input-ready.","newText":"- Flat Tools page: filter box, category chips and one list; each tool at its\n  own URL, opened input-ready. Enter in the filter box, as in the palette,\n  opens the highlighted tool."},{"oldText":"- Project filter chips on Secrets and Notes; Project field on save.","newText":"- Project filter chips on Secrets and Notes; Project field on save.\n- Workbench pins: remove the `documents` section pin, map saved `documents`\n  pins to `notes` (deduplicated), and update the catalog test."},{"oldText":"   - Pasted input never appears in URLs, history, logs or recents. A deep link\n     from the box to a tool hands the input over through sessionStorage, read\n     once and cleared.","newText":"   - Pasted input never appears in URLs, history, logs or recents. A deep link\n     from the box to a tool hands the input over through sessionStorage, read\n     once and cleared. The hand-off key is also cleared on lock, after 60\n     seconds, and on any navigation that does not land on the target tool."},{"oldText":"- Copy actions use the existing `copyText` fallback (`frontend/lib/clipboard.ts`);","newText":"- Server logs never record query strings. `docker/nginx.conf` gets a\n  `log_format` that logs `$uri` (path only) instead of `$request`, and the\n  uvicorn access log gets a filter that drops the query string. This covers\n  every GET search endpoint (`/api/search`, `/api/notes/search`,\n  `/api/documents/search`), not only the Home/palette gate, which stays as\n  defence in depth. A backend test asserts that a request to\n  `/api/search?q=<marker>` leaves no `<marker>` in the access log, and a\n  config test asserts the nginx format omits `$request` and `$args`.\n- Empty Home shows four example chips (a sample JWT, cron expression, JSON\n  blob and base64 string); clicking one fills the box. This ships in M1 so the\n  front door demos from day one; M3 adds demo data and the README GIF.\n- Copy actions use the existing `copyText` fallback (`frontend/lib/clipboard.ts`);"},{"oldText":"  Board view sets the type filter to Notes.","newText":"  Board view sets the type filter to Notes and shows a \"Docs are hidden in\n  Board view\" hint."},{"oldText":"  inserts the pasted text; dismissing the chip counts as \"Keep as text\". The\n  choice is not remembered: each secret-shaped paste asks again.","newText":"  inserts the pasted text; dismissing the chip counts as \"Keep as text\". The\n  choice is not remembered: each secret-shaped paste asks again. The chip has\n  an editable name field prefilled from the detected kind (for example\n  `postgres-url`). When the paste mixes a secret with other text, only the\n  detected span moves to the vault and the rest is inserted; a paste with\n  several secrets, or a `.env` block, opens the `.env` review table instead."},{"oldText":"- First-run Home with example chips, \"Load demo data\", README GIF.","newText":"- First-run Home: \"Load demo data\" is offered only while the vault and notes\n  are empty. Demo items carry a `demo` tag, and Settings has one-click \"Remove\n  demo data\". README GIF of the paste flow, and a README note on the\n  plain-HTTP default with the risk stated for secrets on a shared LAN."},{"oldText":"- `detect()` passes its fixture suite; existing backend (944), frontend and\n  E2E suites stay green.\n- A developer who has never seen Forge reaches a first useful result within\n  two minutes of the first-run screen.","newText":"- `detect()` passes its fixture suite. The current backend suite (944 tests\n  collected by `pytest --collect-only` on 2026-12-08), the frontend and E2E\n  suites pass after the tests for removed features (prompt tools, Workbench\n  defaults and catalog) are deleted or updated.\n- A developer who has never seen Forge reaches a first useful result within\n  two minutes of the first-run screen, checked by a timed, scripted\n  walkthrough with at least one person new to Forge.\n- From Home, a pasted connection string is saved to the vault with one click\n  (\"Save as secret\"), and the stored-routing path is part of the walkthrough."},{"oldText":"     paste path, the edit-after-paste path, the cancelled request, and the\n     typed path.","newText":"     paste path, the edit-after-paste path, the cancelled request, and the\n     typed path. The `/search` page stays as an unlisted page, reached only\n     through \"View all results\" on a typed, ungated palette query."}]} -->
 
 <!-- autoplan-accepted:ceo -->
 - X1: Home renders the smart box, then "Pinned tools" from the existing Workbench pins (`/api/workbench`), with an "Edit pins" link in the section header that opens the existing pin picker (on/off); reordering happens in place on the Home row (drag handle, Alt+Up/Down), saved through `PUT /api/workbench/layout`. Next comes "Recent tools": browser localStorage `forge.recentTools`, registry tool IDs only and never inputs, at most 8 and newest first, written when a tool page opens and cleared on lock, logout and the auth-gate redirect to `/unlock`. Last is "Recent notes" from `recent_notes` (extended to documents in M2). The Workbench customize mode, reset button and the recent-activity, quick-actions, system-status and recent-projects panels are retired from Home. `PUT /api/workbench/layout` still accepts `panels` and Home ignores it. Verify: (a) a unit test that `forge.recentTools` only ever holds registry IDs and is cleared on lock; (b) an E2E check that Home shows the pins and that "Edit pins" changes them; (c) an E2E check that reordering a pin on Home persists after reload.
 - X2: A single tool registry (`frontend/lib/tool-registry.ts`, IDs in committed `frontend/lib/tool-ids.json`) feeds the Tools page, the palette (every tool by name), `detect()` routing and pins. The backend keeps a copy at `backend/app/services/tool_ids.json` (its image is built from `./backend` only) and builds `WORKBENCH_TOOL_KEYS` from it plus the section pins `secrets`, `notes`, `documents` and `tools`; section pins are registry entries of kind `section`, kept out of `tool-ids.json`, the Tools page and Recent tools. M2 removes the `documents` section pin and maps saved `documents` pins to `notes`. Saved layouts are mapped on read and rewritten on next save: `converters` and `developer_toolkit` become `tools`, `documents` stays a section pin until M2 maps it to `notes`, and `search`, `prompt_studio` and `model_playground` are dropped, with duplicates removed. `DEFAULT_PINNED_TOOLS` becomes `secrets`, `notes`, `jwt`, `json` and `base64`. `tool-metadata.ts` reads the registry instead of `NAV_ITEMS`. Verify: (a) a backend test that the two `tool_ids` JSON copies are identical and the catalog equals them plus the section pins; (b) a backend test that a layout pinning each retired key comes back mapped or dropped with no error; (c) a frontend test that every `detect()` candidate kind maps to a registry entry, every registry route resolves to a page, and each old redirect source (`/converters?tab=…`, `/developer-toolkit?tab=…`) maps to a registry entry, and every backend catalog key has registry metadata.
 - Copy actions in the Home answer and the tools use the existing `copyText` fallback (`frontend/lib/clipboard.ts`). A failed copy shows an error toast and selects the text for manual copy. Verify: an E2E run on the LAN origin (`FORGE_E2E_LAN_BASE`, not localhost, because localhost is a secure context).
 - Success criterion "interaction" is defined: one click, one shortcut (Ctrl+K), or one typed query ending in Enter; Enter in the Tools filter and the palette opens the highlighted tool.
+- X7: Server access logs drop query strings (nginx `log_format` with `$uri`, uvicorn access-log filter) so no search query reaches a log from any field. Verify: backend test that `/api/search?q=<marker>` leaves no marker in the access log; config test that the nginx format omits `$request` and `$args`.
+- X8: Empty Home shows four example chips (JWT, cron, JSON, base64) in M1. Verify: E2E that clicking a chip fills the box and shows the inline answer.
+- X9: Open minors closed: sessionStorage hand-off cleared on lock, after 60 s and on non-target navigation (unit test); Move to vault has an editable prefilled name, moves only the detected span, and sends multi-secret or `.env` pastes to the review table; demo data offered only on an empty instance, tagged `demo`, removable in Settings; Board view shows a "Docs are hidden" hint; README states the plain-HTTP risk; success criteria cite the measured suite and a timed walkthrough.
+- X10: `/search` stays as an unlisted page, reached only through "View all results" on a typed, ungated palette query (closes R3-11). Verify: E2E that a pasted query shows no "View all results" link and a typed query does.
 <!-- /autoplan-accepted:ceo -->
+
+### CEO Step 0.5 — voices
+- Native CEO subagent: completed, INPUT ceo a43922e9cc39cc391b61910493f56f894c4c4cb9a463049e417a43dc79804fec. 10 findings (4 high, 5 medium, 1 low).
+- Outside voice: unavailable (Codex not installed). Tag: `[subagent-only]`.
+
+```
+CEO DUAL VOICES — CONSENSUS TABLE [subagent-only]:
+  Dimension                            Claude    Codex  Consensus
+  1. Premises valid?                   mostly    N/A    N/A
+  2. Right problem to solve?           yes       N/A    N/A
+  3. Scope calibration correct?        ordering  N/A    N/A
+  4. Alternatives sufficiently explored? thin    N/A    N/A
+  5. Competitive/market risks covered? partly    N/A    N/A
+  6. 6-month trajectory sound?         risk      N/A    N/A
+Outside unavailable: no cell CONFIRMED. Single-voice highs flagged below.
+```
+
+| # | Native finding | Sev | Decision | Principle |
+|---|---|---|---|---|
+| V1 | Differentiator and demo hook ship last | high | Partly accepted: example chips move to M1 (X8); "Save as secret" from Home is already M1; editor chip, `.env`, demo data, GIF stay M3. Milestone order otherwise kept (user chose C). TASTE T-CEO-3. | P1, P6 |
+| V2 | GET search queries reach nginx/uvicorn access logs | high | ACCEPTED as X7 (verified: `frontend/features/notes/api.ts:50`, `frontend/features/documents/api.ts:38`, `frontend/features/search/api.ts:28`; `docker/nginx.conf:1` has no `access_log`/`log_format`; `backend/Dockerfile:35` runs uvicorn with its default access log) | P1 |
+| V3 | Plain HTTP default for a secrets vault | high | README risk note accepted (X9). Optional TLS profile deferred to TODOS (new infra). TASTE T-CEO-4. | P3 |
+| V4 | Static, backend-free demo of Home + Tools | high | Stays deferred (X5); surfaced at gate as TASTE T-CEO-5. | P3 |
+| V5 | Alternatives thin (palette-only; recents without pins) | med | Recorded below; pins kept (existing Workbench backend, reuse). | P4 |
+| V6 | Removal reversibility for Prompt Studio / Playground | med | Owner's explicit direction stands; single voice → TASTE T-CEO-6 at gate (flag/deprecation option). | — |
+| V7 | No criterion measures the storage-routing integration | med | ACCEPTED: success criterion for one-click "Save as secret" in the walkthrough. | P1 |
+| V8 | Success criteria not checkable | med | ACCEPTED: measured suite, timed walkthrough (closes R3-4, R3-9). | P1 |
+| V9 | Persisting office-hours minors | med | ACCEPTED: R3-3, R3-7, R3-10, R3-11 (the `/search` page stays as an unlisted page reached by typed palette queries) closed in X9. | P1 |
+| V10 | Board view hides docs silently | low | ACCEPTED: hint (X9). | P5 |
+
+Alternatives added for the record: (a) palette-only fix — index every tool in Ctrl+K plus detection, no nav cut or Notes merge: cheaper, but leaves the three-places-for-notes problem and the 14-entry nav the owner named; rejected (P1). (b) Recent tools only, no pins: removes the ID copy and migration, but drops a working feature the owner uses; rejected (P4).
+
+### CEO Review Sections
+1. **Architecture.** One registry (`frontend/lib/tool-registry.ts`) drives Tools, palette, `detect()` and pins; the backend keeps a JSON copy for its Docker build. Data flow: paste → `detect()` (browser) → inline answer → tool route via sessionStorage hand-off, or storage via existing secrets/notes APIs. No new backend service. Finding: the log leak (V2) was an architecture gap; fixed by X7.
+2. **Error & rescue.** See the registry below. Copy failure, unknown pin keys, missing tool hand-off and server-side lock each have a named rescue.
+3. **Security.** Inputs stay client-side; server search gated client-side and logs stripped server-side (X7). MCP prompt tools removed with allowlist entries (`backend/app/mcp/server.py:60`). Plain-HTTP risk documented (X9). No new auth surface.
+4. **Data flow & edge cases.** Paste-then-edit, ambiguous detection (ranked candidates), multi-secret pastes (→ `.env` table), saved layouts with retired keys (mapped/dropped), empty instance (example chips, demo data). Covered.
+5. **Code quality.** DRY holds: one detect library, one palette component, one registry. The two `tool_ids.json` copies are the one duplication, guarded by a drift test.
+6. **Tests.** Fixture suite for `detect()`; hygiene tests (paste, edit-after-paste, cancelled request, typed, access log); pin migration and drift tests; E2E for pins, reorder, example chips and LAN copy. Removed-feature tests updated, not deleted silently.
+7. **Performance.** `detect()` is pure and runs on input; validators are linear in input length. Search requests are cancelled on paste. No perf finding.
+8. **Observability.** Forge has no analytics by design (sensitive input). Access logs keep path and status. No finding beyond X7.
+9. **Deployment & rollout.** Three milestones, each shippable; redirects keep old URLs working (`frontend/next.config.ts:22`). Layout migration is read-time and rewrite-on-save, so rollback leaves old clients reading mapped keys safely.
+10. **Long-term trajectory.** Risk: a polished toolbox no one self-hosts (V7). Mitigated by the storage-routing criterion; the hosted static demo (T-CEO-5) is the main lever left for the gate.
+11. **Design.** UI scope detected; handed to Phase 2. CEO-level notes: Home hierarchy is box → answer → pins → recents; Board-view hint; DESIGN.md governs.
+
+### NOT in scope
+- X3 keyboard-first navigation beyond Ctrl+K and Alt+Up/Down (T-CEO-2).
+- X4 file drop into the smart box.
+- X5 hosted static demo (T-CEO-5).
+- Optional TLS profile in compose (T-CEO-4), to TODOS.
+- Note-to-document promotion (knowledge links keyed by type and id).
+- Dropping prompt rows from the database (eng review).
+
+### What already exists
+| Sub-problem | Existing code |
+|---|---|
+| Pins, recents, layout | `backend/app/services/workbench.py:39`, `:59`, `:137` |
+| Palette and search | `frontend/features/search/api.ts:28`, `backend/app/api/routes/search.py:11` |
+| Nav | `frontend/lib/nav-registry.ts:52` |
+| Redirects | `frontend/next.config.ts:22` |
+| Copy fallback | `frontend/lib/clipboard.ts:9` |
+| Project AI engine | `backend/app/services/projects/ai.py:15` |
+| LAN E2E origin | `frontend/e2e/run.sh:75` |
+
+### Dream state delta
+Current: 14 nav entries, about 22 tools behind tabs, three places for notes, Workbench grid. This plan: five entries, paste-first Home, flat Tools, one Notes space, storage routing, demo-ready first run. 12-month ideal adds a hosted static demo and an optional TLS profile; neither is blocked by this plan.
+
+### Error & Rescue Registry
+| Failure | Where | Rescue | User sees |
+|---|---|---|---|
+| Copy refused (non-secure origin) | `copyText` | execCommand fallback, then select text | error toast, text selected |
+| Saved layout has retired pin key | workbench read | map or drop, rewrite on save | nothing broken |
+| Hand-off target never reached | sessionStorage | cleared on lock, 60 s, other navigation | tool opens empty |
+| Server-side lock or expiry | auth gate 401 | redirect `/unlock`, clear recents | unlock screen |
+| `detect()` ambiguous | Home | ranked candidates, two collapsed | top answer plus alternatives |
+| Search query in URL | nginx/uvicorn | query string stripped from logs | nothing |
+
+### Failure Modes Registry
+| Mode | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Tool ID copies drift | med | pin save 422 | drift test |
+| Pasted secret hits server log | med (today) | secret exposure | X7 + client gate |
+| Docs vanish in Board view | med | confusion | hint |
+| Work stalls after M1 | med | no differentiator shipped | example chips + Save as secret in M1 |
+| Removed MCP prompt tools break an agent script | low | agent error | documented in MCP_Usage.md (R3-12) |
+
+### Taste decisions for the gate
+- T-CEO-1: SCOPE REDUCTION signal (file count) handled by milestones.
+- T-CEO-2: keyboard-first navigation deferred (X3).
+- T-CEO-3: only example chips pulled into M1; editor chip and `.env` stay M3.
+- T-CEO-4: TLS profile deferred; README risk note only.
+- T-CEO-5: hosted static demo deferred (X5).
+- T-CEO-6: Prompt Studio / Model Playground removed outright vs. behind a flag (owner's direction kept).
+- Open: Project Init placement (assumed under Agents).
+
+### Reality rows
+Premise table: P1 nav 14 entries `frontend/lib/nav-registry.ts:52` verified; P4 palette queries server `frontend/features/search/api.ts:28` verified; P5 Project AI uses playground engine `backend/app/services/projects/ai.py:15` verified; MCP prompt tools `backend/app/mcp/tools/prompts.py:35` verified; Workbench defaults `backend/app/services/workbench.py:59` verified. unverified=0.
+
+REALITY: premise-table pass five premises verified against code, unverified=0 frontend/lib/nav-registry.ts:52
+REALITY: already-done pass git log origin/master since 2026-12-08 shows no commits on nav, workbench, Home or nginx files backend/app/services/workbench.py:39
+REALITY: surface-check pass routes /api/search, /api/notes/search, /api/documents/search and /api/workbench exist backend/app/api/routes/search.py:11
+REALITY: binding-decisions pass branch decisions D27-D35 cover Agent Sessions only; none overruled here backend/app/mcp/server.py:60
+REALITY: numbers pass "944" re-measured with pytest --collect-only [measured: pytest]; "about 22 tools" counted [measured: frontend/features] frontend/lib/nav-registry.ts:52
+REALITY: deferred-asks pass no linked issue; deferred items listed under NOT in scope frontend/next.config.ts:22
+REALITY: pr-count pass no ship-policy.json, default one PR per milestone (3 PRs); redirects keep references valid across them frontend/next.config.ts:22
+REALITY: recall pass recall unchanged: no search ranking or query-plan change; only logging and client gating backend/app/api/routes/search.py:11
+
+### Completion Summary (CEO)
+| Item | Result |
+|---|---|
+| Mode | SELECTIVE EXPANSION (HOLD on owner direction) |
+| Spec review | 3 rounds, 8.5/10 PASS |
+| Voices | native completed; outside unavailable `[subagent-only]` |
+| Accepted | X1, X2, copy, interaction, X7, X8, X9 |
+| Deferred | X3, X4, X5, TLS profile |
+| Taste | T-CEO-1..6 + Project Init |
+| User challenges | none (single voice) |
+| Reality rows | 8/8, unverified 0 |
