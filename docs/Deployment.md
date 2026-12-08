@@ -104,18 +104,18 @@ curl -X POST http://localhost:${FORGE_PORT:-8585}/api/mcp/tokens \
   -d '{"name": "Claude Code", "scopes": ["forge:read"]}'
 ```
 
-The bootstrap token creates unbound tokens only. A project-bound token
-(needed for Agent Sessions and `forge:secrets`) is created while signed in,
-under **Settings → Claude / MCP access**. The bootstrap token can still
-create unbound tokens, which Deny & end session doesn't pause, and list or
-revoke tokens, so keep it out of agents' environments and turn it off as
-below once setup is done.
+The bootstrap token creates the **first** token only, and only an unbound
+one. Once any token exists (revoked ones count), it gets 403
+`bootstrap_closed`; create further tokens, project-bound ones (needed for
+Agent Sessions and `forge:secrets`), and list or revoke tokens while signed
+in, under **Settings → Claude / MCP access**. Keep it out of agents'
+environments and turn it off as below once setup is done.
 
 The response's `token` field is shown exactly once — save it, then point
 Claude Code at it: `claude mcp add --transport http forge https://your-host/mcp --header "Authorization: Bearer <token>"`.
-Once you've provisioned the token(s) you need, set
-`FORGE_MCP_BOOTSTRAP_ENABLED=false` and redeploy — this closes provisioning
-entirely without affecting already-issued persistent tokens. See
+Once you've provisioned that first token, set
+`FORGE_MCP_BOOTSTRAP_ENABLED=false` and redeploy — this closes the bootstrap
+route entirely without affecting already-issued persistent tokens. See
 [Security.md](Security.md#mcp-access-phase-11-off-by-default) for the full
 auth model.
 

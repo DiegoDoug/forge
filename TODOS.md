@@ -62,18 +62,6 @@
 **Priority:** P3
 **Depends on:** None
 
-### Narrow the bootstrap token once setup is done
-
-**What:** Once any persistent token exists, refuse bootstrap-created tokens (or turn bootstrap off by default), and consider keeping `GET`/`DELETE /api/mcp/tokens` to the browser session.
-
-**Why:** Bootstrap is on by default. Whoever holds it can create an unbound token (never `forge:secrets`) that Deny & end session doesn't pause, and can list or revoke tokens. Today the docs tell users to keep it out of agents' environments and switch it off after setup.
-
-**Context:** Found by the /gstack-ship adversarial and red-team reviews (2026-12-07). `backend/app/api/routes/mcp_tokens.py`; headless first-run provisioning relies on these routes, so keep a path for it.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
 ### Show one Paused entry per paused token
 
 **What:** In the sessions list, group paused sessions by token and show only each paused token's latest session under Paused; older ones go under Recent. Add a test with two sessions on one paused token.
@@ -87,6 +75,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Narrow the bootstrap token once setup is done
+
+The bootstrap token now creates the first MCP token only: once any token row exists (revoked ones count, so revoking everything doesn't reopen it), `POST /api/mcp/tokens` with it gets 403 `bootstrap_closed`, naming Settings → Claude / MCP access. `GET` and `DELETE /api/mcp/tokens` need the browser session (403 `forbidden` for the bootstrap token). The check and the insert share one `BEGIN IMMEDIATE`, so two concurrent bootstrap requests can't both create a token. Headless first-run provisioning (one curl before anyone unlocks the UI) still works. Decision: first-token-only rather than bootstrap off by default, so the documented headless setup keeps working with no extra step. docs/Security.md, Deployment.md, API.md and `.env.example` updated; MCP test modules that issued one token per test via the bootstrap header now sign in first.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Say "sent" for transport failures after the response started
 

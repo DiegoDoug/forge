@@ -1,53 +1,70 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 
 import pytest
 
 
-@pytest.fixture(scope="module")
-def client():
+@contextlib.contextmanager
+def _fresh_client(*, signed_in: bool):
     # Same isolation pattern as test_projects_api.py - Settings/engine/
-    # sessionmaker are process-wide lru_cache singletons, so this module
-    # needs its own throwaway FORGE_DATA_DIR/env and cache-clear bracket.
+    # sessionmaker are process-wide lru_cache singletons, so each app needs
+    # its own throwaway FORGE_DATA_DIR/env and cache-clear bracket. One app
+    # per test: the bootstrap token only creates the FIRST token, so tests
+    # can't share a database.
     from app.core.config import get_settings
     from app.database.session import get_engine, get_sessionmaker
 
-    previous_data_dir = os.environ.get("FORGE_DATA_DIR")
-    previous_bootstrap_token = os.environ.get("FORGE_MCP_BOOTSTRAP_TOKEN")
-    previous_bootstrap_enabled = os.environ.get("FORGE_MCP_BOOTSTRAP_ENABLED")
-
-    get_settings.cache_clear()
-    get_engine.cache_clear()
-    get_sessionmaker.cache_clear()
+    keys = ("FORGE_DATA_DIR", "FORGE_MCP_BOOTSTRAP_TOKEN", "FORGE_MCP_BOOTSTRAP_ENABLED")
+    previous = {k: os.environ.get(k) for k in keys}
+    for cache in (get_settings, get_engine, get_sessionmaker):
+        cache.cache_clear()
     os.environ["FORGE_DATA_DIR"] = tempfile.mkdtemp(prefix="forge-mcp-tokens-api-test-")
     os.environ["FORGE_MCP_BOOTSTRAP_TOKEN"] = "test-bootstrap-token"
     os.environ["FORGE_MCP_BOOTSTRAP_ENABLED"] = "true"
+    try:
+        from starlette.testclient import TestClient
 
-    from app.main import create_app
+        from app.main import create_app
 
-    app = create_app()
-    from starlette.testclient import TestClient
+        with TestClient(create_app()) as c:
+            if signed_in:
+                assert c.post("/api/setup", json={"master_password": "correct horse battery"}).status_code == 200
+            yield c
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        for cache in (get_settings, get_engine, get_sessionmaker):
+            cache.cache_clear()
 
-    with TestClient(app) as c:
+
+@pytest.fixture
+def client():
+    """Headless: first-run setup never done, no browser session."""
+    with _fresh_client(signed_in=False) as c:
         yield c
 
-    if previous_data_dir is None:
-        os.environ.pop("FORGE_DATA_DIR", None)
-    else:
-        os.environ["FORGE_DATA_DIR"] = previous_data_dir
-    if previous_bootstrap_token is None:
-        os.environ.pop("FORGE_MCP_BOOTSTRAP_TOKEN", None)
-    else:
-        os.environ["FORGE_MCP_BOOTSTRAP_TOKEN"] = previous_bootstrap_token
-    if previous_bootstrap_enabled is None:
-        os.environ.pop("FORGE_MCP_BOOTSTRAP_ENABLED", None)
-    else:
-        os.environ["FORGE_MCP_BOOTSTRAP_ENABLED"] = previous_bootstrap_enabled
-    get_settings.cache_clear()
-    get_engine.cache_clear()
-    get_sessionmaker.cache_clear()
+
+@pytest.fixture
+def signed_in():
+    with _fresh_client(signed_in=True) as c:
+        yield c
+
+
+@contextlib.contextmanager
+def _without_cookies(c):
+    saved = dict(c.cookies)
+    c.cookies.clear()
+    try:
+        yield c
+    finally:
+        for name, value in saved.items():
+            c.cookies.set(name, value)
 
 
 BOOTSTRAP_HEADERS = {"Authorization": "Bearer test-bootstrap-token"}
@@ -81,12 +98,10 @@ def test_bootstrap_provisioning_works_before_first_run_setup_is_complete(client)
     assert "token_hash" not in body
 
 
-def test_created_token_is_never_returned_again_on_list(client):
-    create = client.post(
-        "/api/mcp/tokens", json={"name": "list-me", "scopes": []}, headers=BOOTSTRAP_HEADERS
-    ).json()
+def test_created_token_is_never_returned_again_on_list(signed_in):
+    create = signed_in.post("/api/mcp/tokens", json={"name": "list-me", "scopes": []}).json()
 
-    listing = client.get("/api/mcp/tokens", headers=BOOTSTRAP_HEADERS)
+    listing = signed_in.get("/api/mcp/tokens")
     assert listing.status_code == 200
     entries = listing.json()
     match = next(e for e in entries if e["id"] == create["id"])
@@ -101,24 +116,66 @@ def test_unknown_scope_is_rejected_by_validation(client):
     assert response.status_code == 422
 
 
-def test_revoke_then_revoke_again_is_idempotent_not_an_error(client):
-    create = client.post(
-        "/api/mcp/tokens", json={"name": "revoke-me", "scopes": []}, headers=BOOTSTRAP_HEADERS
-    ).json()
+def test_revoke_then_revoke_again_is_idempotent_not_an_error(signed_in):
+    create = signed_in.post("/api/mcp/tokens", json={"name": "revoke-me", "scopes": []}).json()
 
-    first = client.delete(f"/api/mcp/tokens/{create['id']}", headers=BOOTSTRAP_HEADERS)
-    second = client.delete(f"/api/mcp/tokens/{create['id']}", headers=BOOTSTRAP_HEADERS)
+    first = signed_in.delete(f"/api/mcp/tokens/{create['id']}")
+    second = signed_in.delete(f"/api/mcp/tokens/{create['id']}")
     assert first.status_code == 204
     assert second.status_code == 204
 
-    listing = client.get("/api/mcp/tokens", headers=BOOTSTRAP_HEADERS).json()
+    listing = signed_in.get("/api/mcp/tokens").json()
     match = next(e for e in listing if e["id"] == create["id"])
     assert match["revoked_at"] is not None
 
 
-def test_revoke_unknown_id_is_not_found(client):
-    response = client.delete("/api/mcp/tokens/does-not-exist", headers=BOOTSTRAP_HEADERS)
+def test_revoke_unknown_id_is_not_found(signed_in):
+    response = signed_in.delete("/api/mcp/tokens/does-not-exist")
     assert response.status_code == 404
+
+
+def test_bootstrap_creates_only_the_first_token(client):
+    first = client.post("/api/mcp/tokens", json={"name": "first", "scopes": ["forge:read"]}, headers=BOOTSTRAP_HEADERS)
+    assert first.status_code == 201, first.text
+
+    second = client.post("/api/mcp/tokens", json={"name": "second", "scopes": ["forge:read"]}, headers=BOOTSTRAP_HEADERS)
+    assert second.status_code == 403, second.text
+    error = second.json()["error"]
+    assert error["code"] == "bootstrap_closed"
+    assert "Settings → Claude / MCP access" in error["message"]
+
+
+def test_bootstrap_stays_closed_after_every_token_is_revoked(signed_in):
+    # "Setup is done" doesn't reopen: a revoked token still counts, so
+    # revoking everything can't hand the bootstrap holder a fresh token.
+    created = signed_in.post("/api/mcp/tokens", json={"name": "human", "scopes": []}).json()
+    assert signed_in.delete(f"/api/mcp/tokens/{created['id']}").status_code == 204
+
+    with _without_cookies(signed_in):
+        response = signed_in.post("/api/mcp/tokens", json={"name": "x", "scopes": []}, headers=BOOTSTRAP_HEADERS)
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "bootstrap_closed"
+
+
+def test_signed_in_session_still_creates_tokens_after_the_first(signed_in):
+    for name in ("one", "two"):
+        response = signed_in.post("/api/mcp/tokens", json={"name": name, "scopes": ["forge:read"]})
+        assert response.status_code == 201, response.text
+
+
+def test_bootstrap_token_cannot_list_or_revoke_tokens(client):
+    created = client.post("/api/mcp/tokens", json={"name": "first", "scopes": []}, headers=BOOTSTRAP_HEADERS).json()
+
+    listing = client.get("/api/mcp/tokens", headers=BOOTSTRAP_HEADERS)
+    revoke = client.delete(f"/api/mcp/tokens/{created['id']}", headers=BOOTSTRAP_HEADERS)
+    for response in (listing, revoke):
+        assert response.status_code == 403, response.text
+        assert "Settings → Claude / MCP access" in response.json()["error"]["message"]
+
+
+def test_listing_without_any_credential_is_unauthorized(client):
+    assert client.get("/api/mcp/tokens").status_code == 401
+    assert client.delete("/api/mcp/tokens/x").status_code == 401
 
 
 def test_disabling_bootstrap_closes_provisioning_even_with_a_correct_token(client, monkeypatch):

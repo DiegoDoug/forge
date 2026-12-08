@@ -2,7 +2,11 @@
 persistent MCP bearer tokens (01_SPEC.md SS4.3.1). A REST route, not an MCP
 tool - provisioning is an administrative action the human owner takes
 (browser session, or the bootstrap token for headless first-run setup),
-never something Claude calls on itself."""
+never something Claude calls on itself.
+
+The bootstrap token is narrow: it can create the first token only (unbound,
+never forge:secrets) and can't list or revoke. Everything after that needs
+the browser session."""
 
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ from app.core.errors import AppError, ForbiddenError, NotFoundError
 from app.mcp.auth import require_bootstrap_auth
 from app.schemas.mcp_tokens import McpTokenCreatedOut, McpTokenCreateIn, McpTokenOut
 from app.services.mcp import tokens as tokens_service
+from app.services.mcp.tokens import SETTINGS_PATH
 
 router = APIRouter(prefix="/mcp/tokens", tags=["mcp-tokens"])
 
@@ -25,9 +30,10 @@ async def _require_session_or_bootstrap(
     authorization: Annotated[str | None, Header()] = None,
 ) -> str:
     """Accepts EITHER a valid browser session OR a valid, enabled bootstrap
-    token - applies uniformly to all three routes below, so a fully headless
-    first-run script (bootstrap token, no browser session yet) can
-    provision, list, and revoke tokens before any human ever unlocks the UI.
+    token, and says which. A fully headless first-run script (bootstrap
+    token, no browser session yet) can create the first token before any
+    human ever unlocks the UI; each route below decides what the bootstrap
+    token may do there (create the first token only; never list or revoke).
     FastAPI has no built-in "OR" dependency combinator; this tries the
     session first and only checks the bootstrap token if that fails.
 
@@ -56,7 +62,6 @@ async def _require_session_or_bootstrap(
     return "bootstrap"
 
 
-RequireSessionOrBootstrap = Depends(_require_session_or_bootstrap)
 AuthViaDep = Annotated[str, Depends(_require_session_or_bootstrap)]
 
 
@@ -70,23 +75,36 @@ async def create_token(body: McpTokenCreateIn, session: SessionDep, auth_via: Au
     if auth_via == "bootstrap" and body.project_id is not None:
         raise ForbiddenError(
             "The bootstrap token can only create unbound tokens; create a project-bound "
-            "token while signed in to Forge (Settings → Claude / MCP access)"
+            f"token while signed in to Forge ({SETTINGS_PATH})"
         )
+    # Once any token exists, setup is done: the bootstrap token (possibly
+    # still in an agent's environment) can't mint more unbound tokens.
     token, raw = await tokens_service.issue(
-        session, name=body.name, scopes=body.scopes, project_id=body.project_id
+        session,
+        name=body.name,
+        scopes=body.scopes,
+        project_id=body.project_id,
+        only_if_first=auth_via == "bootstrap",
     )
     out = McpTokenOut.from_model(token)
     return McpTokenCreatedOut(**out.model_dump(), token=raw)
 
 
-@router.get("", response_model=list[McpTokenOut], dependencies=[RequireSessionOrBootstrap])
-async def list_tokens(session: SessionDep) -> list[McpTokenOut]:
+def _session_only(auth_via: str) -> None:
+    if auth_via == "bootstrap":
+        raise ForbiddenError(f"The bootstrap token can't list or revoke tokens; sign in to Forge ({SETTINGS_PATH})")
+
+
+@router.get("", response_model=list[McpTokenOut])
+async def list_tokens(session: SessionDep, auth_via: AuthViaDep) -> list[McpTokenOut]:
+    _session_only(auth_via)
     tokens = await tokens_service.list_tokens(session)
     return [McpTokenOut.from_model(t) for t in tokens]
 
 
-@router.delete("/{token_id}", status_code=204, dependencies=[RequireSessionOrBootstrap])
-async def revoke_token(token_id: str, session: SessionDep) -> None:
+@router.delete("/{token_id}", status_code=204)
+async def revoke_token(token_id: str, session: SessionDep, auth_via: AuthViaDep) -> None:
+    _session_only(auth_via)
     token = await tokens_service.revoke(session, token_id)
     if token is None:
         raise NotFoundError("MCP token not found")

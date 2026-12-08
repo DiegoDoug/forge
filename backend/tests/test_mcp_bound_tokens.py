@@ -757,8 +757,11 @@ def test_the_bootstrap_token_cannot_create_a_project_bound_token(env, world):
         )
         assert refused.status_code == 403, refused.text
         assert "signed in" in refused.json()["error"]["message"]
+    # Tokens already exist here, so setup is done and the bootstrap token
+    # can't create an unbound one either (its first-token-only path is in
+    # test_mcp_tokens_api.py).
     unbound = headless.post("/api/mcp/tokens", json={"name": "x", "scopes": ["forge:read"]}, headers=BOOTSTRAP)
-    assert unbound.status_code == 201 and unbound.json()["project_id"] is None
+    assert unbound.status_code == 403 and unbound.json()["error"]["code"] == "bootstrap_closed"
 
 
 # ----------------------------------------------------- unbound regression --
