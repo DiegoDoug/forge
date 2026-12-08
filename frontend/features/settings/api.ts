@@ -10,6 +10,8 @@ export interface BackupBundle {
   /** 2 adds `settings`; a version 1 file still imports and leaves the settings alone. */
   version: number;
   exported_at: string;
+  /** What the export had to leave out (e.g. an overlong saved theme); ignored on import. */
+  warnings?: string[];
   settings?: { theme?: string; agent_event_retention_days?: number | null };
   folders: unknown[];
   tags: unknown[];

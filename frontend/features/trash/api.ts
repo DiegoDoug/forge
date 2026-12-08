@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api-client";
 
@@ -19,17 +19,25 @@ export interface TrashItem {
   deleted_by_token_name: string | null;
 }
 
+/** One page of the trash, newest deletion first. */
 export interface TrashList {
   items: TrashItem[];
+  /** Every trashed item, across all pages. */
+  total: number;
+  /** Offset of the next page; null on the last one. */
+  next_offset: number | null;
   retention_days: number;
 }
+
+export const TRASH_PAGE_SIZE = 50;
 
 export const trashKeys = {
   all: ["trash"] as const,
 };
 
 export const trashApi = {
-  list: () => api.get<TrashList>("/api/trash"),
+  list: (offset = 0, limit = TRASH_PAGE_SIZE) =>
+    api.get<TrashList>(`/api/trash?offset=${offset}&limit=${limit}`),
   restore: (type: TrashItemType, id: string) =>
     api.post<{ type: TrashItemType; id: string; title: string }>(`/api/trash/${type}/${id}/restore`),
   deleteForever: (type: TrashItemType, id: string) => api.delete<void>(`/api/trash/${type}/${id}`),
@@ -40,8 +48,14 @@ export function itemHref(type: TrashItemType, id: string): string {
   return type === "document" ? `/documents?open=${id}` : `/notes?open=${id}`;
 }
 
+/** The trash a page at a time: fetchNextPage loads the next 50. */
 export function useTrash() {
-  return useQuery({ queryKey: trashKeys.all, queryFn: () => trashApi.list() });
+  return useInfiniteQuery({
+    queryKey: trashKeys.all,
+    queryFn: ({ pageParam }) => trashApi.list(pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_offset ?? undefined,
+  });
 }
 
 export function useTrashMutations() {

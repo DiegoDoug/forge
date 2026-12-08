@@ -17,13 +17,19 @@ note (a whole-database restore, not a delete; it asks first).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, func
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+
+from fastapi import status
 
 from app.core.errors import AppError, NotFoundError
 from app.models.activity import ActivityAction
@@ -38,7 +44,41 @@ logger = logging.getLogger(__name__)
 
 TRASH_RETENTION_DAYS = 30
 _EXCERPT_LENGTH = 140
+TRASH_PAGE_SIZE = 50
+TRASH_PAGE_MAX = 200
+# The purge deletes in short write transactions, PURGE_BATCH_SIZE items each,
+# pausing between them so a restore or delete forever waiting on SQLite's busy
+# handler gets the lock well inside its timeout. One run stops after
+# PURGE_MAX_BATCHES; a larger backlog finishes over the next hourly runs.
+PURGE_BATCH_SIZE = 50
+PURGE_BATCH_PAUSE_SECONDS = 0.05
+PURGE_MAX_BATCHES = 200
 _MODELS: dict[str, type[Note | Document]] = {"note": Note, "document": Document}
+
+
+class TrashBusyError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "The trash is busy with another change; try again in a moment",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="trash_busy",
+        )
+
+
+@asynccontextmanager
+async def _user_write(session: AsyncSession) -> AsyncIterator[None]:
+    """The write lock for restore and delete forever. If another writer
+    (the purge, an agent) holds it past SQLite's busy timeout, the user gets a
+    "try again" (503 trash_busy) instead of a server error."""
+    from app.services.agent_sessions.service import write_transaction
+
+    try:
+        async with write_transaction(session):
+            yield
+    except OperationalError as exc:
+        if "locked" in str(exc.orig).lower() or "busy" in str(exc.orig).lower():
+            raise TrashBusyError() from exc
+        raise
 
 
 @dataclass
@@ -75,24 +115,52 @@ async def _get_trashed_or_404(session: AsyncSession, item_type: str, item_id: st
     return row
 
 
-async def list_trash(session: AsyncSession, *, project_id: str | None = None) -> list[TrashItem]:
-    """Every trashed note and document, newest deletion first."""
+@dataclass
+class TrashPage:
+    items: list[TrashItem]
+    total: int
+    next_offset: int | None
+
+
+async def list_trash(
+    session: AsyncSession,
+    *,
+    project_id: str | None = None,
+    limit: int = TRASH_PAGE_SIZE,
+    offset: int = 0,
+) -> TrashPage:
+    """One page of trashed notes and documents, newest deletion first (ties
+    by id), with the total and the offset of the next page (None on the last)."""
+    limit = max(1, min(limit, TRASH_PAGE_MAX))
+    offset = max(0, offset)
     # Only the columns the list shows, and a short excerpt cut in SQL: the
     # trash can hold up to 30 days of deletes, so full contents stay unread.
+    # Each table gives at most offset + limit rows in page order; the merged
+    # page is a slice of their merge.
     rows: list[tuple[str, tuple]] = []
+    total = 0
     for item_type, model in _MODELS.items():
-        stmt = select(
-            model.id,
-            model.title,
-            func.substr(model.content, 1, _EXCERPT_LENGTH),
-            model.project_id,
-            model.deleted_at,
-            model.deleted_by_token_id,
-        ).where(model.deleted_at.is_not(None))
+        where = [model.deleted_at.is_not(None)]
         if project_id:
-            stmt = stmt.where(model.project_id == project_id)
+            where.append(model.project_id == project_id)
+        total += (await session.execute(select(func.count()).select_from(model).where(*where))).scalar_one()
+        stmt = (
+            select(
+                model.id,
+                model.title,
+                func.substr(model.content, 1, _EXCERPT_LENGTH),
+                model.project_id,
+                model.deleted_at,
+                model.deleted_by_token_id,
+            )
+            .where(*where)
+            .order_by(model.deleted_at.desc(), model.id)
+            .limit(offset + limit)
+        )
         result = await session.execute(stmt)
         rows.extend((item_type, row) for row in result.all())
+    rows.sort(key=lambda r: (-_aware(r[1][4]).timestamp(), r[1][0]))
+    rows = rows[offset : offset + limit]
 
     token_ids = {row[5] for _, row in rows if row[5]}
     names: dict[str, str] = {}
@@ -114,8 +182,8 @@ async def list_trash(session: AsyncSession, *, project_id: str | None = None) ->
         )
         for item_type, (item_id, title, excerpt, item_project_id, deleted_at, token_id) in rows
     ]
-    items.sort(key=lambda item: item.deleted_at, reverse=True)
-    return items
+    end = offset + len(items)
+    return TrashPage(items=items, total=total, next_offset=end if end < total else None)
 
 
 async def restore(session: AsyncSession, item_type: str, item_id: str) -> Note | Document:
@@ -123,10 +191,9 @@ async def restore(session: AsyncSession, item_type: str, item_id: str) -> Note |
     is kept, or is empty if that project was deleted meanwhile.
 
     Runs under BEGIN IMMEDIATE like the hourly purge, so a restore racing
-    the purge either wins or finds the item gone ("not found in trash")."""
-    from app.services.agent_sessions.service import write_transaction
-
-    async with write_transaction(session):
+    the purge either wins or finds the item gone ("not found in trash"); a
+    lock held past the busy timeout is a "try again" (TrashBusyError)."""
+    async with _user_write(session):
         row = await _get_trashed_or_404(session, item_type, item_id)
         row.deleted_at = None
         row.deleted_by_token_id = None
@@ -151,10 +218,9 @@ async def _purge_row(session: AsyncSession, item_type: str, row: Note | Document
 
 async def delete_forever(session: AsyncSession, item_type: str, item_id: str) -> None:
     """"Delete forever" from the Trash view. Only trashed items: a live item
-    is "not found in trash". Runs under BEGIN IMMEDIATE like the purge."""
-    from app.services.agent_sessions.service import write_transaction
-
-    async with write_transaction(session):
+    is "not found in trash". Runs under BEGIN IMMEDIATE like the purge (a
+    lock held past the busy timeout is a "try again", TrashBusyError)."""
+    async with _user_write(session):
         row = await _get_trashed_or_404(session, item_type, item_id)
         title = row.title or "Untitled"
         await _purge_row(session, item_type, row)
@@ -162,29 +228,48 @@ async def delete_forever(session: AsyncSession, item_type: str, item_id: str) ->
 
 
 async def purge_expired(
-    session: AsyncSession, now: datetime, *, retention_days: int = TRASH_RETENTION_DAYS
+    session: AsyncSession,
+    now: datetime,
+    *,
+    retention_days: int = TRASH_RETENTION_DAYS,
+    batch_size: int = PURGE_BATCH_SIZE,
+    max_batches: int = PURGE_MAX_BATCHES,
 ) -> int:
-    """Permanently deletes items trashed more than ``retention_days`` ago, in
-    one transaction; returns how many went. Run hourly by the Agent Sessions
-    sweeper.
+    """Permanently deletes items trashed more than ``retention_days`` ago and
+    returns how many went. Run hourly by the Agent Sessions sweeper.
 
-    Runs under BEGIN IMMEDIATE (the broker's write_transaction), as do
-    restore and delete forever, so they never interleave with the purge."""
+    Deletes in batches of ``batch_size``, each its own short BEGIN IMMEDIATE
+    transaction (the broker's write_transaction, as restore and delete
+    forever use, so they never interleave), pausing between batches so a
+    waiting restore gets the lock; at most ``max_batches`` per run."""
     from app.services.agent_sessions.service import write_transaction
 
     cutoff = now - timedelta(days=retention_days)
-    async with write_transaction(session):
-        total = await _purge_older_than(session, cutoff, retention_days)
+    total = 0
+    for batch in range(max_batches):
+        if batch:
+            await asyncio.sleep(PURGE_BATCH_PAUSE_SECONDS)
+        async with write_transaction(session):
+            purged = await _purge_batch(session, cutoff, retention_days, batch_size)
+        total += purged
+        if purged < batch_size:
+            break
     if total:
         logger.info("Purged %d trashed notes/documents older than %s", total, cutoff.isoformat())
     return total
 
 
-async def _purge_older_than(session: AsyncSession, cutoff: datetime, retention_days: int) -> int:
-    total = 0
+async def _purge_batch(session: AsyncSession, cutoff: datetime, retention_days: int, batch_size: int) -> int:
+    """Stages the purge of up to ``batch_size`` expired items, notes first."""
+    purged = 0
     for item_type, model in _MODELS.items():
+        if purged >= batch_size:
+            break
         result = await session.execute(
-            select(model).where(model.deleted_at.is_not(None), model.deleted_at < cutoff)
+            select(model)
+            .where(model.deleted_at.is_not(None), model.deleted_at < cutoff)
+            .order_by(model.deleted_at)
+            .limit(batch_size - purged)
         )
         for row in result.scalars().all():
             await _purge_row(session, item_type, row)
@@ -196,5 +281,5 @@ async def _purge_older_than(session: AsyncSession, cutoff: datetime, retention_d
                 f'Purged {item_type} "{row.title or "Untitled"}" from trash after {retention_days} days',
                 source="system",
             )
-            total += 1
-    return total
+            purged += 1
+    return purged

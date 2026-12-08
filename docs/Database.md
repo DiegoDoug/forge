@@ -49,8 +49,10 @@ counts and the Workbench all skip it; link lists hide a link whose other end
 is trashed. `services/trash/service.py` is the only code that reads trashed
 rows: `GET /api/trash`, restore (clears both columns), "Delete forever", and
 `purge_expired`, which the Agent Sessions sweeper runs hourly to delete rows
-trashed more than 30 days ago (`TRASH_RETENTION_DAYS`). A purge deletes the
-item's links and tag assignments with the row. Nothing else deletes a note
+trashed more than 30 days ago (`TRASH_RETENTION_DAYS`), 50 items per short
+write transaction with a pause between them, so a restore waiting for the
+lock gets it. A purge deletes the item's links and tag assignments with the
+row. Nothing else deletes a note
 or document row, except the Settings backup import, which replaces every
 note (a whole-database restore the UI confirms first; documents aren't in
 backups).

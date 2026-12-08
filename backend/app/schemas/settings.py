@@ -30,6 +30,8 @@ class BackupSettings(BaseModel):
 class BackupOut(BaseModel):
     version: int
     exported_at: str
+    # What the export had to leave out, in words for the user; ignored on import.
+    warnings: list[str] = []
     # Plain dict on the way out: an export never fails on a stored value.
     settings: dict[str, Any]
     folders: list[dict[str, Any]]

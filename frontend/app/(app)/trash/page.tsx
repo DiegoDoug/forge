@@ -113,8 +113,17 @@ export default function TrashPage() {
   const { deleteForever } = useTrashMutations();
   const [confirming, setConfirming] = useState<TrashItem | null>(null);
 
-  const items = query.data?.items ?? [];
-  const days = query.data?.retention_days ?? 30;
+  const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  const total = query.data?.pages.at(-1)?.total ?? items.length;
+  const days = query.data?.pages[0]?.retention_days ?? 30;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const highlightedLoaded = items.some((item) => `${item.type}:${item.id}` === highlighted);
+
+  // A timeline link can point past the first page: load pages until the
+  // item shows up or the trash ends (then it was restored or purged).
+  useEffect(() => {
+    if (highlighted && !highlightedLoaded && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [highlighted, highlightedLoaded, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   async function onConfirmDelete() {
     const item = confirming;
@@ -162,6 +171,16 @@ export default function TrashPage() {
             ))}
           </DataList>
         )}
+        {items.length > 0 && hasNextPage ? (
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <p className="data-meta text-muted-foreground">
+              Showing {items.length} of {total}
+            </p>
+            <Button size="sm" variant="outline" onClick={() => fetchNextPage()} disabled={isFetchingNextPage}>
+              {isFetchingNextPage ? "Loading…" : "Load more"}
+            </Button>
+          </div>
+        ) : null}
       </div>
       <ConfirmDialog
         open={confirming !== null}

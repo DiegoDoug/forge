@@ -216,6 +216,7 @@ def test_a_trashed_note_comes_back_from_a_backup_still_in_the_trash(client):
 
 
 def test_an_overlong_stored_theme_is_left_out_so_the_backup_still_imports(client):
+    # (warnings: a later review note asked that the drop not be silent.)
     # Value: protects=a theme longer than the import allows (storable before the length check) is
     # dropped from the export so the instance's own backup restores; fails_when=export writes it
     # back verbatim; why_new=review finding; seam=none; no_claim=none beyond protects
@@ -229,5 +230,7 @@ def test_an_overlong_stored_theme_is_left_out_so_the_backup_still_imports(client
     bundle = _export(client)
     assert "theme" not in bundle["settings"]
     assert bundle["settings"]["agent_event_retention_days"] == 7
+    # Not silent: the export says what it left out (the Settings page shows it).
+    assert len(bundle["warnings"]) == 1 and "theme was left out" in bundle["warnings"][0]
     _ok(client.post("/api/settings/backup/import", json=bundle))
     _set(client, theme="system", days=None)

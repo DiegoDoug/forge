@@ -4,7 +4,9 @@ reach it, so an agent can't empty the trash behind the user's back."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 
 from app.api.deps import AuthDep, SameOriginDep, SessionDep
 from app.schemas.trash import TrashItemOut, TrashItemType, TrashListOut, TrashRestoreOut
@@ -16,10 +18,18 @@ router = APIRouter(prefix="/trash", tags=["trash"], dependencies=[SameOriginDep,
 
 
 @router.get("", response_model=TrashListOut)
-async def list_trash(session: SessionDep, project_id: str | None = None) -> TrashListOut:
-    items = await service.list_trash(session, project_id=project_id)
+async def list_trash(
+    session: SessionDep,
+    project_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=service.TRASH_PAGE_MAX)] = service.TRASH_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TrashListOut:
+    page = await service.list_trash(session, project_id=project_id, limit=limit, offset=offset)
     return TrashListOut(
-        items=[TrashItemOut(**item.__dict__) for item in items], retention_days=service.TRASH_RETENTION_DAYS
+        items=[TrashItemOut(**item.__dict__) for item in page.items],
+        total=page.total,
+        next_offset=page.next_offset,
+        retention_days=service.TRASH_RETENTION_DAYS,
     )
 
 

@@ -422,6 +422,100 @@ def test_trash_list_shows_a_140_character_excerpt(env, world):
     assert env.post(f"/api/trash/note/{note}/restore").status_code == 200
 
 
+def test_trash_list_pages_newest_first_across_notes_and_documents(env, world):
+    # Value: protects=GET /api/trash returns one page (limit/offset) of the merged notes+documents
+    # list, newest deletion first, with total and next_offset; fails_when=the page slices each
+    # table instead of the merge, drops the order, or next_offset is off by one at the end;
+    # why_new=review note: the list had no pagination; seam=none; no_claim=performance on large trashes
+    from app.models.base import utcnow
+    from app.models.document import Document
+    from app.models.note import Note
+
+    for i in _trash(env, limit=200)["items"]:
+        assert env.delete(f"/api/trash/{i['type']}/{i['id']}").status_code == 204
+    made = [("note", _note(env, world, f"page n{i}")) for i in range(3)]
+    made += [("document", _document(env, world, f"page d{i}")) for i in range(2)]
+    for item_type, item_id in made:  # browser deletes: no per-token rate limit
+        assert env.delete(f"/api/{item_type}s/{item_id}").status_code in (200, 204)
+
+    # Interleave the two tables: newest first is d1, n2, d0, n1, n0.
+    order = [("document", made[4][1]), ("note", made[2][1]), ("document", made[3][1]), ("note", made[1][1]), ("note", made[0][1])]
+
+    async def stamp(sm):
+        now = utcnow()
+        async with sm() as db:
+            for age, (item_type, item_id) in enumerate(order):
+                model = Note if item_type == "note" else Document
+                await db.execute(update(model).where(model.id == item_id).values(deleted_at=now - timedelta(minutes=age)))
+            await db.commit()
+
+    _db(stamp)
+    first = _trash(env, limit=2)
+    assert [(i["type"], i["id"]) for i in first["items"]] == order[:2]
+    assert first["total"] == 5 and first["next_offset"] == 2
+    second = _trash(env, limit=2, offset=2)
+    assert [(i["type"], i["id"]) for i in second["items"]] == order[2:4] and second["next_offset"] == 4
+    last = _trash(env, limit=2, offset=4)
+    assert [(i["type"], i["id"]) for i in last["items"]] == order[4:] and last["next_offset"] is None
+    assert _trash(env)["next_offset"] is None  # default page (50) holds all five
+    assert env.get("/api/trash", params={"limit": 0}).status_code == 422
+    assert env.get("/api/trash", params={"limit": 201}).status_code == 422
+
+
+def test_purge_runs_in_batches_and_stops_at_the_batch_cap(env, world):
+    # Value: protects=the purge deletes in short batches (each its own write transaction) and one run
+    # stops after max_batches, so a restore never waits behind one long purge; fails_when=batching
+    # drops items between batches or ignores the cap; why_new=review note: a long purge could hold
+    # the lock past the busy timeout; seam=none; no_claim=lock hold times (not measured)
+    from app.models.base import utcnow
+    from app.models.note import Note
+    from app.services.trash import service as trash_service
+
+    notes = [_note(env, world, f"batch {i}") for i in range(5)]
+    for note in notes:
+        assert env.delete(f"/api/notes/{note}").status_code in (200, 204)
+
+    async def age_and_purge(sm):
+        async with sm() as db:
+            await db.execute(update(Note).where(Note.id.in_(notes)).values(deleted_at=utcnow() - timedelta(days=31)))
+            await db.commit()
+        async with sm() as db:
+            capped = await trash_service.purge_expired(db, utcnow(), batch_size=2, max_batches=1)
+        async with sm() as db:
+            rest = await trash_service.purge_expired(db, utcnow(), batch_size=2)
+        async with sm() as db:
+            left = [n for n in notes if await db.get(Note, n) is not None]
+        return capped, rest, left
+
+    capped, rest, left = _db(age_and_purge)
+    assert capped == 2 and rest >= 3 and left == []
+
+
+def test_restore_while_the_write_lock_is_held_is_a_try_again_not_a_500(env, world):
+    # Value: protects=restore and delete forever answer 503 trash_busy when another writer holds the
+    # SQLite write lock past the busy timeout; fails_when=the OperationalError escapes as a 500;
+    # why_new=review note; seam=a raw sqlite3 connection holding BEGIN IMMEDIATE stands in for a
+    # long purge; no_claim=how long the busy timeout is (SQLite's default, about 5 s)
+    import sqlite3
+
+    from app.core.config import get_settings
+
+    note = _note(env, world, "locked out")
+    assert env.delete(f"/api/notes/{note}").status_code in (200, 204)
+    holder = sqlite3.connect(get_settings().database_path, timeout=0)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        busy = env.post(f"/api/trash/note/{note}/restore")
+        assert busy.status_code == 503, busy.text
+        assert busy.json()["error"]["code"] == "trash_busy"
+        gone = env.delete(f"/api/trash/note/{note}")
+        assert gone.status_code == 503 and gone.json()["error"]["code"] == "trash_busy"
+    finally:
+        holder.rollback()
+        holder.close()
+    assert env.post(f"/api/trash/note/{note}/restore").status_code == 200
+
+
 # ---------------------------------------------------------------- backup ---
 
 

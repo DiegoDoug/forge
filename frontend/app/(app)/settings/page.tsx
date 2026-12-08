@@ -81,6 +81,7 @@ export default function SettingsPage() {
     a.download = `forge-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    for (const warning of bundle.warnings ?? []) toast.warning(warning);
   }
 
   function handleImportFile(file: File) {

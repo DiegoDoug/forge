@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,8 @@ from app.models.app_config import AppConfig
 from app.models.base import utcnow
 from app.models.note import Note
 from app.models.secrets import Folder, Secret, SecretTagLink, SecretVersion, Tag
+
+logger = logging.getLogger(__name__)
 
 # 2 added ``settings`` (theme, agent_event_retention_days). Version 1
 # bundles, which have none, still import and leave the settings alone.
@@ -91,15 +94,26 @@ async def export_backup(session: AsyncSession) -> dict:
     for link in links:
         tags_by_secret.setdefault(link.secret_id, []).append(link.tag_id)
 
+    # A theme the import would refuse (only storable through the API before
+    # its length check) is left out, so the backup restores. The export says
+    # so in ``warnings`` (shown by the Settings page) and in the log.
+    warnings: list[str] = []
+    theme_ok = bool(config.theme) and len(config.theme) <= THEME_MAX_LENGTH
+    if config.theme and not theme_ok:
+        warnings.append(
+            f"The saved theme was left out: it is {len(config.theme)} characters, "
+            f"over the {THEME_MAX_LENGTH} a backup can restore. Choose a theme again in Settings."
+        )
+        logger.warning("Backup export: %s", warnings[-1])
     return {
         "version": BACKUP_VERSION,
         "exported_at": utcnow().isoformat(),
+        # Ignored on import.
+        "warnings": warnings,
         # Instance settings the user chose. Never the master password hash
         # (a restore must not change the password) or setup timestamps.
         "settings": {
-            # A theme the import would refuse (only storable through the API
-            # before its length check) is left out, so the backup restores.
-            **({"theme": config.theme} if config.theme and len(config.theme) <= THEME_MAX_LENGTH else {}),
+            **({"theme": config.theme} if theme_ok else {}),
             "agent_event_retention_days": config.agent_event_retention_days,
         },
         "folders": [{"id": f.id, "name": f.name, "parent_id": f.parent_id} for f in folders],

@@ -25,6 +25,9 @@ class TrashItemOut(BaseModel):
 
 class TrashListOut(BaseModel):
     items: list[TrashItemOut]
+    # Every trashed item matching the filter; next_offset is null on the last page.
+    total: int
+    next_offset: int | None
     retention_days: int
 
 
