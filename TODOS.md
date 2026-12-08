@@ -107,7 +107,7 @@
 
 ### Cap concurrent grant-status waits per session
 
-`forge_grant_status` with `wait_seconds` now claims one of 4 per-session wait slots (`MAX_WAITS_PER_SESSION`, an in-process counter like the call slot, claimed with no await between check and claim and released on return, timeout or cancellation); a fifth concurrent wait fails at once with `[too_many_waits]` (429) and its bus subscription closes. Decisions: the slot is claimed only when the call would actually wait, so a check with no wait, or on a grant that is already decided, is never refused; 4 is the 3 pending requests a session can have plus one retry; keyed by the grant's session. Documented in docs/MCP_Usage.md and the tool description.
+`forge_grant_status` with `wait_seconds` now claims one of 4 wait slots for its token (`MAX_WAITS_PER_SESSION`; a token has one live session and only its grants can be pending, so this is the per-session cap) before it subscribes to the event bus: an in-process counter like the call slot, claimed with no await between check and claim and released on return, timeout, error or cancellation. A fifth concurrent wait fails at once with `[too_many_waits]` (429) without subscribing, so an agent never holds more than 4 bus subscribers. A check without `wait_seconds` now only reads (it no longer subscribes) and is never limited. Decisions: 4 is the 3 pending requests a session can have plus one retry; a wait on an already-decided grant also takes a slot briefly (it returns at once), the price of bounding subscribers strictly. Documented in docs/MCP_Usage.md and the tool description.
 **Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Revoke grants when a secret's auth settings or value change

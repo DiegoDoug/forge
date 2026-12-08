@@ -438,12 +438,24 @@ async def test_a_session_has_at_most_4_grant_status_waits_at_once(sm):
     assert sum(broker._waits_in_flight.values()) == broker.MAX_WAITS_PER_SESSION
     assert len(bus._subscribers) - baseline == broker.MAX_WAITS_PER_SESSION
 
-    with pytest.raises(broker.TooManyWaitsError) as caught:
-        await broker.grant_status(sm, token_id, grant.id, wait_seconds=20)
+    subscribe = bus.subscribe
+    subscribed: list[int] = []
+
+    def counting_subscribe():
+        subscribed.append(1)
+        return subscribe()
+
+    bus.subscribe = counting_subscribe
+    try:
+        with pytest.raises(broker.TooManyWaitsError) as caught:
+            await broker.grant_status(sm, token_id, grant.id, wait_seconds=20)
+        # A plain status check never waits or subscribes: never limited.
+        assert (await broker.grant_status(sm, token_id, grant.id)).status == "pending"
+    finally:
+        del bus.subscribe
     assert caught.value.code == "too_many_waits" and caught.value.status_code == 429
+    assert subscribed == [], "refused before it subscribes"
     assert len(bus._subscribers) - baseline == broker.MAX_WAITS_PER_SESSION
-    # A plain status check never waits, so the cap doesn't apply to it.
-    assert (await broker.grant_status(sm, token_id, grant.id)).status == "pending"
 
     async with sm() as db:
         await broker.approve_grant(db, grant.id, methods=["POST"], duration_minutes=15)

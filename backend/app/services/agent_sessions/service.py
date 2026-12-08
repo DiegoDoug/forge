@@ -932,18 +932,25 @@ async def grant_status(
     wait_seconds: float = 0,
 ) -> GrantInfo:
     """``forge_grant_status``. With ``wait_seconds`` (capped at 20), waits on
-    the bus for a decision with **no database session open** (D4). A session
-    runs at most ``MAX_WAITS_PER_SESSION`` waits at once (``too_many_waits``);
-    a check that doesn't wait is never limited."""
+    the bus for a decision with **no database session open** (D4).
+
+    A check without a wait only reads and never subscribes. A wait claims
+    one of the token's ``MAX_WAITS_PER_SESSION`` slots before it subscribes
+    (a token has one live session, and only its grants can be pending), so
+    an agent never holds more bus subscribers than that; more fail at once
+    with ``too_many_waits``."""
     wait = max(0.0, min(float(wait_seconds or 0), MAX_WAIT_SECONDS))
-    async with (
-        bus.subscribe() as queue
-    ):  # before the read, so no decision slips between
+    if wait == 0:
         async with sessionmaker() as db:
-            info = _grant_info(await _grant_for_token(db, token_id, grant_id))
-        if info.status != GrantStatus.pending.value or wait == 0:
-            return info
-        with _wait_slot(info.session_id):
+            return _grant_info(await _grant_for_token(db, token_id, grant_id))
+    with _wait_slot(token_id):
+        async with (
+            bus.subscribe() as queue
+        ):  # before the read, so no decision slips between
+            async with sessionmaker() as db:
+                info = _grant_info(await _grant_for_token(db, token_id, grant_id))
+            if info.status != GrantStatus.pending.value:
+                return info
             await wait_for_grant_change(queue, {grant_id}, wait)
     async with sessionmaker() as db:
         return _grant_info(await _grant_for_token(db, token_id, grant_id))
@@ -953,20 +960,21 @@ _waits_in_flight: dict[str, int] = {}
 
 
 @contextmanager
-def _wait_slot(session_id: str):
-    """Claims one of the session's grant-status wait slots, or fails at once
-    with ``too_many_waits``. No await between the check and the claim."""
-    if _waits_in_flight.get(session_id, 0) >= MAX_WAITS_PER_SESSION:
+def _wait_slot(token_id: str):
+    """Claims one of the token's (its live session's) grant-status wait
+    slots, or fails at once with ``too_many_waits``. No await between the
+    check and the claim, so the event loop can't interleave two claims."""
+    if _waits_in_flight.get(token_id, 0) >= MAX_WAITS_PER_SESSION:
         raise TooManyWaitsError()
-    _waits_in_flight[session_id] = _waits_in_flight.get(session_id, 0) + 1
+    _waits_in_flight[token_id] = _waits_in_flight.get(token_id, 0) + 1
     try:
         yield
     finally:
-        left = _waits_in_flight[session_id] - 1
+        left = _waits_in_flight[token_id] - 1
         if left:
-            _waits_in_flight[session_id] = left
+            _waits_in_flight[token_id] = left
         else:
-            del _waits_in_flight[session_id]
+            del _waits_in_flight[token_id]
 
 
 async def _load_grant(db: AsyncSession, grant_id: str) -> SecretGrant:
