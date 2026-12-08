@@ -1,0 +1,120 @@
+{
+  "_comment": "Parser parity fixtures (docs/designs/forge-front-door.md, M1). The browser parsers (lib/detect/parsers.ts, parity.test.mjs) and the server endpoints (backend/tests/test_parser_parity.py) must both match these.",
+  "jwt": [
+    {
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkFkYSIsImV4cCI6MTk5OTk5OTk5OX0.MvcJUux0Myi673tw9bcSuZrrF8vf-x13_ofHFfvAtSY",
+      "valid": true,
+      "header": {
+        "alg": "HS256",
+        "typ": "JWT"
+      },
+      "payload": {
+        "sub": "1234567890",
+        "name": "Ada",
+        "exp": 1999999999
+      }
+    },
+    {
+      "token": "eyJhbGciOiJIUzUxMiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJmb3JnZSIsInJvbGVzIjpbImEiLCJiIl0sIm4iOjEuNSwib2siOnRydWUsIm5lc3RlZCI6eyJrIjpudWxsfX0.yRFWjC8muhrhq3159gssoX9AShfGpZwNE6588C0YK-n-gYJhvDy6ZLPYIuZe9X8YllwXNhzTUQFuwXY438bWMQ",
+      "valid": true,
+      "header": {
+        "alg": "HS512",
+        "kid": "k1",
+        "typ": "JWT"
+      },
+      "payload": {
+        "iss": "forge",
+        "roles": [
+          "a",
+          "b"
+        ],
+        "n": 1.5,
+        "ok": true,
+        "nested": {
+          "k": null
+        }
+      }
+    },
+    {
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJtc2ciOiJoXHUwMGU5bGxvIFx1MjcxMyJ9.2vQZUWEeUPeA3M2F4x9VEBF2Piv0gm5rA5C7_gzB_a8",
+      "valid": true,
+      "header": {
+        "alg": "HS256",
+        "typ": "JWT"
+      },
+      "payload": {
+        "msg": "héllo ✓"
+      }
+    },
+    {
+      "token": "eyJhbGciOiJIUzI1NiJ9.e30",
+      "valid": false
+    },
+    {
+      "token": "eyJhbGciOiJIUzI1NiJ9.!!!.sig",
+      "valid": false
+    }
+  ],
+  "cron": [
+    {
+      "expression": "*/15 * * * *",
+      "valid": true
+    },
+    {
+      "expression": "0 9 * * 1-5",
+      "valid": true
+    },
+    {
+      "expression": "30 2 1 * *",
+      "valid": true
+    },
+    {
+      "expression": "0 0 1 1 *",
+      "valid": true
+    },
+    {
+      "expression": "@daily",
+      "valid": true
+    },
+    {
+      "expression": "5 4 * * SUN",
+      "valid": true
+    },
+    {
+      "expression": "1-5/2 * * * *",
+      "valid": true
+    },
+    {
+      "expression": "0 0 32 * *",
+      "valid": false
+    },
+    {
+      "expression": "61 * * * *",
+      "valid": false
+    },
+    {
+      "expression": "* * * *",
+      "valid": false
+    },
+    {
+      "expression": "0 0 * * 8",
+      "valid": false
+    },
+    {
+      "expression": "0 24 * * *",
+      "valid": false
+    },
+    {
+      "expression": "*/0 * * * *",
+      "valid": false
+    },
+    {
+      "expression": "0 0 1 13 *",
+      "valid": false
+    },
+    {
+      "expression": "10-5 * * * *",
+      "valid": false
+    }
+  ]
+}
