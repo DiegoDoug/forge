@@ -243,7 +243,9 @@ class ForgeMCPServer(MCPServer):
     # per-token filtering sits in the request handlers that call them (eng
     # review D17 expected list_resources to see the context; in this SDK
     # version only the handler does). Both call the SDK's own handler and
-    # only drop entries from its result.
+    # only drop entries from its result. These are private SDK methods: mcp
+    # is pinned to one minor in requirements.txt, and
+    # tests/test_mcp_list_filter_guard.py fails if the SDK stops calling them.
 
     async def _handle_list_tools(self, ctx: Any, params: Any) -> Any:
         result = await super()._handle_list_tools(ctx, params)

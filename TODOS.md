@@ -38,18 +38,6 @@
 **Priority:** P3
 **Depends on:** trash for agent deletes (shipped)
 
-### Guard the MCP tool-list filter against SDK changes
-
-**What:** Pin the `mcp` minor version, or add a test that fails if `ForgeMCPServer._handle_list_tools` / `_handle_list_resources` stop being called.
-
-**Why:** They override private methods of the MCP SDK; a renamed method would silently stop filtering what each token sees listed (calls stay enforced by the allowlist in `call_tool`).
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/mcp/server.py`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
 ### Show one Paused entry per paused token
 
 **What:** In the sessions list, group paused sessions by token and show only each paused token's latest session under Paused; older ones go under Recent. Add a test with two sessions on one paused token.
@@ -63,6 +51,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Guard the MCP tool-list filter against SDK changes
+
+Both: `mcp` is pinned to one minor (`>=2.3,<2.4`) in backend/requirements.txt, and `tests/test_mcp_list_filter_guard.py` fails with a message naming the cause if the SDK drops or changes `MCPServer._handle_list_tools`/`_handle_list_resources` (presence and parameters) or stops routing `tools/list`/`resources/list` through Forge's overrides: it wraps the overrides with call recorders before building a fresh app and checks a project-bound token's lists exclude tools and resources it mustn't see. Checked by renaming the override, which made the test fail with that message.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Re-check auth on the live Agent Sessions stream
 
