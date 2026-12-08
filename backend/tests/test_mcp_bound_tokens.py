@@ -21,7 +21,7 @@ import tempfile
 import pytest
 from sqlalchemy import func, select, update
 
-from app.mcp.server import AGENT_SESSION_TOOLS, BOUND_TOKEN_TOOLS, build_mcp_server
+from app.mcp.server import AGENT_SESSION_TOOLS, BOUND_TOKEN_TOOLS, RETIRED_TOOLS, build_mcp_server
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 INITIALIZE_PARAMS = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test-client", "version": "1.0"}}
@@ -257,8 +257,6 @@ def test_allowlist_is_exactly_the_invariant_4_table():
         "forge_request_secret",
         "forge_grant_status",
         "forge_http_call",
-        "forge_list_prompts",
-        "forge_get_prompt",
         "forge_capture_decision",
         "forge_capture_session",
         "forge_search",
@@ -320,6 +318,21 @@ def test_tools_list_shows_a_bound_token_only_its_allowed_tools(env, world):
     assert names == BOUND_TOKEN_TOOLS & set(REGISTERED_TOOLS)
 
 
+@pytest.mark.parametrize("name", sorted(RETIRED_TOOLS))
+def test_retired_tool_says_it_was_removed_for_any_token(env, world, name):
+    """The prompt tools left with Prompt Studio (front-door M1). For one
+    release a call answers tool_removed, checked before the bound-token
+    allowlist, which would otherwise answer tool_not_allowed."""
+    unbound = _connect(env, ["forge:read", "forge:write", "forge:delete"])
+    for conn in (world["bound"], unbound):
+        text = _err(env, conn, name, {"prompt_id": "x"} if name == "forge_get_prompt" else {})
+        assert "tool_removed:" in text, text
+        assert "prompts are no longer exposed" in text, text
+        token, sid = conn[0], conn[1]
+        names = {t["name"] for t in _call(env, sid, token, "tools/list", {}, 9).json()["result"]["tools"]}
+        assert name not in names
+
+
 def test_tools_list_for_unbound_tokens_is_unchanged(env, world):
     token, sid = world["admin"][0], world["admin"][1]
     names = {t["name"] for t in _call(env, sid, token, "tools/list", {}, 9).json()["result"]["tools"]}
@@ -335,7 +348,7 @@ def _row_start_session(env, world):
     assert out["client_name"] == "Claude Code"
     # Only project A's grantable secret, notes and prompts are counted: not
     # B's, not the unscoped ones, not A's secret without agent access.
-    assert out["counts"] == {"grantable_secrets": 1, "memories": out["project"]["note_count"], "prompts": 1}
+    assert out["counts"] == {"grantable_secrets": 1, "memories": out["project"]["note_count"]}
     assert out["project"]["note_count"] >= 1
     assert out["session_id"]
 
@@ -397,20 +410,6 @@ def _row_http_call(env, world):
     _assert_error(text, "grant_required", "No approved grant")
     text = _err(env, world["bound"], "forge_http_call", {**args, "secret_id": world["secrets"]["a_off"]})
     _assert_error(text, "not_grantable", "not available to agents")
-
-
-def _row_list_prompts(env, world):
-    out = _ok(env, world["bound"], "forge_list_prompts")
-    assert [p["id"] for p in out] == [world["prompts"]["a"]]
-
-
-def _row_get_prompt(env, world):
-    out = _ok(env, world["bound"], "forge_get_prompt", {"prompt_id": world["prompts"]["a"]})
-    assert out["body"] == "Summarize the repo"
-    assert ("prompt_fetched", "prompt", world["prompts"]["a"]) in _events(world["bound"][2])
-    for other in ("b", "none"):
-        text = _err(env, world["bound"], "forge_get_prompt", {"prompt_id": world["prompts"][other]})
-        _assert_error(text, "not_found", "Prompt not found")
 
 
 def _capture_row(tool):
@@ -615,8 +614,6 @@ _SCOPING_ROWS = {
     "forge_request_secret": _row_request_secret,
     "forge_grant_status": _row_grant_status,
     "forge_http_call": _row_http_call,
-    "forge_list_prompts": _row_list_prompts,
-    "forge_get_prompt": _row_get_prompt,
     "forge_capture_decision": _capture_row("forge_capture_decision"),
     "forge_capture_session": _capture_row("forge_capture_session"),
     "forge_search": _row_search,
@@ -676,7 +673,6 @@ def test_unbound_token_calling_a_new_tool_needs_a_bound_token(env, world, name):
     args = {
         "forge_request_secret": {"secret_id": "x", "method": "GET", "host": "api.github.com", "reason": "r"},
         "forge_grant_status": {"grant_id": "x"},
-        "forge_get_prompt": {"prompt_id": world["prompts"]["none"]},
         "forge_http_call": {"secret_id": "x", "method": "GET", "url": "https://api.github.com/user"},
     }.get(name, {})
     unbound = _connect(env, ["forge:read", "forge:write", "forge:delete"])
@@ -716,7 +712,6 @@ def test_paused_token_is_refused_on_every_call(env, world):
         ("forge_start_session", {}),
         ("forge_get_project", {"project_id": world["a"]}),
         ("forge_search", {"query": "zebra"}),
-        ("forge_list_prompts", {}),
     ):
         _assert_error(_err(env, conn, name, args), "agent_paused", "agent is paused")
     paused = _resource(env, conn, f"forge://projects/{world['a']}")

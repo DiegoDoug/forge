@@ -109,4 +109,3 @@ class SessionContextOut(BaseModel):
 
     grantable_secrets: int
     memories: int
-    prompts: int

@@ -294,18 +294,17 @@ test("the session's project line counts what the agent can use, each count linki
   const line = page.locator("p", { hasText: w.project.name }).filter({ has: page.locator("a") }).first();
   await line.getByText(/grantable secret/).waitFor();
   const text = (await line.innerText()).replace(/\s+/g, " ");
-  const { grantable_secrets: g, memories: m, prompts: p } = reported.counts;
+  const { grantable_secrets: g, memories: m } = reported.counts;
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   assert.equal(
     text,
-    `${w.project.name} · ${plural(g, "grantable secret")} · ${m === 1 ? "1 memory" : `${m} memories`} · ${plural(p, "prompt")}`,
+    `${w.project.name} · ${plural(g, "grantable secret")} · ${m === 1 ? "1 memory" : `${m} memories`}`,
     "same counts the agent gets from forge_start_session (design review 4A)",
   );
   const hrefs = await line.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
   assert.deepEqual(hrefs.slice(1), [
     `/secrets?project_id=${w.project.id}&agent=on`,
     `/notes?project_id=${w.project.id}`,
-    `/prompt-studio?project_id=${w.project.id}`,
   ]);
 
   await line.getByRole("link", { name: /grantable secret/ }).click();

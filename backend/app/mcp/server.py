@@ -36,7 +36,6 @@ from app.mcp.tools import knowledge as knowledge_tools
 from app.mcp.tools import memory as memory_tools
 from app.mcp.tools import notes as notes_tools
 from app.mcp.tools import projects as projects_tools
-from app.mcp.tools import prompts as prompts_tools
 from app.mcp.tools import search as search_tools
 from app.mcp.tools._common import token_context_from_headers, tool_session
 from app.services.agent_sessions import service as agent_sessions
@@ -57,13 +56,24 @@ _INSTRUCTIONS = (
     "(detail). Deletes require confirm: true and go to the Forge trash "
     "(the user can restore them for 30 days). Secrets/Settings/Crypto are never reachable through this "
     "server. A project-bound token (Agent Sessions) works only inside its "
-    "project and gets a smaller tool set: forge_start_session, the prompt "
-    "tools, project-scoped search/context/memory, note/document create/"
+    "project and gets a smaller tool set: forge_start_session, "
+    "project-scoped search/context/memory, note/document create/"
     "update/delete and linking inside its project, its own project's "
     "name/description/color (no archive, no new projects) and, with forge:secrets, "
     "the secret-grant tools (forge_list_grantable_secrets -> "
     "forge_request_secret -> forge_grant_status)."
 )
+
+# Tools removed from Forge. For one release a call to one of them gets an
+# error that says so (``tool_removed:``), checked first in
+# ``ForgeMCPServer.call_tool``: the bound-token allowlist below would
+# otherwise answer tool_not_allowed. Nothing is registered under these names,
+# so tools/list omits them. Prompt Studio left the UI in the front-door M1
+# (docs/designs/forge-front-door.md); its prompts stay in the database.
+RETIRED_TOOLS: Mapping[str, str] = {
+    "forge_list_prompts": "the Forge prompt tools were removed and prompts are no longer exposed",
+    "forge_get_prompt": "the Forge prompt tools were removed and prompts are no longer exposed",
+}
 
 # The new tools only a project-bound token can use. tools/list leaves them out
 # for unbound tokens, whose tool list stays exactly as before v1 (D10); an
@@ -75,8 +85,6 @@ AGENT_SESSION_TOOLS: frozenset[str] = frozenset(
         "forge_request_secret",
         "forge_grant_status",
         "forge_http_call",
-        "forge_list_prompts",
-        "forge_get_prompt",
     }
 )
 
@@ -206,6 +214,8 @@ class ForgeMCPServer(MCPServer):
     """
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        if name in RETIRED_TOOLS:
+            raise ToolError(f"tool_removed: {name}: {RETIRED_TOOLS[name]}")
         try:
             scope = await token_context_from_headers(_context_headers(context))
             if scope is not None and scope.is_bound:
@@ -280,7 +290,6 @@ def build_mcp_server() -> MCPServer:
     knowledge_tools.register(server)
     memory_tools.register(server)
     agent_tools.register(server)
-    prompts_tools.register(server)
     resources_module.register(server)
     return server
 

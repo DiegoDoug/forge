@@ -58,7 +58,7 @@ def register(server: MCPServer) -> None:
             "Needs a project-bound token; the project is fixed by the token, so there is no "
             "project argument. client_name names you on the user's Agent Sessions page "
             "(e.g. 'Claude Code'). Returns the session id, the project, and counts of grantable "
-            "secrets, memories (notes) and prompts. Calling it is optional - any tool call "
+            "secrets and memories (notes). Calling it is optional - any tool call "
             "starts the session - but call it first to tell the user who you are. "
             + _FLOW
         ),

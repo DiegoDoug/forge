@@ -86,7 +86,6 @@ const base = "/api/agent-sessions";
 export interface SessionContext {
   grantable_secrets: number;
   memories: number;
-  prompts: number;
 }
 
 export const agentSessionsApi = {
