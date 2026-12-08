@@ -450,6 +450,36 @@ async def test_a_session_runs_at_most_4_calls_at_once(sm, monkeypatch):  # noqa:
     assert len(await _events(sm)) == broker.MAX_CALLS_PER_SESSION + 1
 
 
+async def test_a_busy_session_is_refused_before_any_write_or_decrypt(sm, monkeypatch):  # noqa: F811
+    """A call that will be refused as busy must not queue for the write lock
+    or decrypt the key first."""
+    token_id, secret_id, release, tasks = await _hold_calls(
+        sm, monkeypatch, broker.MAX_CALLS_PER_SESSION
+    )
+    work: list[str] = []
+    real_plan, real_decrypt = broker._plan_call, broker.decrypt_for_broker
+
+    async def plan(*args, **kwargs):
+        work.append("plan")
+        return await real_plan(*args, **kwargs)
+
+    async def decrypt(*args, **kwargs):
+        work.append("decrypt")
+        return await real_decrypt(*args, **kwargs)
+
+    monkeypatch.setattr(broker, "_plan_call", plan)
+    monkeypatch.setattr(broker, "decrypt_for_broker", decrypt)
+    with pytest.raises(broker.TooManyCallsError):
+        await _call(sm, token_id, secret_id)
+    monkeypatch.setattr(broker, "MAX_CALLS_PER_SESSION", 100)
+    monkeypatch.setattr(broker, "MAX_CALLS_TOTAL", broker._calls_in_flight())
+    with pytest.raises(broker.TooManyCallsError):
+        await _call(sm, token_id, secret_id)
+    assert work == []
+    release.set()
+    await asyncio.gather(*tasks)
+
+
 async def test_forge_runs_at_most_16_calls_at_once(sm, monkeypatch):  # noqa: F811
     monkeypatch.setattr(broker, "MAX_CALLS_PER_SESSION", 100)
     monkeypatch.setattr(broker, "MAX_CALLS_TOTAL", 3)

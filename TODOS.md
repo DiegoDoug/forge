@@ -62,18 +62,6 @@
 **Priority:** P3
 **Depends on:** None
 
-### Cheaper idle work in the agent sweeper and call path
-
-**What:** In `expire_due`, check for due grants with a read before opening `BEGIN IMMEDIATE`; in `http_call`, check the per-session call slot before `_plan_call` (which touches the session and decrypts the secret).
-
-**Why:** The sweeper takes SQLite's write lock every 5 seconds even when nothing is due, and a call that will be refused as busy still takes the write lock and decrypts first.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
 ### Narrow the bootstrap token once setup is done
 
 **What:** Once any persistent token exists, refuse bootstrap-created tokens (or turn bootstrap off by default), and consider keeping `GET`/`DELETE /api/mcp/tokens` to the browser session.
@@ -111,6 +99,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Cheaper idle work in the agent sweeper and call path
+
+`expire_due` now reads the live grants' status and times first and opens `BEGIN IMMEDIATE` only when one is due (it re-reads inside the lock, so a grant decided in between is left alone); an idle sweep ends its read transaction and takes no write lock. `http_call` checks the Forge-wide and per-session call slots (the token's live session, read only) before `_plan_call`, so a call refused as `[busy]` neither queues for the write lock nor decrypts; `_call_slot` still checks again and claims once the plan names the session. The hourly timeline prune and the 30-day trash purge in the same sweeper loop are unchanged. Small refactor: `_status_at` holds the effective-status rule so the sweep can apply it to plain columns.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Cap concurrent grant-status waits per session
 

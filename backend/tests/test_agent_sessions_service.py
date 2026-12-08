@@ -476,6 +476,33 @@ async def test_grant_status_is_only_visible_to_the_requesting_token(sm):
         await broker.grant_status(sm, other_token, grant.id)
 
 
+def _count_write_transactions(monkeypatch) -> list[int]:
+    opened = [0]
+    real = broker.write_transaction
+
+    def counting(db):
+        opened[0] += 1
+        return real(db)
+
+    monkeypatch.setattr(broker, "write_transaction", counting)
+    return opened
+
+
+async def test_an_idle_sweep_only_reads(sm, monkeypatch):
+    """The sweeper runs every 5 seconds: with nothing due it must not take
+    SQLite's write lock (BEGIN IMMEDIATE)."""
+    _, token_id, secret_id = await _setup(sm)
+    live = await _request(sm, token_id, secret_id)
+    opened = _count_write_transactions(monkeypatch)
+    async with sm() as db:
+        assert await broker.expire_due(db) == 0
+    assert opened[0] == 0
+    await _age_grant(sm, live.id, 10)
+    async with sm() as db:
+        assert await broker.expire_due(db) == 1
+    assert opened[0] == 1
+
+
 async def test_sweeper_expires_stale_pending_and_lapsed_grants(sm):
     _, token_id, secret_id = await _setup(sm)
     stale = await _request(sm, token_id, secret_id, method="GET")

@@ -258,18 +258,24 @@ def _aware(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=timezone.utc)
 
 
-def _effective_status(grant: SecretGrant, now: datetime) -> GrantStatus:
+def _status_at(
+    status_: str,
+    requested_at: datetime,
+    expires_at: datetime | None,
+    now: datetime,
+) -> GrantStatus:
     """Status as of ``now``, so correctness never waits for the sweeper (D20)."""
-    if (
-        grant.status == GrantStatus.pending
-        and _aware(grant.requested_at) + PENDING_TTL <= now
+    if status_ == GrantStatus.pending and _aware(requested_at) + PENDING_TTL <= now:
+        return GrantStatus.expired
+    if status_ == GrantStatus.approved and (
+        expires_at is None or _aware(expires_at) <= now
     ):
         return GrantStatus.expired
-    if grant.status == GrantStatus.approved and (
-        grant.expires_at is None or _aware(grant.expires_at) <= now
-    ):
-        return GrantStatus.expired
-    return GrantStatus(grant.status)
+    return GrantStatus(status_)
+
+
+def _effective_status(grant: SecretGrant, now: datetime) -> GrantStatus:
+    return _status_at(grant.status, grant.requested_at, grant.expires_at, now)
 
 
 def _session_info(row: AgentSession) -> SessionInfo:
@@ -1238,8 +1244,26 @@ async def list_session_grants(db: AsyncSession, session_id: str) -> list[GrantIn
 
 async def expire_due(db: AsyncSession) -> int:
     """Marks due grants expired and records it (D20). Run every few seconds by
-    the lifespan sweeper; reads never depend on it."""
+    the lifespan sweeper; reads never depend on it. Reads first and takes
+    the write lock (BEGIN IMMEDIATE) only when something is due, so an idle
+    sweep never makes a writer wait."""
     now = utcnow()
+    live = (
+        (
+            await db.execute(
+                select(SecretGrant.status, SecretGrant.requested_at, SecretGrant.expires_at).where(
+                    SecretGrant.status.in_(_LIVE_GRANT_STATES)
+                )
+            )
+        )
+        .all()
+    )
+    if not any(
+        _status_at(status_, requested_at, expires_at, now) == GrantStatus.expired
+        for status_, requested_at, expires_at in live
+    ):
+        await db.commit()  # ends the read transaction (nothing was written)
+        return 0
     async with write_transaction(db) as txn:
         rows = (
             (
@@ -1660,6 +1684,14 @@ async def http_call(
     method = _normalize_method(method)
     host = _url_host(url)
     async with sessionmaker() as db:
+        # A call that would be refused as busy is refused before phase 1,
+        # which takes the write lock and decrypts. _call_slot checks again
+        # (and claims) once the plan names the session.
+        if _calls_in_flight() >= MAX_CALLS_TOTAL:
+            raise TooManyCallsError()
+        live = await _live_session_for_token(db, token_id)
+        if live is not None and _in_flight.get(live.id, 0) >= MAX_CALLS_PER_SESSION:
+            raise TooManyCallsError()
         plan = await _plan_call(db, token_id, secret_id, method, host)
     with _call_slot(plan.session_id):
         return await _send_and_record(
