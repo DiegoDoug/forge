@@ -21,7 +21,12 @@ import tempfile
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from app.mcp.server import BOUND_TOKEN_HIDDEN_RESOURCES, BOUND_TOKEN_TOOLS, ForgeMCPServer, build_mcp_server
+from app.mcp.server import (
+    BOUND_TOKEN_HIDDEN_RESOURCES,
+    BOUND_TOKEN_TOOLS,
+    ForgeMCPServer,
+    build_mcp_server,
+)
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 INITIALIZE_PARAMS = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "guard", "version": "1"}}
