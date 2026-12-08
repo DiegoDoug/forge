@@ -22,7 +22,6 @@ from app.mcp.tools._common import (
     validate_project_id,
 )
 from app.schemas.notes import NoteCreateIn, NoteOut, NoteUpdateIn
-from app.services.knowledge import service as knowledge_service
 from app.services.notes import service as notes_service
 
 
@@ -112,9 +111,8 @@ def register(server: MCPServer) -> None:
     @server.tool(
         name="forge_delete_note",
         description=(
-            "Delete a note. With a project-bound token the note goes to the "
-            "Forge trash, where the user can restore it for 30 days; with an "
-            "unbound token it is deleted permanently. Requires confirm: true (a literal boolean, never inferred from "
+            "Delete a note. The note goes to the Forge trash, where the user "
+            "can restore it for 30 days. Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "Prefer forge_update_note with archived: true if you just want to "
             "hide the note, not destroy it. With a project-bound token only notes "
@@ -130,7 +128,7 @@ def register(server: MCPServer) -> None:
         # "1", "yes", or the integer 1 into Python True, silently defeating
         # the "structural confirmation only" guarantee this tool depends on
         # - an MCP client that mistakenly (or maliciously) sent a
-        # string/int would have authorized a permanent delete anyway.
+        # string/int would have authorized a delete anyway.
         # Caught by the Milestone 2 Agentic Review (BLOCKER); verified fixed
         # by a dedicated regression test exercising exactly these coerced
         # values. StrictBool rejects all of them at the schema-validation
@@ -156,12 +154,8 @@ def register(server: MCPServer) -> None:
             check_item_project(scope, existing.project_id, "Note not found")
             title = existing.title or "Untitled"
             async with rate_limited_delete(session, scope, "note", note_id, title):
-                if scope.project_id is not None:
-                    # Bound tokens: to the trash, links and tags kept, so the
-                    # user can restore it (services/trash).
-                    await notes_service.trash_note(session, note_id, token_id=scope.token_id)
-                else:
-                    await knowledge_service.purge_links_for(session, "note", note_id)
-                    await notes_service.delete_note(session, note_id, source="mcp")
+                # Every token's delete goes to the trash (services/trash), links and
+                # tags kept, so the user can restore it for 30 days.
+                await notes_service.trash_note(session, note_id, token_id=scope.token_id, source="mcp")
             await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id, ref_title=title)
             return {"deleted": True, "id": note_id}

@@ -196,8 +196,8 @@ async def record_bound_event(
 # Per-token delete rate limit (TODOS "Per-token delete rate limit for agent
 # deletes", threat-model T19). A sliding window per token id, in memory:
 # Forge runs as one process, and a restart only forgets the last minute.
-# Applies to every MCP token: a bound token's deletes go to the Trash, an
-# unbound token's are permanent.
+# Applies to every MCP token. Every delete goes to the Trash, so the limit
+# bounds how much one token can bin in a burst, not what is lost.
 
 DELETE_LIMIT = 10
 DELETE_WINDOW_SECONDS = 60.0

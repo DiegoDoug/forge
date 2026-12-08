@@ -40,7 +40,11 @@ function TrashRow({
   const rowRef = useRef<HTMLDivElement>(null);
   const Icon = item.type === "note" ? StickyNote : FileText;
   const excerpt = item.type === "document" ? stripHtml(item.excerpt) : item.excerpt;
-  const by = item.deleted_by_token_name ?? (item.deleted_by_token_id ? "a deleted token" : "an agent");
+  // No token: deleted here in Forge (the browser). A token that has since
+  // been deleted has no name left.
+  const by = item.deleted_by_token_id
+    ? `Deleted by ${item.deleted_by_token_name ?? "a deleted token"}`
+    : "Deleted in Forge";
 
   useEffect(() => {
     if (selected) rowRef.current?.scrollIntoView({ block: "center" });
@@ -70,7 +74,7 @@ function TrashRow({
           </div>
           {excerpt ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{excerpt}</p> : null}
           <p className="data-meta mt-1 text-muted-foreground">
-            Deleted by {by} {formatRelativeTime(item.deleted_at)} · {purgeLabel(item.purge_at)}
+            {by} {formatRelativeTime(item.deleted_at)} · {purgeLabel(item.purge_at)}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -128,7 +132,7 @@ export default function TrashPage() {
     <div className="flex flex-col">
       <PageHeader
         title="Trash"
-        description={`Notes and documents agents deleted. Restore them within ${days} days; after that they're deleted for good.`}
+        description={`Deleted notes and documents. Restore them within ${days} days; after that they're deleted for good.`}
       />
       <div className="px-4 py-4 md:px-6">
         {query.isLoading ? (
@@ -139,10 +143,10 @@ export default function TrashPage() {
           <EmptyState
             icon={Trash2}
             title="Trash is empty"
-            description={`When an agent with a project-bound token deletes a note or document, it waits here for ${days} days so you can restore it.`}
+            description={`When you or an agent deletes a note or document, it waits here for ${days} days so you can restore it.`}
             action={
-              <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/agent-sessions" />}>
-                Open Agent Sessions
+              <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/knowledge" />}>
+                Open Knowledge Hub
               </Button>
             }
           />

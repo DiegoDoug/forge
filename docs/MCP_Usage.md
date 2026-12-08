@@ -134,7 +134,7 @@ added to the list). A project-bound token gets every tool except
 | `forge_get_note`, `forge_get_document`, `forge_get_project` | Only items in the token's project. |
 | `forge_create_note`, `forge_create_document` | Always created in the token's project; another `project_id` fails with `[wrong_project]`. |
 | `forge_update_note`, `forge_update_document` | Only items in the token's project; a `project_id` other than the token's fails with `[wrong_project]` (no moving items out). |
-| `forge_delete_note`, `forge_delete_document` | Only items in the token's project. Still needs `forge:delete` and `confirm: true`. The item goes to the Forge trash (see below), not away for good. |
+| `forge_delete_note`, `forge_delete_document` | Only items in the token's project. Still needs `forge:delete` and `confirm: true`. The item goes to the Forge trash (see below), as every delete does. |
 | `forge_link_items` | Both items must be in the token's project. Self-links stay refused (`[knowledge_link_self]`). |
 | `forge_unlink_items` | The link must have at least one item left, and every item it still has must be in the token's project. |
 | `forge_list_projects` | Returns only the token's project. |
@@ -240,10 +240,11 @@ use the Forge UI.
 
 `forge_delete_note`/`forge_delete_document` require `confirm: true` as a
 literal boolean in the structured tool call — never inferred from
-conversation ("yes, delete it" in chat does not satisfy this). With an
-unbound token there is no trash: a deleted item is gone. With a
-project-bound token the item goes to the trash the user can restore it from
-for 30 days (see "Deletes go to the trash" above).
+conversation ("yes, delete it" in chat does not satisfy this). With any
+token, bound or unbound, the item goes to the Forge trash, where the user can
+restore it (with its tags and links) for 30 days before it is deleted for
+good; until then it is "not found" to every tool. Only the user can empty
+the trash, from the Trash page.
 
 Each token, bound or unbound, can delete at most 10 notes or documents per
 minute (a sliding window, counted per token, kept in memory so a restart

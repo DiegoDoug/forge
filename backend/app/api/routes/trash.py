@@ -1,5 +1,5 @@
-"""Trash for notes and documents a project-bound agent deleted
-(services/trash). Browser-only, like every /api route: MCP tokens can't
+"""Trash for deleted notes and documents, from the browser or any MCP
+token (services/trash). Browser-only, like every /api route: MCP tokens can't
 reach it, so an agent can't empty the trash behind the user's back."""
 
 from __future__ import annotations

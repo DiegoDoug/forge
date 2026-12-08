@@ -58,8 +58,8 @@ export const NAV_ITEMS: NavItem[] = [
   { title: "Projects", href: "/projects", icon: FolderKanban, description: "Group secrets, notes & documents by workspace", shortcut: "P", group: "workspace" },
   // Agent Sessions v1: added after the Phase 09 registry; existing entries are unchanged.
   { title: "Agent Sessions", href: "/agent-sessions", icon: Bot, description: "Live agent sessions, approvals & key grants", group: "workspace" },
-  // Trash (agent deletes): added after Agent Sessions; existing entries are unchanged.
-  { title: "Trash", href: "/trash", icon: Trash2, description: "Restore notes & documents agents deleted", group: "library" },
+  // Trash (deleted notes/documents): added after Agent Sessions; existing entries are unchanged.
+  { title: "Trash", href: "/trash", icon: Trash2, description: "Restore deleted notes & documents", group: "library" },
   { title: "Converter", href: "/converters", icon: Repeat, description: "Text, data & document conversion", shortcut: "O", group: "tools" },
   // Generators, Crypto, and Utilities were consolidated into one entry by
   // Phase 08 (Developer Toolkit) — see its 01_SPEC.md §3 requirement 3. The

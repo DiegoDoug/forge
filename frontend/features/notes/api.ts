@@ -75,6 +75,12 @@ export function useNoteMutations() {
       mutationFn: ({ id, input }: { id: string; input: NoteUpdateInput }) => notesApi.update(id, input),
       onSuccess: invalidate,
     }),
-    remove: useMutation({ mutationFn: notesApi.remove, onSuccess: invalidate }),
+    remove: useMutation({
+      mutationFn: notesApi.remove,
+      onSuccess: () => {
+        invalidate();
+        qc.invalidateQueries({ queryKey: ["trash"] }); // deletes go to the Trash
+      },
+    }),
   };
 }

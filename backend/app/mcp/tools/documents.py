@@ -24,7 +24,6 @@ from app.mcp.tools._common import (
 )
 from app.schemas.documents import DocumentCreateIn, DocumentOut, DocumentUpdateIn
 from app.services.documents import service as documents_service
-from app.services.knowledge import service as knowledge_service
 
 
 def register(server: MCPServer) -> None:
@@ -121,9 +120,8 @@ def register(server: MCPServer) -> None:
     @server.tool(
         name="forge_delete_document",
         description=(
-            "Delete a document. With a project-bound token the document goes "
-            "to the Forge trash, where the user can restore it for 30 days; "
-            "with an unbound token it is deleted permanently. Requires confirm: true (a literal boolean, never inferred from "
+            "Delete a document. The document goes to the Forge trash, where "
+            "the user can restore it for 30 days. Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "With a project-bound token only documents in the token's project "
             "can be deleted (needs forge:delete); others are reported as not found. "
@@ -149,12 +147,9 @@ def register(server: MCPServer) -> None:
             check_item_project(scope, existing.project_id, "Document not found")
             title = existing.title or "Untitled"
             async with rate_limited_delete(session, scope, "document", document_id, title):
-                if scope.project_id is not None:
-                    # Bound tokens: to the trash (see forge_delete_note).
-                    await documents_service.trash_document(session, document_id, token_id=scope.token_id)
-                else:
-                    await knowledge_service.purge_links_for(session, "document", document_id)
-                    await documents_service.delete_document(session, document_id, source="mcp")
+                # Every token's delete goes to the trash (services/trash), links and
+                # tags kept, so the user can restore it for 30 days.
+                await documents_service.trash_document(session, document_id, token_id=scope.token_id, source="mcp")
             await record_bound_event(
                 session, scope, "document_deleted", ref_type="document", ref_id=document_id, ref_title=title
             )

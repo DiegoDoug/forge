@@ -264,26 +264,57 @@ def test_bound_document_delete_forever_removes_row_links_and_tags(env, world):
     assert _db(leftovers) == (None, [], [])
 
 
-def test_unbound_and_browser_deletes_stay_permanent(env, world):
+def test_unbound_and_browser_deletes_go_to_the_trash_too(env, world):
+    """TODOS "Trash for browser and unbound-token deletes": every delete path
+    is recoverable. The trash says who deleted the item (a token's name, or
+    nobody for the browser), and a tagged, linked item comes back whole."""
     from app.models.note import Note
 
     by_unbound = _note(env, world, "unbound delete", project=None)
     _ok(env, world["admin"], "forge_delete_note", {"note_id": by_unbound, "confirm": True})
     by_browser = _note(env, world, "browser delete", project=None)
-    # Tagged: tag assignments have a real foreign key, and a tagged item's
-    # delete used to fail with an IntegrityError.
+    other = _note(env, world, "browser delete partner", project=None)
+    link = _ok(env, world["admin"], "forge_link_items", {
+        "source_type": "note", "source_id": by_browser, "target_type": "note", "target_id": other,
+    })["id"]
+    # Tagged: tag assignments have a real foreign key.
     assert env.post(f"/api/knowledge/note/{by_browser}/tags", json={"name": "doomed"}).status_code in (200, 201)
     assert env.delete(f"/api/notes/{by_browser}").status_code == 204
     tagged_doc = _document(env, world, "tagged doc delete", project=None)
     assert env.post(f"/api/knowledge/document/{tagged_doc}/tags", json={"name": "doomed"}).status_code in (200, 201)
     assert env.delete(f"/api/documents/{tagged_doc}").status_code == 204
+    unbound_doc = _document(env, world, "unbound doc delete", project=None)
+    _ok(env, world["admin"], "forge_delete_document", {"document_id": unbound_doc, "confirm": True})
+
+    # Hidden everywhere, like an agent's delete...
+    for path in (f"/api/notes/{by_browser}", f"/api/documents/{tagged_doc}"):
+        assert env.patch(path, json={"title": "x"}).status_code == 404
+    assert env.delete(f"/api/notes/{by_browser}").status_code == 404
+    assert env.get(f"/api/documents/{tagged_doc}").status_code == 404
+    assert env.get(f"/api/knowledge/note/{other}/links").json() == []
+    assert "not found" in _err(env, world["admin"], "forge_get_note", {"note_id": by_unbound}).lower()
+
+    # ...and in the trash, with who deleted it.
+    items = {(i["type"], i["id"]): i for i in _trash(env)["items"]}
+    assert items[("note", by_unbound)]["deleted_by_token_name"] == "admin"
+    assert items[("document", unbound_doc)]["deleted_by_token_id"] == world["admin"][2]
+    for key in (("note", by_browser), ("document", tagged_doc)):
+        assert items[key]["deleted_by_token_id"] is None and items[key]["deleted_by_token_name"] is None
 
     async def rows(sm):
         async with sm() as db:
-            return [await db.get(Note, by_unbound), await db.get(Note, by_browser)]
+            return [(await db.get(Note, i)).deleted_at is not None for i in (by_unbound, by_browser)]
 
-    assert _db(rows) == [None, None]
-    assert not {("note", by_unbound), ("note", by_browser)} & _trash_ids(env)
+    assert _db(rows) == [True, True]
+
+    # Restore brings the browser-deleted note back with its tag and link.
+    assert env.post(f"/api/trash/note/{by_browser}/restore").status_code == 200
+    assert [lk["link_id"] for lk in env.get(f"/api/knowledge/note/{other}/links").json()] == [link]
+    assert "doomed" in {t["name"] for t in env.get("/api/knowledge/tags").json()}
+    # Delete forever still removes a tagged item for good.
+    assert env.delete(f"/api/trash/document/{tagged_doc}").status_code == 204
+    assert env.get(f"/api/documents/{tagged_doc}").status_code == 404
+    assert ("document", tagged_doc) not in _trash_ids(env)
 
 
 def test_trash_routes_refuse_live_items_unknown_types_and_cross_site_posts(env, world):
@@ -498,7 +529,8 @@ def test_timeline_rows_report_the_state_of_the_item_they_mention(env, world):
         "source_type": "note", "source_id": live, "target_type": "document", "target_id": trashed,
     })["id"]
     _ok(env, world["bound"], "forge_delete_document", {"document_id": trashed, "confirm": True})
-    _ok(env, world["admin"], "forge_delete_note", {"note_id": gone, "confirm": True})  # unbound: permanent
+    _ok(env, world["admin"], "forge_delete_note", {"note_id": gone, "confirm": True})
+    assert env.delete(f"/api/trash/note/{gone}").status_code == 204  # gone for good
     other = _ok(env, world["bound"], "forge_create_note", {"title": "unlink me"})["id"]
     dropped = _ok(env, world["bound"], "forge_link_items", {
         "source_type": "note", "source_id": live, "target_type": "note", "target_id": other,

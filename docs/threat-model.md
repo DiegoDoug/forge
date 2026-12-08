@@ -2,7 +2,7 @@
 
 > **Purpose:** Name the assets, trust boundaries, attackers and threats for the Secrets vault, and say plainly which ones the current code handles and which it doesn't.
 > **Scope:** The vault (`app/services/secrets/`), the primitives that protect it (`app/core/security.py`), and the auth, backup, MCP and Agent Sessions paths that can reach it. Mechanism details are in [crypto-design.md](crypto-design.md), and gap IDs (G1–G15) refer to its §9.
-> **Status:** Current as of 2026-12-08 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added; T19 agent deletes and the trash added 2026-12-08, its delete rate limit and T6's stream re-check 2026-12-08). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
+> **Status:** Current as of 2026-12-08 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added; T19 agent deletes and the trash added 2026-12-08, its delete rate limit, every delete going to the Trash, and T6's stream re-check 2026-12-08). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
 
 ---
 
@@ -177,7 +177,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 ### T19. X7 deletes the user's notes and documents
 
 - A bound token with `forge:delete` can delete any note or document in its project, including ones the user wrote; a prompt-injected agent may do so on purpose.
-- Limits: `confirm: true` must be in the structured call; the delete moves the item to the Trash (`deleted_at`), where it is hidden from the agent too and the user can restore it, tags and links included, for 30 days; the timeline row names the item's title; the Trash shows which token deleted it. The agent has no way to reach the Trash (it is `/api` only, browser session). Unbound tokens and browser deletes are still permanent.
+- Limits: `confirm: true` must be in the structured call; the delete moves the item to the Trash (`deleted_at`), where it is hidden from the agent too and the user can restore it, tags and links included, for 30 days; the timeline row names the item's title; the Trash shows which token deleted it. The agent has no way to reach the Trash (it is `/api` only, browser session). Unbound tokens' and browser deletes go to the same Trash, so no MCP token can delete an item for good.
 - Per-token delete rate limit: any MCP token can delete at most 10 notes or documents per minute (`app/mcp/tools/_common.py::rate_limited_delete`, sliding window in memory); past that the call fails with `[delete_rate_limited]` and nothing is deleted, and a bound token's first refusal in each window goes on its timeline (`delete_refused`). A burst can still trash 10 items a minute, and a restart resets the window.
 - **Status:** **Partial.** Slowed to 10 a minute and recoverable for 30 days; after that, gone.
 

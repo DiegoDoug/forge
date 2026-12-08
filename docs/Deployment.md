@@ -144,7 +144,7 @@ with an error naming the variable. Each prune that removes events logs one
 INFO line with the count and the cutoff. The saved setting is not part of
 the Settings backup (which holds secrets and notes only).
 
-The Trash (notes and documents a project-bound agent deleted) keeps items
+The Trash (every deleted note and document) keeps items
 for a fixed 30 days; that is not configurable.
 
 ## Updating
@@ -160,7 +160,8 @@ migration step.
 **Upgrading to the agent write tools.** Project-bound MCP tokens that already
 have `forge:write` can now create, edit and link notes and documents in their
 project and edit its name, description and color; with `forge:delete` they can
-permanently delete notes and documents there, including ones you wrote. Those
+delete notes and documents there, including ones you wrote (deletes go to
+the Trash, where you can restore them for 30 days). Those
 scopes did little on a bound token before, so review your bound tokens under
 **Settings → Claude / MCP access** after upgrading and remove `forge:delete` where an
 agent doesn't need it.

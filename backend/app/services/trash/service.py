@@ -1,15 +1,18 @@
-"""Trash for notes and documents a project-bound agent deletes.
+"""Trash for deleted notes and documents.
 
-A bound MCP token's ``forge_delete_note`` / ``forge_delete_document`` sets
+Every delete (the browser's ``DELETE /api/notes|documents/{id}`` and every
+MCP token's ``forge_delete_note`` / ``forge_delete_document``) sets
 ``deleted_at`` instead of deleting the row (notes/documents service
-``trash_*``). Every other read path treats a trashed row as missing; this
+``trash_*``); ``deleted_by_token_id`` names the MCP token, None for the
+browser. Every other read path treats a trashed row as missing; this
 module is the only one that reaches them: list, restore, delete forever, and
 the hourly purge of items trashed more than ``TRASH_RETENTION_DAYS`` ago.
 
 Tags and knowledge links are kept while an item is in the trash (link lists
 hide links whose other end is trashed), so a restore brings them back; a
-purge removes them with the row. Browser deletes and unbound-token deletes
-are unchanged: they delete at once.
+purge removes them with the row. Only this module deletes notes and
+documents for good, plus the Settings backup import, which replaces every
+note (a whole-database restore, not a delete; it asks first).
 """
 
 from __future__ import annotations

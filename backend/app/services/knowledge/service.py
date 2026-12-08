@@ -472,20 +472,13 @@ async def purge_links_for(session: AsyncSession, item_type: str, item_id: str) -
     """Deletes every knowledge_links row referencing (item_type, item_id)
     from either side (FR17) - service-enforced because knowledge_links is
     polymorphic and cannot carry a real FK (04_DATABASE.md SS2). Does not
-    commit: called from the route layer immediately before the owning
-    delete_note/delete_document call, per the T6/03_BACKEND.md SS2.2
-    delete-hook decision below.
+    commit. Called only when a trashed note/document is purged for good
+    (services/trash: "Delete forever" and the 30-day purge); a delete moves
+    the item to the trash and keeps its links for a restore.
 
-    Delete-hook direction decided: routes call this, not
-    services/notes/documents. The alternative (notes/service.py and
-    documents/service.py calling into services/knowledge/service.py
-    directly) would create a circular import - this module already imports
-    notes_service/documents_service at module level to delegate FTS search
-    (SS Query above), so the reverse import cannot also exist at module
-    level. Routing the hook through api/routes/notes.py and
-    api/routes/documents.py (T7) instead keeps both feature services free
-    of any knowledge-module dependency, which is also the narrower,
-    safer choice per 03_BACKEND.md SS2.2's own fallback.
+    Hook direction: services/trash calls this, never services/notes or
+    services/documents, because this module imports those two at module
+    level to delegate FTS search, so the reverse import would be circular.
     """
     result = await session.execute(
         select(KnowledgeLink).where(

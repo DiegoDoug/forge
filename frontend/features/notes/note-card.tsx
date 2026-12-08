@@ -201,7 +201,8 @@ export function NoteCard({ note, highlighted, dimmed }: { note: Note; highlighte
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title={`Delete "${note.title || "Untitled"}"?`}
-        description="This permanently deletes the note. This cannot be undone."
+        description="The note moves to the Trash, where you can restore it for 30 days."
+        confirmLabel="Move to Trash"
         onConfirm={() => {
           remove.mutate(note.id);
           setDeleteOpen(false);

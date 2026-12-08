@@ -15,7 +15,7 @@ migrations run from the FastAPI lifespan on startup).
 | `secrets` | Secrets entries — `encrypted_value`/`encrypted_metadata` are PyNaCl ciphertext, never plaintext. The Agent access settings (`agent_enabled`, `agent_allowed_hosts` as a JSON list, `agent_auth_style`, `agent_auth_header`, `agent_basic_role`, `agent_basic_username`; `0012_agent_sessions.py`) are plain columns, off by default |
 | `secret_versions` | Immutable snapshots written whenever a secret's value changes |
 | `secret_tag_links` | Many-to-many join between `secrets` and `tags` |
-| `notes` | Sticky notes — position/size/color/pin/archive + Markdown content. `deleted_at` (indexed) and `deleted_by_token_id` (no foreign key) mark a note a project-bound MCP token moved to the trash (`0014_trash.py`); every read path treats such a row as missing until it is restored or purged (see "Trash" below) |
+| `notes` | Sticky notes — position/size/color/pin/archive + Markdown content. `deleted_at` (indexed) and `deleted_by_token_id` (no foreign key) mark a deleted note, now in the trash (`0014_trash.py`; the token id is null for a browser delete); every read path treats such a row as missing until it is restored or purged (see "Trash" below) |
 | `notes_fts` | FTS5 virtual table over `notes.title`/`notes.content`, kept in sync by triggers |
 | `documents` | Documents tab entries — title/pin + editor HTML content, stored as plain text (see [API.md](API.md) for export formats). Same `deleted_at`/`deleted_by_token_id` trash columns as `notes` (0014) |
 | `documents_fts` | FTS5 virtual table over `documents.title`/`documents.content`, kept in sync by triggers |
@@ -39,8 +39,10 @@ import (`services/settings/backup.py`) trivial (IDs round-trip exactly).
 
 ## Trash
 
-A note or document deleted by a **project-bound** MCP token is not deleted:
-`deleted_at` is set and the row stays, with its tag assignments and
+A deleted note or document is not deleted at once, whoever deletes it (the
+browser's `DELETE /api/notes|documents/{id}`, or any MCP token, bound or
+unbound): `deleted_at` is set, `deleted_by_token_id` names the MCP token
+(null for the browser), and the row stays, with its tag assignments and
 `knowledge_links` rows. List, search (the FTS queries filter
 `deleted_at IS NULL` before their `LIMIT`), get, update, link, tag, project
 counts and the Workbench all skip it; link lists hide a link whose other end
@@ -48,8 +50,10 @@ is trashed. `services/trash/service.py` is the only code that reads trashed
 rows: `GET /api/trash`, restore (clears both columns), "Delete forever", and
 `purge_expired`, which the Agent Sessions sweeper runs hourly to delete rows
 trashed more than 30 days ago (`TRASH_RETENTION_DAYS`). A purge deletes the
-item's links and tag assignments with the row. Browser deletes and unbound
-tokens' deletes still delete at once.
+item's links and tag assignments with the row. Nothing else deletes a note
+or document row, except the Settings backup import, which replaces every
+note (a whole-database restore the UI confirms first; documents aren't in
+backups).
 
 Backups (`services/settings/backup.py`) carry a trashed note's `deleted_at`
 and `deleted_by_token_id`, so it is still in the trash after a restore.

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import delete, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -8,7 +8,6 @@ from app.core.errors import NotFoundError
 from app.models.activity import ActivityAction
 from app.models.base import utcnow
 from app.models.document import Document
-from app.models.knowledge import DocumentTagLink
 from app.services import activity
 
 
@@ -92,23 +91,14 @@ async def update_document(session: AsyncSession, document_id: str, data) -> Docu
     return document
 
 
-async def delete_document(session: AsyncSession, document_id: str, *, source: str = "ui") -> None:
-    document = await _get_or_404(session, document_id)
-    title = document.title or "Untitled"
-    # Tag assignments first: note/document_tag_links has a real foreign key
-    # (PRAGMA foreign_keys=ON), so deleting a tagged item failed before.
-    await session.execute(delete(DocumentTagLink).where(DocumentTagLink.document_id == document_id))
-    await session.delete(document)
-    activity.record(
-        session, ActivityAction.deleted, "document", document_id, f'Deleted document "{title}"', source=source
-    )
-    await session.commit()
-
-
-async def trash_document(session: AsyncSession, document_id: str, *, token_id: str | None, source: str = "mcp") -> Document:
-    """Moves a document to the trash instead of deleting it (project-bound MCP
-    deletes). Tags and knowledge links stay, so a restore brings them back;
-    services/trash restores or purges it. Returns the trashed row."""
+async def trash_document(
+    session: AsyncSession, document_id: str, *, token_id: str | None, source: str = "ui"
+) -> Document:
+    """Every document delete (the browser route and every MCP token) moves
+    the document to the trash; nothing deletes a live document for good. Tags
+    and knowledge links stay, so a restore brings them back; services/trash
+    restores it or purges it (with its tags and links). ``token_id`` is the
+    deleting MCP token, None for the browser. Returns the trashed row."""
     document = await _get_or_404(session, document_id)
     title = document.title or "Untitled"
     document.deleted_at = utcnow()

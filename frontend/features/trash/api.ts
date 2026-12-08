@@ -4,7 +4,7 @@ import { api } from "@/lib/api-client";
 
 export type TrashItemType = "note" | "document";
 
-/** A note or document a project-bound agent deleted (GET /api/trash). */
+/** A deleted note or document, from the browser or an MCP token (GET /api/trash). */
 export interface TrashItem {
   type: TrashItemType;
   id: string;
@@ -15,7 +15,7 @@ export interface TrashItem {
   /** When the hourly purge deletes it for good. */
   purge_at: string;
   deleted_by_token_id: string | null;
-  /** The MCP token's name; null once the token is deleted. */
+  /** The MCP token's name; null for a browser delete or once the token is deleted. */
   deleted_by_token_name: string | null;
 }
 

@@ -235,7 +235,8 @@ export default function DocumentsPage() {
         open={!!deleteTarget}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         title={`Delete "${deleteTarget?.title || "Untitled"}"?`}
-        description="This permanently deletes the document and its content. This cannot be undone."
+        description="The document moves to the Trash, where you can restore it for 30 days."
+        confirmLabel="Move to Trash"
         onConfirm={confirmDelete}
       />
     </div>

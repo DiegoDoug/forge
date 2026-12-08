@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from sqlalchemy import delete, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.core.errors import NotFoundError
 from app.models.activity import ActivityAction
 from app.models.base import utcnow
-from app.models.knowledge import NoteTagLink
 from app.models.note import Note
 from app.services import activity
 
@@ -94,25 +93,18 @@ async def update_note(session: AsyncSession, note_id: str, data) -> Note:
     return note
 
 
-async def delete_note(session: AsyncSession, note_id: str, *, source: str = "ui") -> None:
-    note = await _get_or_404(session, note_id)
-    title = note.title or "Untitled"
-    # Tag assignments first: note/document_tag_links has a real foreign key
-    # (PRAGMA foreign_keys=ON), so deleting a tagged item failed before.
-    await session.execute(delete(NoteTagLink).where(NoteTagLink.note_id == note_id))
-    await session.delete(note)
-    activity.record(session, ActivityAction.deleted, "note", note_id, f'Deleted note "{title}"', source=source)
-    await session.commit()
-
-
 async def get_note(session: AsyncSession, note_id: str) -> Note:
     return await _get_or_404(session, note_id)
 
 
-async def trash_note(session: AsyncSession, note_id: str, *, token_id: str | None, source: str = "mcp") -> Note:
-    """Moves a note to the trash instead of deleting it (project-bound MCP
-    deletes). Tags and knowledge links stay, so a restore brings them back;
-    services/trash restores or purges it. Returns the trashed row."""
+async def trash_note(
+    session: AsyncSession, note_id: str, *, token_id: str | None, source: str = "ui"
+) -> Note:
+    """Every note delete (the browser route and every MCP token) moves
+    the note to the trash; nothing deletes a live note for good. Tags
+    and knowledge links stay, so a restore brings them back; services/trash
+    restores it or purges it (with its tags and links). ``token_id`` is the
+    deleting MCP token, None for the browser. Returns the trashed row."""
     note = await _get_or_404(session, note_id)
     title = note.title or "Untitled"
     note.deleted_at = utcnow()

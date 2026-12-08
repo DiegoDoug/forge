@@ -2,18 +2,6 @@
 
 ## Agent Sessions
 
-### Trash for browser and unbound-token deletes
-
-**What:** Decide whether deletes from the Notes/Documents UI and from unbound MCP tokens should also go to the Trash instead of deleting at once.
-
-**Why:** Today only project-bound tokens' deletes are recoverable; a mistaken delete in the UI or by an unbound (admin) token is still permanent.
-
-**Context:** The trash (`backend/app/services/trash/service.py`, `deleted_at` on notes/documents) works for any item; the delete routes and the unbound branch of `forge_delete_note`/`forge_delete_document` would call `trash_*` instead. Kept out of the first cut to leave human deletes' behaviour unchanged.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** trash for agent deletes (shipped)
-
 ### App settings in backups
 
 **What:** Decide whether the Settings backup should carry app settings (theme, the agent timeline retention saved in Settings) along with secrets and notes.
@@ -27,6 +15,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Trash for browser and unbound-token deletes
+
+Every note and document delete now goes to the 30-day Trash: the browser's `DELETE /api/notes/{id}` and `/api/documents/{id}` and unbound tokens' `forge_delete_note`/`forge_delete_document`, as project-bound tokens' already did. The hard-delete service functions are gone, so only the Trash (Delete forever and the 30-day purge, which remove the item's tags and links too) deletes a row for good. The Trash page says "Deleted in Forge" for browser deletes and names the token otherwise; the Notes and Documents confirm dialogs say "Move to Trash". No migration: a browser delete leaves `deleted_by_token_id` null. Decisions: keep the confirm step on delete (DESIGN.md: no silent destructive actions; the copy now says it is restorable); the Settings backup import stays a whole-database replace, not a delete; the AC7 orphan-link tests now purge the trashed item before checking that no `knowledge_links` row survives.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Show one Paused entry per paused token
 
