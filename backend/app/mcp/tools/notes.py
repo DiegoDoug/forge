@@ -16,6 +16,7 @@ from app.mcp.tools._common import (
     current_scope,
     filtered_update_kwargs,
     project_for_call,
+    rate_limited_delete,
     record_bound_event,
     tool_session,
     validate_project_id,
@@ -118,7 +119,9 @@ def register(server: MCPServer) -> None:
             "Prefer forge_update_note with archived: true if you just want to "
             "hide the note, not destroy it. With a project-bound token only notes "
             "in the token's project can be deleted (needs forge:delete); others "
-            "are reported as not found."
+            "are reported as not found. Each token can delete at most 10 notes or "
+            "documents per minute; past that the call fails with "
+            "[delete_rate_limited] and nothing is deleted."
         ),
     )
     async def forge_delete_note(ctx: Context, note_id: str, confirm: StrictBool) -> dict:
@@ -152,12 +155,13 @@ def register(server: MCPServer) -> None:
             existing = await notes_service.get_note(session, note_id)
             check_item_project(scope, existing.project_id, "Note not found")
             title = existing.title or "Untitled"
-            if scope.project_id is not None:
-                # Bound tokens: to the trash, links and tags kept, so the
-                # user can restore it (services/trash).
-                await notes_service.trash_note(session, note_id, token_id=scope.token_id)
-            else:
-                await knowledge_service.purge_links_for(session, "note", note_id)
-                await notes_service.delete_note(session, note_id, source="mcp")
+            async with rate_limited_delete(session, scope, "note", note_id, title):
+                if scope.project_id is not None:
+                    # Bound tokens: to the trash, links and tags kept, so the
+                    # user can restore it (services/trash).
+                    await notes_service.trash_note(session, note_id, token_id=scope.token_id)
+                else:
+                    await knowledge_service.purge_links_for(session, "note", note_id)
+                    await notes_service.delete_note(session, note_id, source="mcp")
             await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id, ref_title=title)
             return {"deleted": True, "id": note_id}

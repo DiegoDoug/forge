@@ -14,18 +14,6 @@
 **Priority:** P3
 **Depends on:** agent timeline retention shipped
 
-### Per-token delete rate limit for agent deletes
-
-**What:** Cap how many notes/documents one MCP token can delete (trash) per minute, refusing the rest with a clear error.
-
-**Why:** A steered bound agent can trash every item in its project in one burst; the trash makes that recoverable, but a limit would stop it early and make it obvious on the timeline.
-
-**Context:** Left out of the trash work (2026-12-08) to keep it small: the trash already makes agent deletes recoverable for 30 days. Forge has no rate-limiter to reuse; an in-memory sliding window per token id in `app/mcp/tools/_common.py` is enough for one process. See docs/threat-model.md T19.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** trash for agent deletes (shipped)
-
 ### Trash for browser and unbound-token deletes
 
 **What:** Decide whether deletes from the Notes/Documents UI and from unbound MCP tokens should also go to the Trash instead of deleting at once.
@@ -51,6 +39,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Per-token delete rate limit for agent deletes
+
+`forge_delete_note` and `forge_delete_document` now go through `rate_limited_delete` (`app/mcp/tools/_common.py`): a sliding window per token id, in memory, of 10 deletes per 60 seconds. Past that the call fails with `[delete_rate_limited]` (429), nothing is deleted, and the message says how many seconds to wait; a project-bound token's first refusal in each window goes on its timeline as `delete_refused` (naming the item), shown as "Delete refused" in the UI. Deletes that fail for another reason (not found, no `confirm: true`, missing scope) don't use a slot, and a delete that raises gives its slot back. Decision: the limit covers unbound tokens too, since their deletes are permanent. Tool descriptions, docs/MCP_Usage.md, docs/Security.md and threat-model T19 updated.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Guard the MCP tool-list filter against SDK changes
 

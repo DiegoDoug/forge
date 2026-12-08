@@ -532,3 +532,79 @@ def test_timeline_rows_report_the_state_of_the_item_they_mention(env, world):
     assert env.post(f"/api/trash/document/{trashed}/restore").status_code == 200
     rows = env.get(f"/api/agent-sessions/{sid}/events").json()
     assert row("document_deleted", trashed)["ref_state"] == "live"
+
+
+# ------------------------------------------------- delete rate limit ---
+# TODOS "Per-token delete rate limit for agent deletes": a steered agent
+# can't trash (or, unbound, permanently delete) a whole project in one burst.
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The limiter's clock, advanced by hand."""
+    from app.mcp.tools import _common
+
+    now = [1000.0]
+    monkeypatch.setattr(_common, "_clock", lambda: now[0])
+    monkeypatch.setattr(_common, "DELETE_LIMIT", 3)
+    return now
+
+
+def _live(env, kind, item_id):
+    """The item exists and is not in the trash."""
+    from app.models.document import Document
+    from app.models.note import Note
+
+    model = {"note": Note, "document": Document}[kind]
+
+    async def read(sm):
+        async with sm() as db:
+            row = (await db.execute(select(model.deleted_at).where(model.id == item_id))).first()
+            return row is not None and row[0] is None
+
+    return _db(read)
+
+
+def test_a_token_is_refused_deletes_past_the_per_minute_limit(env, world, clock):
+    burst = _connect(env, ALL, project_id=world["a"], name="burst agent")
+    _ok(env, burst, "forge_start_session")
+    notes = [_note(env, world, f"burst {i}") for i in range(3)]
+    doc = _document(env, world, "burst doc")
+    for note in notes[:2]:
+        _ok(env, burst, "forge_delete_note", {"note_id": note, "confirm": True})
+    _ok(env, burst, "forge_delete_document", {"document_id": doc, "confirm": True})
+
+    refused = _err(env, burst, "forge_delete_note", {"note_id": notes[2], "confirm": True})
+    assert "[delete_rate_limited]" in refused and "3 notes or documents per minute" in refused
+    assert _live(env, "note", notes[2]), "a refused delete must not delete"
+    _err(env, burst, "forge_delete_note", {"note_id": notes[2], "confirm": True})
+    # The timeline says so once per window, not once per retry.
+    refusals = [e for e in _events(burst[2]) if e[0] == "delete_refused"]
+    assert refusals == [("delete_refused", "note", notes[2], "burst 2")]
+
+    clock[0] += 61  # the window slides
+    _ok(env, burst, "forge_delete_note", {"note_id": notes[2], "confirm": True})
+    assert not _live(env, "note", notes[2])
+
+
+def test_the_limit_is_per_token_and_covers_unbound_tokens(env, world, clock):
+    first = _connect(env, ALL, project_id=world["a"], name="first agent")
+    second = _connect(env, ALL, project_id=world["a"], name="second agent")
+    admin = _connect(env, ALL, name="second admin")
+    for conn in (first, second):
+        for i in range(3):
+            _ok(env, conn, "forge_delete_note", {"note_id": _note(env, world, f"per token {i}"), "confirm": True})
+    for i in range(3):
+        _ok(env, admin, "forge_delete_note", {"note_id": _note(env, world, f"unbound {i}"), "confirm": True})
+    permanent = _note(env, world, "unbound keep")
+    assert "[delete_rate_limited]" in _err(env, admin, "forge_delete_note", {"note_id": permanent, "confirm": True})
+    assert _live(env, "note", permanent)
+
+
+def test_failed_deletes_use_no_slot(env, world, clock):
+    conn = _connect(env, ALL, project_id=world["a"], name="clumsy agent")
+    for _ in range(4):
+        _err(env, conn, "forge_delete_note", {"note_id": "no-such-note", "confirm": True})
+        _err(env, conn, "forge_delete_note", {"note_id": _note(env, world, "unconfirmed"), "confirm": False})
+    for i in range(3):
+        _ok(env, conn, "forge_delete_note", {"note_id": _note(env, world, f"after misses {i}"), "confirm": True})

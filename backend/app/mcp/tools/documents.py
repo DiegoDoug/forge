@@ -17,6 +17,7 @@ from app.mcp.tools._common import (
     current_scope,
     filtered_update_kwargs,
     project_for_call,
+    rate_limited_delete,
     record_bound_event,
     tool_session,
     validate_project_id,
@@ -125,7 +126,9 @@ def register(server: MCPServer) -> None:
             "with an unbound token it is deleted permanently. Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "With a project-bound token only documents in the token's project "
-            "can be deleted (needs forge:delete); others are reported as not found."
+            "can be deleted (needs forge:delete); others are reported as not found. "
+            "Each token can delete at most 10 notes or documents per minute; past "
+            "that the call fails with [delete_rate_limited] and nothing is deleted."
         ),
     )
     async def forge_delete_document(ctx: Context, document_id: str, confirm: StrictBool) -> dict:
@@ -145,12 +148,13 @@ def register(server: MCPServer) -> None:
             existing = await documents_service.get_document(session, document_id)
             check_item_project(scope, existing.project_id, "Document not found")
             title = existing.title or "Untitled"
-            if scope.project_id is not None:
-                # Bound tokens: to the trash (see forge_delete_note).
-                await documents_service.trash_document(session, document_id, token_id=scope.token_id)
-            else:
-                await knowledge_service.purge_links_for(session, "document", document_id)
-                await documents_service.delete_document(session, document_id, source="mcp")
+            async with rate_limited_delete(session, scope, "document", document_id, title):
+                if scope.project_id is not None:
+                    # Bound tokens: to the trash (see forge_delete_note).
+                    await documents_service.trash_document(session, document_id, token_id=scope.token_id)
+                else:
+                    await knowledge_service.purge_links_for(session, "document", document_id)
+                    await documents_service.delete_document(session, document_id, source="mcp")
             await record_bound_event(
                 session, scope, "document_deleted", ref_type="document", ref_id=document_id, ref_title=title
             )

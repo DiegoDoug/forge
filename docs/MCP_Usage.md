@@ -171,7 +171,9 @@ from every list, search and tool (a trashed id is "not found", exactly like
 an unknown one), and the user can restore it, with its tags and links, from
 the **Trash** page for 30 days, after which it is deleted for good. The
 tool's reply is the same as before (`{"deleted": true, "id": ...}`). Grant
-`forge:delete` to an agent's token only when it needs it.
+`forge:delete` to an agent's token only when it needs it. Deletes are also
+rate limited per token (see "Deletion" below); a refused delete shows on the
+timeline as `delete_refused`, once per minute.
 
 **The timeline.** Every successful write by a project-bound token is
 recorded on the session's timeline on the Agent Sessions page:
@@ -214,6 +216,8 @@ after the status line arrived; the message gives the upstream HTTP status,
 so check whether a POST/PUT/DELETE took effect before repeating it; the
 session timeline shows the status and the specific cause, such as
 `unsupported_encoding` or `timeout`), `[invalid_request]`,
+`[delete_rate_limited]` (more than 10 deletes in a minute by this token;
+nothing was deleted, the message says how many seconds to wait),
 `[tool_not_allowed]`, `[bound_token_required]`, `[wrong_project]`,
 `[bound_cannot_archive]`, `[forbidden]` (missing scope; the message says
 which, and to ask the user for a token with it) and `[not_found]`. From
@@ -239,6 +243,16 @@ literal boolean in the structured tool call — never inferred from
 conversation ("yes, delete it" in chat does not satisfy this). With an
 unbound token there is no trash: a deleted item is gone. With a
 project-bound token the item goes to the trash the user can restore it from
-for 30 days (see "Deletes go to the trash" above). Either way, prefer `forge_update_note`/
+for 30 days (see "Deletes go to the trash" above).
+
+Each token, bound or unbound, can delete at most 10 notes or documents per
+minute (a sliding window, counted per token, kept in memory so a restart
+resets it). Past that, the delete is refused with `[delete_rate_limited]`,
+nothing is deleted, and the message says how many seconds until the next
+slot frees up. Deletes that fail for another reason (not found, no
+`confirm: true`, missing scope) don't count. The limit is there so a steered
+agent can't empty a project in one burst; for a project-bound token the
+first refusal in each minute is also recorded on the timeline
+(`delete_refused`, naming the item). Either way, prefer `forge_update_note`/
 `forge_update_document` with `archived: true` if you want to hide something
 reversibly instead.

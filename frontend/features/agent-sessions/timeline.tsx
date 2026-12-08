@@ -68,6 +68,7 @@ const ROW_STYLE: Record<string, RowStyle> = {
   document_created: { label: "Doc added", icon: FileText, tone: "neutral" },
   document_updated: { label: "Doc edited", icon: FileText, tone: "neutral" },
   document_deleted: { label: "Doc deleted", icon: FileText, tone: "warning" },
+  delete_refused: { label: "Delete refused", icon: ShieldX, tone: "danger" },
   items_linked: { label: "Linked", icon: Link2, tone: "neutral" },
   items_unlinked: { label: "Unlinked", icon: Link2Off, tone: "neutral" },
   project_updated: { label: "Project edited", icon: FolderPen, tone: "neutral" },
@@ -86,6 +87,7 @@ const FIXED_SUMMARY: Record<string, string> = {
   document_created: "Created a document",
   document_updated: "Updated a document",
   document_deleted: "Deleted a document",
+  delete_refused: "Too many deletes in a minute; Forge refused one",
   items_linked: "Linked two items",
   items_unlinked: "Removed a link between two items",
   project_updated: "Updated the project's details",
@@ -100,6 +102,7 @@ const TITLED_SUMMARY: Record<string, string> = {
   document_created: "Created document",
   document_updated: "Updated document",
   document_deleted: "Deleted document",
+  delete_refused: "Too many deletes in a minute; Forge refused deleting",
 };
 
 function summary(event: AgentEvent): string {
