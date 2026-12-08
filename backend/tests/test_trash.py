@@ -235,10 +235,19 @@ def test_bound_document_delete_forever_removes_row_links_and_tags(env, world):
         "source_type": "document", "source_id": doc, "target_type": "note", "target_id": note,
     })
     assert env.post(f"/api/knowledge/document/{doc}/tags", json={"name": "doc-tag"}).status_code in (200, 201)
+    # Extended by /gstack-ship test coverage audit (document search + project count).
+    # Value: protects=a trashed document leaves document search and its project's document_count;
+    # fails_when=the deleted_at filter is dropped from search_documents or _counts_for;
+    # why_new=only the note search and note_count were checked; seam=none;
+    # no_claim=MCP-side document search (forge_search covers notes above)
+    assert doc in {d["id"] for d in env.get("/api/documents/search", params={"q": "doc to purge"}).json()}
+    doc_count = env.get(f"/api/projects/{world['a']}").json()["document_count"]
 
     _ok(env, world["bound"], "forge_delete_document", {"document_id": doc, "confirm": True})
     assert env.get(f"/api/documents/{doc}").status_code == 404
     assert doc not in {d["id"] for d in env.get("/api/documents").json()}
+    assert doc not in {d["id"] for d in env.get("/api/documents/search", params={"q": "doc to purge"}).json()}
+    assert env.get(f"/api/projects/{world['a']}").json()["document_count"] == doc_count - 1
     assert env.get(f"/api/documents/{doc}/export", params={"format": "txt"}).status_code == 404
     assert ("document", doc) in _trash_ids(env)
     assert ("document_deleted", "document", doc, "doc to purge") in _events(world["bound"][2])
