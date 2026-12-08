@@ -86,18 +86,6 @@
 **Priority:** P2
 **Depends on:** None
 
-### Cap concurrent grant-status waits per session
-
-**What:** Give `forge_grant_status(wait_seconds=…)` a per-session slot, like the call slot, so an agent can't open waits without limit.
-
-**Why:** Each wait adds an event-bus subscriber, and `publish` loops over all of them, so many parallel waits slow every publish, the browser's live stream included.
-
-**Context:** Found by the /gstack-ship adversarial review (2026-12-07). `backend/app/services/agent_sessions/service.py`, `_events.py`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
 ### Show one Paused entry per paused token
 
 **What:** In the sessions list, group paused sessions by token and show only each paused token's latest session under Paused; older ones go under Recent. Add a test with two sessions on one paused token.
@@ -123,6 +111,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Cap concurrent grant-status waits per session
+
+`forge_grant_status` with `wait_seconds` now claims one of 4 per-session wait slots (`MAX_WAITS_PER_SESSION`, an in-process counter like the call slot, claimed with no await between check and claim and released on return, timeout or cancellation); a fifth concurrent wait fails at once with `[too_many_waits]` (429) and its bus subscription closes. Decisions: the slot is claimed only when the call would actually wait, so a check with no wait, or on a grant that is already decided, is never refused; 4 is the 3 pending requests a session can have plus one retry; keyed by the grant's session. Documented in docs/MCP_Usage.md and the tool description.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Revoke grants when a secret's auth settings or value change
 

@@ -144,8 +144,8 @@ def register(server: MCPServer) -> None:
             "Check a grant from forge_request_secret: pending, approved (with expires_at), "
             "denied or expired. Pass wait_seconds (up to 20) to wait for the user's decision; it "
             "returns as soon as the grant is decided. While it is still pending, call again. On "
-            "denied, do not ask again for the same thing unless the user says so. "
-            "Needs forge:secrets."
+            "denied, do not ask again for the same thing unless the user says so. At most 4 waits "
+            "run at once per session ([too_many_waits]). Needs forge:secrets."
         ),
     )
     async def forge_grant_status(ctx: Context, grant_id: str, wait_seconds: float | None = None) -> dict:

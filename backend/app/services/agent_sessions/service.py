@@ -55,6 +55,10 @@ MAX_WAIT_SECONDS = 20
 # MiB; these bound how many run together in the one Forge process).
 MAX_CALLS_PER_SESSION = 4
 MAX_CALLS_TOTAL = 16
+# forge_grant_status waits at once per session: each is a bus subscriber
+# that every publish loops over (the browser's live stream included).
+# Above the 3 pending requests a session can have, with room for one retry.
+MAX_WAITS_PER_SESSION = 4
 MIN_SECRET_LENGTH = 16
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 EVENTS_PAGE_LIMIT = 50
@@ -161,6 +165,16 @@ class ResponseUnreadableError(AppError):
         )
         self.cause = cause
         self.details = {"sent": True, "upstream_status": upstream_status, "cause": cause}
+
+
+class TooManyWaitsError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            f"This session already has {MAX_WAITS_PER_SESSION} forge_grant_status waits running; "
+            "wait for one to return, or call without wait_seconds",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="too_many_waits",
+        )
 
 
 class AlreadyDecidedError(AppError):
@@ -912,7 +926,9 @@ async def grant_status(
     wait_seconds: float = 0,
 ) -> GrantInfo:
     """``forge_grant_status``. With ``wait_seconds`` (capped at 20), waits on
-    the bus for a decision with **no database session open** (D4)."""
+    the bus for a decision with **no database session open** (D4). A session
+    runs at most ``MAX_WAITS_PER_SESSION`` waits at once (``too_many_waits``);
+    a check that doesn't wait is never limited."""
     wait = max(0.0, min(float(wait_seconds or 0), MAX_WAIT_SECONDS))
     async with (
         bus.subscribe() as queue
@@ -921,9 +937,30 @@ async def grant_status(
             info = _grant_info(await _grant_for_token(db, token_id, grant_id))
         if info.status != GrantStatus.pending.value or wait == 0:
             return info
-        await wait_for_grant_change(queue, {grant_id}, wait)
+        with _wait_slot(info.session_id):
+            await wait_for_grant_change(queue, {grant_id}, wait)
     async with sessionmaker() as db:
         return _grant_info(await _grant_for_token(db, token_id, grant_id))
+
+
+_waits_in_flight: dict[str, int] = {}
+
+
+@contextmanager
+def _wait_slot(session_id: str):
+    """Claims one of the session's grant-status wait slots, or fails at once
+    with ``too_many_waits``. No await between the check and the claim."""
+    if _waits_in_flight.get(session_id, 0) >= MAX_WAITS_PER_SESSION:
+        raise TooManyWaitsError()
+    _waits_in_flight[session_id] = _waits_in_flight.get(session_id, 0) + 1
+    try:
+        yield
+    finally:
+        left = _waits_in_flight[session_id] - 1
+        if left:
+            _waits_in_flight[session_id] = left
+        else:
+            del _waits_in_flight[session_id]
 
 
 async def _load_grant(db: AsyncSession, grant_id: str) -> SecretGrant:

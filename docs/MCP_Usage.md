@@ -115,7 +115,9 @@ Forge attaches the key itself and redacts it from the response. A grant
 covers one method on one host (any path) for the time the user picked; if
 the user clicks "Deny & end session", calls fail with `[agent_paused]` until
 they resume the agent. A session runs at most 4 `forge_http_call`s at once
-(16 across Forge); more fail at once with `[busy]`. Rules and limits:
+(16 across Forge); more fail at once with `[busy]`. It also runs at most 4
+`forge_grant_status` waits (`wait_seconds` above 0) at once; more fail with
+`[too_many_waits]`. Rules and limits:
 [Security.md](Security.md#agent-sessions-agents-using-a-secret-without-seeing-it).
 
 ## Project-bound tokens
@@ -199,7 +201,10 @@ Every tool error, for any token, reads `Error executing tool <name>:
 [<code>] <message>`, so Claude can branch on the code. The ones worth
 handling: `[grant_required]`, `[grant_denied]` (don't ask again),
 `[grant_expired]` (ask again if still needed), `[pending_limit]` (3 requests
-already waiting), `[agent_paused]`, `[busy]`, `[host_not_allowed]`,
+already waiting), `[too_many_waits]` (4 `forge_grant_status` calls with
+`wait_seconds` already running in this session; let one return, or check
+without waiting), `[agent_paused]`, `[busy]` (4 `forge_http_call`s already
+running in this session, or 16 across Forge), `[host_not_allowed]`,
 `[not_grantable]`, `[destination_blocked]` (the host resolved to a private
 address), `[upstream_timeout]`, `[upstream_error]`, `[response_too_large]`,
 `[response_unreadable]` (the request **was sent** and the host answered,

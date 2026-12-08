@@ -419,6 +419,55 @@ async def test_grant_status_wakes_on_a_decision_without_waiting_out_the_timeout(
     assert loop.time() - started < 5, "D4: returns as soon as the grant is decided"
 
 
+async def test_a_session_has_at_most_4_grant_status_waits_at_once(sm):
+    """Each wait is a bus subscriber that every publish loops over (the
+    browser's live stream included): an agent can't open them without limit."""
+    from app.services.agent_sessions._events import bus
+
+    _, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id)
+    baseline = len(bus._subscribers)
+    waits = [
+        asyncio.create_task(broker.grant_status(sm, token_id, grant.id, wait_seconds=20))
+        for _ in range(broker.MAX_WAITS_PER_SESSION)
+    ]
+    for _ in range(200):
+        if sum(broker._waits_in_flight.values()) == broker.MAX_WAITS_PER_SESSION:
+            break
+        await asyncio.sleep(0.01)
+    assert sum(broker._waits_in_flight.values()) == broker.MAX_WAITS_PER_SESSION
+    assert len(bus._subscribers) - baseline == broker.MAX_WAITS_PER_SESSION
+
+    with pytest.raises(broker.TooManyWaitsError) as caught:
+        await broker.grant_status(sm, token_id, grant.id, wait_seconds=20)
+    assert caught.value.code == "too_many_waits" and caught.value.status_code == 429
+    assert len(bus._subscribers) - baseline == broker.MAX_WAITS_PER_SESSION
+    # A plain status check never waits, so the cap doesn't apply to it.
+    assert (await broker.grant_status(sm, token_id, grant.id)).status == "pending"
+
+    async with sm() as db:
+        await broker.approve_grant(db, grant.id, methods=["POST"], duration_minutes=15)
+    assert {w.status for w in await asyncio.gather(*waits)} == {"approved"}
+    assert len(bus._subscribers) == baseline and not broker._waits_in_flight
+    # A decided grant answers at once, whatever else is waiting.
+    assert (await broker.grant_status(sm, token_id, grant.id, wait_seconds=20)).status == "approved"
+
+
+async def test_a_cancelled_wait_gives_its_slot_back(sm):
+    _, token_id, secret_id = await _setup(sm)
+    grant = await _request(sm, token_id, secret_id)
+    task = asyncio.create_task(broker.grant_status(sm, token_id, grant.id, wait_seconds=20))
+    for _ in range(200):
+        if broker._waits_in_flight:
+            break
+        await asyncio.sleep(0.01)
+    assert sum(broker._waits_in_flight.values()) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not broker._waits_in_flight
+
+
 async def test_grant_status_is_only_visible_to_the_requesting_token(sm):
     project_id, token_id, secret_id = await _setup(sm)
     other_token = await _bound_token(sm, project_id)
