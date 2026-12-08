@@ -13,7 +13,6 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.deps import AuthDep, SameOriginDep, SessionDep, require_auth
-from app.core.config import get_settings
 from app.core.errors import AppError
 from app.database.session import get_sessionmaker
 from app.schemas.agent_sessions import (
@@ -25,6 +24,7 @@ from app.schemas.agent_sessions import (
 )
 from app.services.agent_sessions import service as agent_sessions
 from app.services.agent_sessions.service import EVENTS_PAGE_LIMIT
+from app.services.settings import service as settings_service
 
 router = APIRouter(
     prefix="/agent-sessions",
@@ -180,7 +180,8 @@ async def list_sessions(
 async def get_session(session_id: str, session: SessionDep) -> dict:
     found = await agent_sessions.get_session(session, session_id)
     view = (await agent_sessions.session_views(session, [found]))[0]
-    return {**view, "event_retention_days": get_settings().agent_event_retention_days}
+    days = await settings_service.agent_event_retention_days(session)
+    return {**view, "event_retention_days": days}
 
 
 @router.post("/{session_id}/end", response_model=AgentSessionOut)

@@ -16,4 +16,7 @@ class AppConfig(SQLModel, table=True):
     master_password_hash: str | None = Field(default=None)
     theme: str = Field(default="dark", max_length=20)
     setup_completed_at: datetime | None = Field(default=None)
+    # Agent timeline retention saved in Settings; None means "use the
+    # FORGE_AGENT_EVENT_RETENTION_DAYS default". 0 keeps every event.
+    agent_event_retention_days: int | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)

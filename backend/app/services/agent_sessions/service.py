@@ -1408,10 +1408,12 @@ async def prune_agent_events(
     return total
 
 
-def _retention_days() -> int:
-    from app.core.config import get_settings
+async def _retention_days(db: AsyncSession) -> int:
+    """Read on every prune, so a value saved in Settings applies without a
+    restart: the saved value, else FORGE_AGENT_EVENT_RETENTION_DAYS."""
+    from app.services.settings import service as settings_service
 
-    return get_settings().agent_event_retention_days
+    return await settings_service.agent_event_retention_days(db)
 
 
 async def run_expiry_sweeper(
@@ -1447,17 +1449,18 @@ async def run_expiry_sweeper(
         if clock() < next_prune:
             continue
         next_prune = clock() + prune_interval
-        days = _retention_days()
         now = utcnow()
+        days: int | None = None
         try:
             async with sessionmaker() as db:
+                days = await _retention_days(db)
                 await prune_agent_events(db, now, retention_days=days)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception(
                 "Agent timeline prune failed (cutoff %s); will retry next hour",
-                (now - timedelta(days=days)).isoformat(),
+                (now - timedelta(days=days)).isoformat() if days is not None else "unknown: retention not read",
             )
         try:
             from app.services.trash import service as trash_service

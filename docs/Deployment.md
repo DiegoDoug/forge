@@ -125,7 +125,15 @@ Each Agent Session's timeline (Agent Sessions page) keeps its events for 90
 days by default. Forge deletes older events about a minute after it starts
 and then once an hour; sessions and their grants are kept, so an old
 session's timeline just starts later, with a note saying older events were
-removed. To change it, set in `.env`:
+removed.
+
+Change it in **Settings → Agent timeline retention** (whole days, 0 to
+36500; 0 keeps everything). The value is saved in the database and read on
+every prune, so it takes effect at the next hourly prune with no restart;
+nothing is deleted at the moment you save. A value saved there overrides
+the environment default below; **Use default** clears it.
+
+The default, used until a value is saved in Settings, comes from `.env`:
 
 ```
 FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everything
@@ -133,7 +141,11 @@ FORGE_AGENT_EVENT_RETENTION_DAYS=90   # whole days, 0 to 36500; 0 keeps everythi
 
 A value outside that range, or not a whole number, stops Forge at startup
 with an error naming the variable. Each prune that removes events logs one
-INFO line with the count and the cutoff.
+INFO line with the count and the cutoff. The saved setting is not part of
+the Settings backup (which holds secrets and notes only).
+
+The Trash (notes and documents a project-bound agent deleted) keeps items
+for a fixed 30 days; that is not configurable.
 
 ## Updating
 

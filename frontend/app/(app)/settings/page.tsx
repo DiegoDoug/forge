@@ -18,6 +18,7 @@ import { authApi } from "@/features/auth/api";
 import { McpTokensCard } from "@/features/mcp-tokens/mcp-tokens-card";
 import { NotificationSettingsCard } from "@/features/agent-sessions/notification-settings";
 import { settingsApi, type BackupBundle } from "@/features/settings/api";
+import { RetentionCard } from "@/features/settings/retention-card";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -188,6 +189,7 @@ export default function SettingsPage() {
         <div className="grid gap-4 md:grid-cols-2">
           <McpTokensCard />
           <NotificationSettingsCard />
+          <RetentionCard />
         </div>
       </div>
 

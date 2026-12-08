@@ -364,6 +364,35 @@ test("a paused agent with two sessions has one Paused entry; the older session i
   await context.close();
 });
 
+test("Settings saves the timeline retention, which the session page then shows", async () => {
+  const w = await world();
+  const context = await newContext();
+  const page = await openPage(context, "/settings");
+  const field = page.getByLabel("Keep timeline events for (days)");
+  await page.getByText("Default from FORGE_AGENT_EVENT_RETENTION_DAYS").waitFor();
+  const card = page.locator("form").filter({ has: field });
+
+  await field.fill("7.5");
+  await card.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Enter a whole number of days").waitFor();
+  assert.equal(await field.getAttribute("aria-invalid"), "true");
+
+  await field.fill("7");
+  await card.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Saved here: events older than 7 days are deleted").waitFor();
+  assert.equal((await api("GET", "/api/settings/agent-event-retention")).stored_days, 7);
+  assert.equal((await api("GET", `/api/agent-sessions/${w.sessionId}`)).event_retention_days, 7);
+
+  await card.getByRole("button", { name: "Use default" }).click();
+  await page.getByText("Default from FORGE_AGENT_EVENT_RETENTION_DAYS").waitFor();
+  const back = await api("GET", "/api/settings/agent-event-retention");
+  assert.equal(back.stored_days, null);
+  assert.equal(back.days, back.default_days);
+  assert.equal(await field.inputValue(), String(back.default_days));
+  assert.deepEqual(page.errors, []);
+  await context.close();
+});
+
 test("the timeline pages back 50 at a time while live rows land on top", async () => {
   await clearQueue();
   const w = await world();

@@ -186,8 +186,8 @@ reads "Deleted note “Release plan”". A row opens the item it mentions while
 it exists, opens its Trash entry while it is in the trash, and says
 "deleted" once it is gone; a link row names and opens both linked items. The timeline is best-effort: if recording
 an event fails, the tool call still succeeds and Forge logs the lost event
-at ERROR. Events older than `FORGE_AGENT_EVENT_RETENTION_DAYS` (90 by
-default) are removed; see [Deployment.md](Deployment.md#agent-timeline-retention).
+at ERROR. Events older than the retention set in Settings (default
+`FORGE_AGENT_EVENT_RETENTION_DAYS`, 90) are removed; see [Deployment.md](Deployment.md#agent-timeline-retention).
 
 `tools/list` leaves out the one refused tool, which fails with
 `[tool_not_allowed]`. The `forge://projects` resource is hidden and refused;

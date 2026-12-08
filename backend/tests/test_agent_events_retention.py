@@ -202,6 +202,16 @@ def test_retention_setting_rejects_bad_values_by_name(monkeypatch, value):
     assert repr(value) in message
 
 
+def _fixed_days(days: int):
+    """Stands in for the broker's ``_retention_days(db)`` (the saved
+    Settings value, else the env default)."""
+
+    async def read(db):
+        return days
+
+    return read
+
+
 async def test_sweeper_prunes_after_the_startup_delay_then_hourly(monkeypatch):
     """Driven by a fake clock: the sweep loop runs every tick, the prune at
     60s and then not again until an hour later."""
@@ -229,7 +239,7 @@ async def test_sweeper_prunes_after_the_startup_delay_then_hourly(monkeypatch):
 
     monkeypatch.setattr(broker, "expire_due", fake_expire)
     monkeypatch.setattr(broker, "prune_agent_events", fake_prune)
-    monkeypatch.setattr(broker, "_retention_days", lambda: 90)
+    monkeypatch.setattr(broker, "_retention_days", _fixed_days(90))
     with pytest.raises(asyncio.CancelledError):
         await broker.run_expiry_sweeper(_Db, interval_seconds=0, clock=lambda: now[0])
     # 250 ticks of 30s = 7,500s: at 60s, then 3,660s, then 7,260s.
@@ -259,7 +269,7 @@ async def test_sweeper_logs_a_failed_prune_and_keeps_going(monkeypatch, caplog):
 
     monkeypatch.setattr(broker, "expire_due", fake_expire)
     monkeypatch.setattr(broker, "prune_agent_events", broken_prune)
-    monkeypatch.setattr(broker, "_retention_days", lambda: 30)
+    monkeypatch.setattr(broker, "_retention_days", _fixed_days(30))
     with caplog.at_level(logging.ERROR, logger="forge.agent_sessions"), pytest.raises(asyncio.CancelledError):
         await broker.run_expiry_sweeper(_Db, interval_seconds=0, clock=lambda: now[0])
     assert calls == 3  # 100s, 3,700s, 7,300s: retried hourly, not every tick

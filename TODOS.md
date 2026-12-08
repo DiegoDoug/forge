@@ -2,18 +2,6 @@
 
 ## Agent Sessions
 
-### Retention setting in Settings UI
-
-**What:** Show and edit `agent_event_retention_days` in Settings instead of only the `FORGE_AGENT_EVENT_RETENTION_DAYS` environment variable.
-
-**Why:** Changing retention today means editing `.env` and restarting.
-
-**Context:** Deferred by the autoplan CEO review (E4) of `docs/designs/agent-tools-and-retention.md`. Start from the setting in `backend/app/core/config.py` and the Settings page.
-
-**Effort:** M
-**Priority:** P3
-**Depends on:** agent timeline retention shipped
-
 ### Trash for browser and unbound-token deletes
 
 **What:** Decide whether deletes from the Notes/Documents UI and from unbound MCP tokens should also go to the Trash instead of deleting at once.
@@ -26,11 +14,28 @@
 **Priority:** P3
 **Depends on:** trash for agent deletes (shipped)
 
+### App settings in backups
+
+**What:** Decide whether the Settings backup should carry app settings (theme, the agent timeline retention saved in Settings) along with secrets and notes.
+
+**Why:** A restore onto a fresh Forge brings back the data but not the saved retention, so it silently falls back to `FORGE_AGENT_EVENT_RETENTION_DAYS`.
+
+**Context:** `backend/app/services/settings/backup.py` exports folders, tags, secrets and notes only; `app_config` (theme, `agent_event_retention_days`) is left out today. Adding fields means a backup version bump and a tolerant import.
+
+**Effort:** S
+**Priority:** P4
+**Depends on:** None
+
 ## Completed
 
 ### Show one Paused entry per paused token
 
 The sessions list's Paused group now holds one entry per paused token: its latest session by `started_at`, the same one the list API adds beyond `limit` (`list_paused_sessions`); the token's older sessions go under Recent, and no session of a paused token shows under Live. `groupSessions` moved to `frontend/features/agent-sessions/group-sessions.ts` (no runtime imports) so it can be unit-tested: the frontend now has `npm test` (`node --test` over `features/**/*.test.mjs`, Node 22.18+ type stripping), run in CI. Tests: `group-sessions.test.mjs` (two sessions on one paused token, two paused tokens, revoked/live; failed before the fix), a backend API test with two sessions on one paused token (both listed; with `limit=1` only the latest is added), and a browser E2E flow (one Paused row linking the latest session, the older one under Recent). docs/API.md says the list can be longer than `limit`.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
+
+### Retention setting in Settings UI
+
+Settings → "Agent timeline retention" shows and edits how long timeline events are kept. Precedence: a value saved there (`app_config.agent_event_retention_days`, migration 0015) overrides `FORGE_AGENT_EVENT_RETENTION_DAYS`; "Use default" clears it (NULL), and 0 keeps everything. Range 0 to 36500 whole days, the same as the env var (422 `validation_error` otherwise, including floats, booleans and strings). `GET`/`PUT /api/settings/agent-event-retention` need the browser session, and the `PUT` also has the `SameOriginDep` CSRF guard. The hourly prune reads the value on every run (no restart), and the session page's "older events were removed" line uses it too. Not in backups: the Settings backup carries no app settings (theme included), so it's a new follow-up ("App settings in backups"). The trash's 30-day purge stays fixed. Tests: `tests/test_agent_event_retention_setting.py` (precedence, range, CSRF, auth, the sweeper using a value saved after it started, migration up/down; all failed before the change), plus a browser E2E flow; the two sweeper tests in `test_agent_events_retention.py` now stub the async `_retention_days(db)` instead of the old sync one (same assertions). Docs: Deployment.md, API.md, Database.md, MCP_Usage.md, Security.md, `.env.example`.
 **Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Per-token delete rate limit for agent deletes

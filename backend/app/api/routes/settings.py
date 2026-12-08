@@ -2,10 +2,17 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.deps import AuthDep, SessionDep
-from app.core.config import get_settings
+from app.api.deps import AuthDep, SameOriginDep, SessionDep
+from app.core.config import MAX_AGENT_EVENT_RETENTION_DAYS, get_settings
 from app.core.version import VERSION
-from app.schemas.settings import AboutOut, BackupImportIn, BackupOut, ThemeIn
+from app.schemas.settings import (
+    AboutOut,
+    AgentEventRetentionIn,
+    AgentEventRetentionOut,
+    BackupImportIn,
+    BackupOut,
+    ThemeIn,
+)
 from app.services.settings import backup as backup_service
 from app.services.settings import service as settings_service
 
@@ -32,3 +39,36 @@ async def export_backup(session: SessionDep) -> BackupOut:
 @router.post("/backup/import")
 async def import_backup(body: BackupImportIn, session: SessionDep) -> dict:
     return await backup_service.import_backup(session, body.model_dump())
+
+
+async def _retention_out(session) -> AgentEventRetentionOut:
+    stored = await settings_service.stored_agent_event_retention_days(session)
+    default = get_settings().agent_event_retention_days
+    return AgentEventRetentionOut(
+        days=default if stored is None else stored,
+        stored_days=stored,
+        default_days=default,
+        max_days=MAX_AGENT_EVENT_RETENTION_DAYS,
+    )
+
+
+@router.get("/agent-event-retention", response_model=AgentEventRetentionOut)
+async def get_agent_event_retention(session: SessionDep) -> AgentEventRetentionOut:
+    """How long Agent Sessions timeline events are kept. A value saved here
+    overrides FORGE_AGENT_EVENT_RETENTION_DAYS; the hourly prune reads it
+    each time it runs."""
+    return await _retention_out(session)
+
+
+@router.put(
+    "/agent-event-retention",
+    response_model=AgentEventRetentionOut,
+    dependencies=[SameOriginDep],
+)
+async def update_agent_event_retention(
+    body: AgentEventRetentionIn, session: SessionDep
+) -> AgentEventRetentionOut:
+    """Saves the retention (``null`` goes back to the env default). The next
+    hourly prune uses it; nothing is deleted at once."""
+    await settings_service.set_agent_event_retention_days(session, body.days)
+    return await _retention_out(session)

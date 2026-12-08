@@ -246,7 +246,7 @@ function TimelineRow({ event, fresh }: { event: AgentEvent; fresh: boolean }) {
  * id, so there are no gaps (D29, D34). New rows are announced politely, at
  * most once every 5 seconds (6B).
  *
- * Events older than FORGE_AGENT_EVENT_RETENTION_DAYS are pruned, so a long
+ * Events older than the retention (Settings, else FORGE_AGENT_EVENT_RETENTION_DAYS) are pruned, so a long
  * session's timeline can start after its first action: once the oldest page
  * is shown and it doesn't begin at "Connected", one line says so.
  */
