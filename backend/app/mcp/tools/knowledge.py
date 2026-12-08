@@ -37,8 +37,8 @@ async def _check_bound_link(session, scope: McpTokenContext, link_id: str) -> No
         return
     link = await knowledge_service.get_link(session, link_id)
     ends = [
-        await knowledge_service.item_project_id(session, link.source_type, link.source_id),
-        await knowledge_service.item_project_id(session, link.target_type, link.target_id),
+        await knowledge_service.item_project_id(session, link.source_type, link.source_id, include_trashed=True),
+        await knowledge_service.item_project_id(session, link.target_type, link.target_id, include_trashed=True),
     ]
     existing = [p for p in ends if p is not knowledge_service.MISSING]
     if not existing or any(p != scope.project_id for p in existing):

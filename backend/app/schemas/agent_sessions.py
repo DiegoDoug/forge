@@ -69,6 +69,7 @@ class AgentEventOut(BaseModel):
     secret_name: str | None = None
     ref_type: str | None = None
     ref_id: str | None = None
+    ref_title: str | None = Field(default=None, description="Note/document title when the event was written")
 
 
 class ApproveIn(BaseModel):

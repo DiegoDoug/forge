@@ -20,6 +20,7 @@ from app.api.routes import (
     search,
     secrets,
     settings,
+    trash,
     workbench,
 )
 
@@ -45,3 +46,4 @@ api_router.include_router(projects.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(mcp_tokens.router)
 api_router.include_router(agent_sessions.router)
+api_router.include_router(trash.router)

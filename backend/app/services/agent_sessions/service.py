@@ -195,6 +195,7 @@ class EventInfo:
     secret_id: str | None = None
     ref_type: str | None = None
     ref_id: str | None = None
+    ref_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -274,6 +275,7 @@ def _event_info(row: AgentEvent) -> EventInfo:
         secret_id=row.secret_id,
         ref_type=row.ref_type,
         ref_id=row.ref_id,
+        ref_title=row.ref_title,
     )
 
 
@@ -473,13 +475,21 @@ async def record_tool_event(
     *,
     ref_type: str | None = None,
     ref_id: str | None = None,
+    ref_title: str | None = None,
 ) -> EventInfo:
     """Timeline row for an existing tool used by a project-bound token
-    (memory_written, prompt_fetched, search)."""
+    (memory_written, prompt_fetched, search, note/document writes).
+    ``ref_title`` is the item's title at the time (cut to 200 characters)."""
     async with write_transaction(db) as txn:
         row = await _ensure_session_in_txn(db, txn, token_id)
         event = await add_event(
-            db, txn, row.id, type_, ref_type=ref_type, ref_id=ref_id
+            db,
+            txn,
+            row.id,
+            type_,
+            ref_type=ref_type,
+            ref_id=ref_id,
+            ref_title=ref_title[:200] if ref_title is not None else None,
         )
     return _event_info(event)
 
@@ -694,7 +704,9 @@ async def project_context_counts(db: AsyncSession, project_id: str) -> dict[str,
         )
     ).scalars().all()
     memories = (
-        await db.execute(select(func.count()).select_from(Note).where(Note.project_id == project_id))
+        await db.execute(
+            select(func.count()).select_from(Note).where(Note.project_id == project_id, Note.deleted_at.is_(None))
+        )
     ).scalar_one()
     prompts = (
         await db.execute(select(func.count()).select_from(Prompt).where(Prompt.project_id == project_id))
@@ -1306,7 +1318,8 @@ async def run_expiry_sweeper(
     WAL at once fail with "database is locked" (SQLite doesn't wait for that
     lock), so the app's own first requests go first.
 
-    The same loop prunes old timeline events: first about a minute after
+    The same loop prunes old timeline events and purges notes/documents in
+    the trash past its retention (services/trash): first about a minute after
     startup (so a Forge that restarts often still prunes), then hourly."""
     next_prune = clock() + prune_initial_delay
     while True:
@@ -1333,6 +1346,15 @@ async def run_expiry_sweeper(
                 "Agent timeline prune failed (cutoff %s); will retry next hour",
                 (now - timedelta(days=days)).isoformat(),
             )
+        try:
+            from app.services.trash import service as trash_service
+
+            async with sessionmaker() as db:
+                await trash_service.purge_expired(db, now)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Trash purge failed; will retry next hour")
 
 
 def is_reserved_secret_header(name: str) -> bool:

@@ -162,7 +162,7 @@ async def get_workbench(session: AsyncSession) -> dict:
     db_size = settings.database_path.stat().st_size if settings.database_path.exists() else 0
 
     activity_result = await session.execute(select(ActivityLog).order_by(ActivityLog.created_at.desc()).limit(15))
-    notes_result = await session.execute(select(Note).where(Note.archived == False).order_by(Note.updated_at.desc()).limit(6))  # noqa: E712
+    notes_result = await session.execute(select(Note).where(Note.archived == False, Note.deleted_at.is_(None)).order_by(Note.updated_at.desc()).limit(6))  # noqa: E712
 
     layout = await get_layout(session)
 

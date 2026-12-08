@@ -14,17 +14,29 @@
 **Priority:** P3
 **Depends on:** agent timeline retention shipped
 
-### Undo or trash for agent writes and deletes
+### Per-token delete rate limit for agent deletes
 
-**What:** Keep notes and documents a project-bound agent deletes in a trash (or keep a snapshot) so the user can restore them; record the item's title in delete/update events; consider a per-token delete rate limit.
+**What:** Cap how many notes/documents one MCP token can delete (trash) per minute, refusing the rest with a clear error.
 
-**Why:** A bound token with `forge:delete` can delete any note or document in its project, including human-written ones, and events carry no content.
+**Why:** A steered bound agent can trash every item in its project in one burst; the trash makes that recoverable, but a limit would stop it early and make it obvious on the timeline.
 
-**Context:** Deferred by the autoplan CEO review (E5, taste decisions d2/d3) of `docs/designs/agent-tools-and-retention.md`. Deletes today go through `notes_service.delete_note` / documents equivalent with no soft delete.
+**Context:** Left out of the trash work (2026-12-08) to keep it small: the trash already makes agent deletes recoverable for 30 days. Forge has no rate-limiter to reuse; an in-memory sliding window per token id in `app/mcp/tools/_common.py` is enough for one process. See docs/threat-model.md T19.
 
-**Effort:** L
-**Priority:** P2
-**Depends on:** bound-token write tools shipped
+**Effort:** S
+**Priority:** P3
+**Depends on:** trash for agent deletes (shipped)
+
+### Trash for browser and unbound-token deletes
+
+**What:** Decide whether deletes from the Notes/Documents UI and from unbound MCP tokens should also go to the Trash instead of deleting at once.
+
+**Why:** Today only project-bound tokens' deletes are recoverable; a mistaken delete in the UI or by an unbound (admin) token is still permanent.
+
+**Context:** The trash (`backend/app/services/trash/service.py`, `deleted_at` on notes/documents) works for any item; the delete routes and the unbound branch of `forge_delete_note`/`forge_delete_document` would call `trash_*` instead. Kept out of the first cut to leave human deletes' behaviour unchanged.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** trash for agent deletes (shipped)
 
 ### Timeline rows link to the item they mention
 
@@ -135,6 +147,11 @@
 **Depends on:** None
 
 ## Completed
+
+### Undo or trash for agent writes and deletes
+
+Notes and documents a project-bound token deletes now go to a Trash instead of being deleted: migration 0014 adds `deleted_at` and `deleted_by_token_id` to `notes` and `documents` (and `ref_title` to `agent_events`), with a downgrade that purges trashed rows and drops the columns without copying the FTS tables. Trashed rows are hidden from every list, search, get, count, link list and tool, and a trashed id gives the same error as an unknown one. `/api/trash` lists them (with the deleting token's name), restores them with their tags and links, or deletes them forever; the hourly sweeper purges them after 30 days. A new Trash page (Library → Trash) shows them. Note/document create, update and delete timeline events record the item's title. Decisions: only bound-token deletes are trashed (browser and unbound deletes unchanged; follow-up added); tags and links are kept while trashed and hidden in link lists; retention is a fixed 30 days, not a setting; backups carry the trash state; no per-token rate limit (follow-up added). Also fixed: deleting a tagged note or document failed with a foreign-key error.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Re-add deferred MCP tools for project-bound tokens
 

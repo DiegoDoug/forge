@@ -127,3 +127,6 @@ class AgentEvent(SQLModel, table=True):
         default=None, max_length=20
     )  # "note" | "document" | "prompt"
     ref_id: str | None = Field(default=None, max_length=64)
+    # Note/document title when the event was written (0014), so the timeline
+    # names the item even after it is renamed or gone.
+    ref_title: str | None = Field(default=None, max_length=200)

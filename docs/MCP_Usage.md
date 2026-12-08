@@ -132,7 +132,7 @@ added to the list). A project-bound token gets every tool except
 | `forge_get_note`, `forge_get_document`, `forge_get_project` | Only items in the token's project. |
 | `forge_create_note`, `forge_create_document` | Always created in the token's project; another `project_id` fails with `[wrong_project]`. |
 | `forge_update_note`, `forge_update_document` | Only items in the token's project; a `project_id` other than the token's fails with `[wrong_project]` (no moving items out). |
-| `forge_delete_note`, `forge_delete_document` | Only items in the token's project. Still needs `forge:delete` and `confirm: true`. |
+| `forge_delete_note`, `forge_delete_document` | Only items in the token's project. Still needs `forge:delete` and `confirm: true`. The item goes to the Forge trash (see below), not away for good. |
 | `forge_link_items` | Both items must be in the token's project. Self-links stay refused (`[knowledge_link_self]`). |
 | `forge_unlink_items` | The link must have at least one item left, and every item it still has must be in the token's project. |
 | `forge_list_projects` | Returns only the token's project. |
@@ -162,17 +162,23 @@ forge_update_project {"project_id": "p-alpha", "name": "Alpha", "archived": true
   -> [bound_cannot_archive] Project-bound tokens can't archive their project; ask the user to archive it in Forge
 ```
 
-**Deletes.** A project-bound token with `forge:delete` can delete any note
-or document in its project, including ones a person wrote, and there is no
-trash. Grant `forge:delete` to an agent's token only when it needs it.
+**Deletes go to the trash.** A project-bound token with `forge:delete` can
+delete any note or document in its project, including ones a person wrote.
+The item is moved to the Forge trash instead of being deleted: it disappears
+from every list, search and tool (a trashed id is "not found", exactly like
+an unknown one), and the user can restore it, with its tags and links, from
+the **Trash** page for 30 days, after which it is deleted for good. The
+tool's reply is the same as before (`{"deleted": true, "id": ...}`). Grant
+`forge:delete` to an agent's token only when it needs it.
 
 **The timeline.** Every successful write by a project-bound token is
 recorded on the session's timeline on the Agent Sessions page:
 `note_created`, `note_updated`, `note_deleted`, `document_created`,
 `document_updated`, `document_deleted`, `items_linked` (only when a new
 link is made), `items_unlinked` and `project_updated`, alongside the
-existing `memory_written`, `prompt_fetched` and `search`. Rows name the kind
-of change, not the item's title. The timeline is best-effort: if recording
+existing `memory_written`, `prompt_fetched` and `search`. Note and
+document events record the item's title at the time (`ref_title`), so a row
+reads "Deleted note “Release plan”". The timeline is best-effort: if recording
 an event fails, the tool call still succeeds and Forge logs the lost event
 at ERROR. Events older than `FORGE_AGENT_EVENT_RETENTION_DAYS` (90 by
 default) are removed; see [Deployment.md](Deployment.md#agent-timeline-retention).
@@ -210,11 +216,13 @@ Sessions broker above (enforced by a transitive import check in the backend
 test suite, not just a documented convention). To read or change a secret,
 use the Forge UI.
 
-## Deletion is permanent
+## Deletion
 
 `forge_delete_note`/`forge_delete_document` require `confirm: true` as a
 literal boolean in the structured tool call — never inferred from
-conversation ("yes, delete it" in chat does not satisfy this). There is no
-trash; a deleted item is gone. Prefer `forge_update_note`/
+conversation ("yes, delete it" in chat does not satisfy this). With an
+unbound token there is no trash: a deleted item is gone. With a
+project-bound token the item goes to the trash the user can restore it from
+for 30 days (see "Deletes go to the trash" above). Either way, prefer `forge_update_note`/
 `forge_update_document` with `archived: true` if you want to hide something
 reversibly instead.

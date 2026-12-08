@@ -161,6 +161,7 @@ async def record_bound_event(
     *,
     ref_type: str | None = None,
     ref_id: str | None = None,
+    ref_title: str | None = None,
 ) -> None:
     """Timeline row for a bound token's tool call; a no-op for an unbound
     token, which records no AgentEvents. The broker opens a BEGIN IMMEDIATE
@@ -174,7 +175,9 @@ async def record_bound_event(
     if scope.project_id is None:
         return
     try:
-        await agent_sessions.record_tool_event(session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id)
+        await agent_sessions.record_tool_event(
+            session, scope.token_id, type_, ref_type=ref_type, ref_id=ref_id, ref_title=ref_title
+        )
     except Exception:
         logger.exception(
             "Timeline event %s (%s %s) for token %s was not recorded; the tool call itself succeeded",

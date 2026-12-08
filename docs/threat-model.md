@@ -2,7 +2,7 @@
 
 > **Purpose:** Name the assets, trust boundaries, attackers and threats for the Secrets vault, and say plainly which ones the current code handles and which it doesn't.
 > **Scope:** The vault (`app/services/secrets/`), the primitives that protect it (`app/core/security.py`), and the auth, backup, MCP and Agent Sessions paths that can reach it. Mechanism details are in [crypto-design.md](crypto-design.md), and gap IDs (G1–G15) refer to its §9.
-> **Status:** Current as of 2026-12-07 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
+> **Status:** Current as of 2026-12-08 (Agent Sessions v1: boundary 2, boundary 6, X7, X8, A7, T2, T7, T8 and T14–T18 updated or added; T19 agent deletes and the trash added 2026-12-08). This expands the short threat model in [Security.md](Security.md) and doesn't replace it.
 
 ---
 
@@ -174,6 +174,13 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 - The Agent access form warns about this, and the README and docs don't claim that an agent never ends up holding a credential.
 - **Status:** **Accepted residual risk.** Mitigation is the user's choice of key: give agents scoped keys that can't create keys.
 
+### T19. X7 deletes the user's notes and documents
+
+- A bound token with `forge:delete` can delete any note or document in its project, including ones the user wrote; a prompt-injected agent may do so on purpose.
+- Limits: `confirm: true` must be in the structured call; the delete moves the item to the Trash (`deleted_at`), where it is hidden from the agent too and the user can restore it, tags and links included, for 30 days; the timeline row names the item's title; the Trash shows which token deleted it. The agent has no way to reach the Trash (it is `/api` only, browser session). Unbound tokens and browser deletes are still permanent.
+- No per-token delete rate limit: an agent can trash every item in its project in one go, but each one can be restored (TODOS.md follow-up).
+- **Status:** **Partial.** Recoverable for 30 days; after that, gone.
+
 ## 6. Summary matrix
 
 | Threat | Status | Main gap(s) |
@@ -196,6 +203,7 @@ Status key: **Mitigated** = the code defends against it. **Partial** = it defend
 | T16 SSRF / DNS rebinding | Mitigated | n/a |
 | T17 Key reflection by a host | Partial | non-standard transforms |
 | T18 Credential minting | Accepted | key scope is the user's |
+| T19 Agent deletes user items | Partial | 30-day trash, no delete rate limit |
 
 ## 7. Suggested hardening, roughly by value per effort
 

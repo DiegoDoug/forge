@@ -66,7 +66,9 @@ def register(server: MCPServer) -> None:
             data = DocumentCreateIn(**filtered_update_kwargs(title=title, content=content, project_id=project_id))
             document = await documents_service.create_document(session, data, source="mcp")
             out = DocumentOut.model_validate(document)
-            await record_bound_event(session, scope, "document_created", ref_type="document", ref_id=out.id)
+            await record_bound_event(
+                session, scope, "document_created", ref_type="document", ref_id=out.id, ref_title=out.title or "Untitled"
+            )
             return out
 
     @server.tool(
@@ -105,14 +107,22 @@ def register(server: MCPServer) -> None:
             document = await documents_service.update_document(session, document_id, data)
             out = DocumentOut.model_validate(document)
             if data.model_fields_set:  # an update that supplied nothing changed nothing
-                await record_bound_event(session, scope, "document_updated", ref_type="document", ref_id=out.id)
+                await record_bound_event(
+                    session,
+                    scope,
+                    "document_updated",
+                    ref_type="document",
+                    ref_id=out.id,
+                    ref_title=out.title or "Untitled",
+                )
             return out
 
     @server.tool(
         name="forge_delete_document",
         description=(
-            "Permanently delete a document - irreversible, there is no trash. "
-            "Requires confirm: true (a literal boolean, never inferred from "
+            "Delete a document. With a project-bound token the document goes "
+            "to the Forge trash, where the user can restore it for 30 days; "
+            "with an unbound token it is deleted permanently. Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "With a project-bound token only documents in the token's project "
             "can be deleted (needs forge:delete); others are reported as not found."
@@ -134,7 +144,14 @@ def register(server: MCPServer) -> None:
             require_scope(scope, "forge:delete")
             existing = await documents_service.get_document(session, document_id)
             check_item_project(scope, existing.project_id, "Document not found")
-            await knowledge_service.purge_links_for(session, "document", document_id)
-            await documents_service.delete_document(session, document_id, source="mcp")
-            await record_bound_event(session, scope, "document_deleted", ref_type="document", ref_id=document_id)
+            title = existing.title or "Untitled"
+            if scope.project_id is not None:
+                # Bound tokens: to the trash (see forge_delete_note).
+                await documents_service.trash_document(session, document_id, token_id=scope.token_id)
+            else:
+                await knowledge_service.purge_links_for(session, "document", document_id)
+                await documents_service.delete_document(session, document_id, source="mcp")
+            await record_bound_event(
+                session, scope, "document_deleted", ref_type="document", ref_id=document_id, ref_title=title
+            )
             return {"deleted": True, "id": document_id}

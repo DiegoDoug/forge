@@ -24,3 +24,7 @@ class Document(SQLModel, table=True):
 
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow, index=True)
+
+    # Trash (0014): see models/note.py.
+    deleted_at: datetime | None = Field(default=None, index=True)
+    deleted_by_token_id: str | None = Field(default=None, max_length=64)

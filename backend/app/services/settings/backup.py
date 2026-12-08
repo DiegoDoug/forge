@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import delete, select
@@ -28,6 +29,18 @@ def _b64(blob: bytes | None) -> str | None:
 
 def _unb64(value: str | None) -> bytes | None:
     return base64.b64decode(value) if value is not None else None
+
+
+def _parse_time(value: object) -> datetime | None:
+    """An ISO timestamp from a bundle, in UTC; None (not an error) for a
+    missing or malformed value."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 async def export_backup(session: AsyncSession) -> dict:
@@ -88,6 +101,10 @@ async def export_backup(session: AsyncSession) -> dict:
                 "height": n.height,
                 "pinned": n.pinned,
                 "archived": n.archived,
+                # Trashed notes are backed up as trashed, so a restore keeps
+                # them restorable from the Trash (and purged on schedule).
+                "deleted_at": n.deleted_at.isoformat() if n.deleted_at else None,
+                "deleted_by_token_id": n.deleted_by_token_id,
             }
             for n in notes
         ],
@@ -157,6 +174,8 @@ async def import_backup(session: AsyncSession, bundle: dict) -> dict:
                     height=n.get("height", 220),
                     pinned=n.get("pinned", False),
                     archived=n.get("archived", False),
+                    deleted_at=_parse_time(n.get("deleted_at")),
+                    deleted_by_token_id=n.get("deleted_by_token_id"),
                 )
             )
 

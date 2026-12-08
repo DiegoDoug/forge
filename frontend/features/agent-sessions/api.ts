@@ -59,6 +59,8 @@ export interface AgentEvent {
   secret_name: string | null;
   ref_type: string | null;
   ref_id: string | null;
+  /** Note/document title when the event was written; agent-written text. */
+  ref_title?: string | null;
 }
 
 export const GRANT_DURATIONS = [5, 15, 60] as const;

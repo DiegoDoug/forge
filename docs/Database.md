@@ -15,9 +15,9 @@ migrations run from the FastAPI lifespan on startup).
 | `secrets` | Secrets entries — `encrypted_value`/`encrypted_metadata` are PyNaCl ciphertext, never plaintext. The Agent access settings (`agent_enabled`, `agent_allowed_hosts` as a JSON list, `agent_auth_style`, `agent_auth_header`, `agent_basic_role`, `agent_basic_username`; `0012_agent_sessions.py`) are plain columns, off by default |
 | `secret_versions` | Immutable snapshots written whenever a secret's value changes |
 | `secret_tag_links` | Many-to-many join between `secrets` and `tags` |
-| `notes` | Sticky notes — position/size/color/pin/archive + Markdown content |
+| `notes` | Sticky notes — position/size/color/pin/archive + Markdown content. `deleted_at` (indexed) and `deleted_by_token_id` (no foreign key) mark a note a project-bound MCP token moved to the trash (`0014_trash.py`); every read path treats such a row as missing until it is restored or purged (see "Trash" below) |
 | `notes_fts` | FTS5 virtual table over `notes.title`/`notes.content`, kept in sync by triggers |
-| `documents` | Documents tab entries — title/pin + editor HTML content, stored as plain text (see [API.md](API.md) for export formats) |
+| `documents` | Documents tab entries — title/pin + editor HTML content, stored as plain text (see [API.md](API.md) for export formats). Same `deleted_at`/`deleted_by_token_id` trash columns as `notes` (0014) |
 | `documents_fts` | FTS5 virtual table over `documents.title`/`documents.content`, kept in sync by triggers |
 | `activity_log` | Lightweight feed for the Workbench's "Recent Activity" panel — never stores secret values or document contents. `source` column (Phase 11, additive, default `"ui"`) distinguishes MCP-originated writes (`"mcp"`) from browser-originated ones; unused by any write path until Milestone 2 registers the first MCP write tools. |
 | `workbench_layout` | Single row (`id=1`): JSON-encoded `panels` (display order/visibility) and `pinned_tools` (pin order) for the home Workbench |
@@ -28,7 +28,7 @@ migrations run from the FastAPI lifespan on startup).
 | `mcp_tokens` | Individually-revocable MCP bearer credentials (Phase 11, `0010_mcp_tokens.py`) — `token_hash` only (HMAC-SHA256 keyed on `FORGE_MASTER_KEY`, never the plaintext), `scopes` (comma-separated), `revoked_at` (soft-revoke, row kept for audit history). No foreign keys — a standalone credential table, same independence as `app_config`. `0012_agent_sessions.py` adds `project_id` (set = project-bound token; indexed, deliberately not a foreign key, so deleting the project revokes the token but keeps its binding) and `paused_at` (set by "Deny & end session", cleared by "Resume agent"). |
 | `agent_sessions` | Agent Sessions (`0012_agent_sessions.py`): one row per session of a project-bound token — `project_id` (not a foreign key, so sessions outlive their project as history), `mcp_token_id`, the client's self-reported `client_name`, `started_at`/`last_seen_at`/`ended_at`/`revoked_at`. A partial unique index on `mcp_token_id WHERE ended_at IS NULL` allows one live session per token. |
 | `secret_grants` | A session's request to use one secret for one HTTP method on one host: `status` (`pending`/`approved`/`denied`/`expired`/`revoked`), the agent-written `reason`, extra `requested_methods`, `requested_at`/`decided_at`/`expires_at` (0012). Deleted with their secret (`ON DELETE CASCADE`). |
-| `agent_events` | The session timeline (0012): one row per action, ordered by a globally unique, commit-ordered `seq` (never by `created_at`). `http_call` rows carry method, host, path without the query string, status, duration and outcome; never headers, bodies or secret values. `grant_id`/`secret_id`/`ref_type`/`ref_id` are loose references (no foreign keys), so the timeline outlives what it mentions. Rows older than `FORGE_AGENT_EVENT_RETENTION_DAYS` (default 90) are pruned hourly, never the highest-`seq` row; `0013_agent_events_created_at.py` indexes `created_at` for that prune. |
+| `agent_events` | The session timeline (0012): one row per action, ordered by a globally unique, commit-ordered `seq` (never by `created_at`). `http_call` rows carry method, host, path without the query string, status, duration and outcome; never headers, bodies or secret values. `grant_id`/`secret_id`/`ref_type`/`ref_id` are loose references (no foreign keys), so the timeline outlives what it mentions. Rows older than `FORGE_AGENT_EVENT_RETENTION_DAYS` (default 90) are pruned hourly, never the highest-`seq` row; `0013_agent_events_created_at.py` indexes `created_at` for that prune. `ref_title` (0014) holds a note/document title as it was when the event was written. |
 
 `secrets`, `notes`, `documents`, and `playground_runs` each additionally carry a nullable, indexed `project_id` foreign key to `projects.id` (added in `0008_projects.py`, see [ADR-0014](../forge-docs/decisions/0014-project-data-model-shape.md)) — an entity's project assignment is optional and additive; deleting a project clears `project_id` on everything that referenced it rather than deleting those rows.
 
@@ -36,6 +36,26 @@ Every table uses a `TEXT` primary key (a 32-char hex UUID from
 `models/base.py::new_id`), not an auto-increment integer — this makes IDs
 safe to expose in URLs/exports without leaking row counts, and makes backup
 import (`services/settings/backup.py`) trivial (IDs round-trip exactly).
+
+## Trash
+
+A note or document deleted by a **project-bound** MCP token is not deleted:
+`deleted_at` is set and the row stays, with its tag assignments and
+`knowledge_links` rows. List, search (the FTS queries filter
+`deleted_at IS NULL` before their `LIMIT`), get, update, link, tag, project
+counts and the Workbench all skip it; link lists hide a link whose other end
+is trashed. `services/trash/service.py` is the only code that reads trashed
+rows: `GET /api/trash`, restore (clears both columns), "Delete forever", and
+`purge_expired`, which the Agent Sessions sweeper runs hourly to delete rows
+trashed more than 30 days ago (`TRASH_RETENTION_DAYS`). A purge deletes the
+item's links and tag assignments with the row. Browser deletes and unbound
+tokens' deletes still delete at once.
+
+Backups (`services/settings/backup.py`) carry a trashed note's `deleted_at`
+and `deleted_by_token_id`, so it is still in the trash after a restore.
+Downgrading past 0014 deletes trashed rows (with their links and tags)
+before dropping the columns, and drops them with SQLite's native
+`ALTER TABLE ... DROP COLUMN` so the FTS triggers and rowids stay intact.
 
 ## Full-text search
 

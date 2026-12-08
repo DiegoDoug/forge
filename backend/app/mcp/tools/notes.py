@@ -60,7 +60,9 @@ def register(server: MCPServer) -> None:
             data = NoteCreateIn(**filtered_update_kwargs(title=title, content=content, color=color, project_id=project_id))
             note = await notes_service.create_note(session, data, source="mcp")
             out = NoteOut.model_validate(note)
-            await record_bound_event(session, scope, "note_created", ref_type="note", ref_id=out.id)
+            await record_bound_event(
+                session, scope, "note_created", ref_type="note", ref_id=out.id, ref_title=out.title or "Untitled"
+            )
             return out
 
     @server.tool(
@@ -101,14 +103,17 @@ def register(server: MCPServer) -> None:
             note = await notes_service.update_note(session, note_id, data)
             out = NoteOut.model_validate(note)
             if data.model_fields_set:  # an update that supplied nothing changed nothing
-                await record_bound_event(session, scope, "note_updated", ref_type="note", ref_id=out.id)
+                await record_bound_event(
+                    session, scope, "note_updated", ref_type="note", ref_id=out.id, ref_title=out.title or "Untitled"
+                )
             return out
 
     @server.tool(
         name="forge_delete_note",
         description=(
-            "Permanently delete a note - irreversible, there is no trash. "
-            "Requires confirm: true (a literal boolean, never inferred from "
+            "Delete a note. With a project-bound token the note goes to the "
+            "Forge trash, where the user can restore it for 30 days; with an "
+            "unbound token it is deleted permanently. Requires confirm: true (a literal boolean, never inferred from "
             "conversation) or the call fails validation and nothing is deleted. "
             "Prefer forge_update_note with archived: true if you just want to "
             "hide the note, not destroy it. With a project-bound token only notes "
@@ -146,7 +151,13 @@ def register(server: MCPServer) -> None:
             # something that was never confirmed to exist.
             existing = await notes_service.get_note(session, note_id)
             check_item_project(scope, existing.project_id, "Note not found")
-            await knowledge_service.purge_links_for(session, "note", note_id)
-            await notes_service.delete_note(session, note_id, source="mcp")
-            await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id)
+            title = existing.title or "Untitled"
+            if scope.project_id is not None:
+                # Bound tokens: to the trash, links and tags kept, so the
+                # user can restore it (services/trash).
+                await notes_service.trash_note(session, note_id, token_id=scope.token_id)
+            else:
+                await knowledge_service.purge_links_for(session, "note", note_id)
+                await notes_service.delete_note(session, note_id, source="mcp")
+            await record_bound_event(session, scope, "note_deleted", ref_type="note", ref_id=note_id, ref_title=title)
             return {"deleted": True, "id": note_id}

@@ -81,6 +81,17 @@ const FIXED_SUMMARY: Record<string, string> = {
   project_updated: "Updated the project's details",
 };
 
+// Note/document events name the item by its title at the time (recorded
+// since migration 0014); older events fall back to FIXED_SUMMARY.
+const TITLED_SUMMARY: Record<string, string> = {
+  note_created: "Created note",
+  note_updated: "Updated note",
+  note_deleted: "Deleted note",
+  document_created: "Created document",
+  document_updated: "Updated document",
+  document_deleted: "Deleted document",
+};
+
 function summary(event: AgentEvent): string {
   const target = [event.method, event.host].filter(Boolean).join(" ");
   switch (event.type) {
@@ -96,6 +107,9 @@ function summary(event: AgentEvent): string {
       return `${event.method ?? ""} ${event.host ?? ""}${event.path ?? ""} ${result}${took}`;
     }
     default:
+      if (event.ref_title && TITLED_SUMMARY[event.type]) {
+        return `${TITLED_SUMMARY[event.type]} \u201c${event.ref_title}\u201d`;
+      }
       return FIXED_SUMMARY[event.type] ?? target;
   }
 }
