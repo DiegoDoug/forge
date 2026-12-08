@@ -208,13 +208,18 @@ running in this session, or 16 across Forge), `[host_not_allowed]`,
 `[not_grantable]`, `[destination_blocked]` (the host resolved to a private
 address), `[upstream_timeout]`, `[upstream_error]`, `[response_too_large]`,
 `[response_unreadable]` (the request **was sent** and the host answered,
-but Forge couldn't decode the reply: an unknown or corrupt content encoding,
-or over 10 MiB once decompressed; the message gives the upstream HTTP status,
+but Forge couldn't read the reply: an unknown or corrupt content encoding, a
+body over 10 MiB raw or decompressed, or a timeout or broken connection
+after the status line arrived; the message gives the upstream HTTP status,
 so check whether a POST/PUT/DELETE took effect before repeating it; the
-session timeline shows the specific cause, such as `unsupported_encoding`), `[invalid_request]`, `[tool_not_allowed]`,
-`[bound_token_required]`, `[wrong_project]`, `[bound_cannot_archive]`,
-`[forbidden]` (missing scope; the message says which, and to ask the user
-for a token with it) and `[not_found]`.
+session timeline shows the status and the specific cause, such as
+`unsupported_encoding` or `timeout`), `[invalid_request]`,
+`[tool_not_allowed]`, `[bound_token_required]`, `[wrong_project]`,
+`[bound_cannot_archive]`, `[forbidden]` (missing scope; the message says
+which, and to ask the user for a token with it) and `[not_found]`. From
+`forge_http_call`, `[upstream_timeout]`, `[upstream_error]` and
+`[response_too_large]` mean no status line arrived, so Forge can't tell
+whether the request ran.
 Two kinds of failure carry no code: the
 MCP SDK's own argument validation (a wrong or missing argument type) and
 resource reads.

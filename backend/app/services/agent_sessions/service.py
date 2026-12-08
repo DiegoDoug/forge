@@ -139,11 +139,17 @@ class TooManyCallsError(AppError):
         )
 
 
-# Why Forge couldn't read a reply it did receive, by the scrubber's code.
+# Why Forge couldn't read a reply it did receive, by the scrubber's code...
 _UNREADABLE_REASONS = {
     "unsupported_encoding": "it uses a content encoding Forge can't decode",
     "response_too_large": "it is larger than 10 MiB once decompressed",
     "upstream_error": "its compressed body is corrupt",
+}
+# ...or by the transport's, when it failed after the status line arrived.
+_UNREAD_IN_TRANSIT_REASONS = {
+    "response_too_large": "it is larger than 10 MiB",
+    "upstream_timeout": "the body did not arrive in time",
+    "upstream_error": "the connection failed while it was being read",
 }
 
 
@@ -151,11 +157,13 @@ class ResponseUnreadableError(AppError):
     """The request went out and the host answered, but Forge could not decode
     the reply, so it can't scrub or return it. Says so, with the upstream
     status, so the agent doesn't blindly repeat a call that already took
-    effect. ``cause`` is the scrubber's own code (kept on the timeline). The
+    effect. ``cause`` is the scrubber's or (``in_transit``, the read failed
+    after the status line) the transport's own code, kept on the timeline. The
     message holds only Forge's fixed text and the status code."""
 
-    def __init__(self, upstream_status: int, cause: str) -> None:
-        reason = _UNREADABLE_REASONS.get(cause, "it could not be decoded")
+    def __init__(self, upstream_status: int, cause: str, *, in_transit: bool = False) -> None:
+        reasons = _UNREAD_IN_TRANSIT_REASONS if in_transit else _UNREADABLE_REASONS
+        reason = reasons.get(cause, "it could not be read")
         super().__init__(
             f"The request was sent and the host answered HTTP {upstream_status}, but Forge "
             f"could not read the response: {reason}. Check whether the request took effect "
@@ -1723,15 +1731,27 @@ async def _send_and_record(
     # Anything but a clean finish is recorded as a failure, never as "ok".
     outcome = "error"
     try:
-        raw = await _http.send(
-            method=method,
-            url=url,
-            expected_host=plan.host,
-            auth=plan.auth,
-            secret_value=plan.secret_value,
-            headers=headers,
-            content=body.encode("utf-8") if body is not None else None,
-        )
+        sent_status: int | None = None
+        try:
+            raw = await _http.send(
+                method=method,
+                url=url,
+                expected_host=plan.host,
+                auth=plan.auth,
+                secret_value=plan.secret_value,
+                headers=headers,
+                content=body.encode("utf-8") if body is not None else None,
+            )
+        except AppError as exc:
+            sent_status = getattr(exc, "upstream_status", None)
+            if sent_status is None:
+                raise
+            transit_cause = exc.code
+        if sent_status is not None:
+            # The host answered before the read failed: the request ran.
+            # Raised outside the except block, like the scrub case below.
+            status_code = sent_status
+            raise ResponseUnreadableError(sent_status, transit_cause, in_transit=True)
         path, status_code, duration_ms = raw.path, raw.status_code, raw.duration_ms
         unreadable: str | None = None
         try:
@@ -1746,7 +1766,9 @@ async def _send_and_record(
             raise ResponseUnreadableError(raw.status_code, unreadable)
         outcome = "ok"
     except ResponseUnreadableError as exc:
-        outcome = exc.cause  # the timeline keeps the specific reason
+        # The timeline keeps the specific reason (a timeout reads "timeout",
+        # as for any other call).
+        outcome = "timeout" if exc.cause == "upstream_timeout" else exc.cause
         raise
     except AppError as exc:
         outcome = "timeout" if exc.code == "upstream_timeout" else exc.code

@@ -416,6 +416,66 @@ async def test_an_unreadable_reply_tells_the_agent_the_request_was_sent(
     assert (event.outcome, event.status_code) == (cause, 201)
 
 
+async def _status_then_stall(writer):
+    writer.write(b"HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\npartial")
+    await writer.drain()
+    await asyncio.sleep(30)
+
+
+async def _status_then_11_mib(writer):
+    writer.write(b"HTTP/1.1 201 Created\r\nConnection: close\r\n\r\n")
+    for _ in range(11):
+        writer.write(b"x" * (1024 * 1024))
+        await writer.drain()
+
+
+async def _declared_11_mib(writer):
+    writer.write(b"HTTP/1.1 201 Created\r\nContent-Length: " + str(11 * 1024 * 1024).encode() + b"\r\n\r\n")
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "cause", "outcome"),
+    [
+        (_status_then_stall, 202, "upstream_timeout", "timeout"),
+        (_status_then_11_mib, 201, "response_too_large", "response_too_large"),
+        (_declared_11_mib, 201, "response_too_large", "response_too_large"),
+    ],
+    ids=["timeout-mid-body", "over-10-mib-streaming", "declared-over-10-mib"],
+)
+async def test_a_transport_failure_after_the_status_line_says_sent(
+    sm, start_twin, route_to, reply, status, cause, outcome
+):  # noqa: F811
+    """The status line arrived, so the request ran upstream: the agent hears
+    it was sent and the status, and the timeline records the status."""
+    twin = await start_twin(reply=reply)
+    route_to(twin, total_timeout=1.0)
+    token_id, secret_id, _ = await _granted(sm)
+    with pytest.raises(broker.ResponseUnreadableError) as caught:
+        await _call(sm, token_id, secret_id)
+    error = caught.value
+    assert error.code == "response_unreadable"
+    assert "was sent" in error.message and f"HTTP {status}" in error.message
+    assert SECRET not in error.message and QUERY not in error.message
+    assert error.details == {"sent": True, "upstream_status": status, "cause": cause}
+    assert error.__cause__ is None and error.__context__ is None
+    [event] = await _events(sm)
+    assert (event.outcome, event.status_code) == (outcome, status)
+
+
+async def test_a_timeout_before_the_status_line_stays_a_plain_timeout(sm, start_twin, route_to):  # noqa: F811
+    """No status line: Forge can't tell whether it ran, so no "sent" claim."""
+
+    async def hang(writer):
+        await asyncio.sleep(30)
+
+    twin = await start_twin(reply=hang)
+    route_to(twin, total_timeout=0.5)
+    token_id, secret_id, _ = await _granted(sm)
+    with pytest.raises(_http.UpstreamTimeoutError) as caught:
+        await _call(sm, token_id, secret_id)
+    assert not isinstance(caught.value, broker.ResponseUnreadableError)
+
+
 # ----------------------------------------------- concurrent call limit ------
 
 

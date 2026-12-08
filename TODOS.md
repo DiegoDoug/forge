@@ -86,19 +86,12 @@
 **Priority:** P3
 **Depends on:** None
 
+## Completed
+
 ### Say "sent" for transport failures after the response started
 
-**What:** When the raw body passes 10 MiB while streaming (`response_too_large` from `_http._read_capped`) or the total timeout fires after the status line arrived, the request was also sent; report it like `response_unreadable` (with the status where known) and record the status on the timeline.
-
-**Why:** The agent may retry a POST that already took effect; today the timeline shows no status for these and the agent sees only the code.
-
-**Context:** Follow-up from "Tell the agent when a call was sent but its response couldn't be read" (2026-12-08), which covered only failures after the full body was read. `backend/app/services/agent_sessions/_http.py` (`_exchange`, `send`) and `service._send_and_record`.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
-## Completed
+The transport now notes the status when the host had already answered with a status line before a failure (a raw body over 10 MiB, declared or while streaming; the total timeout; a broken connection while reading the body). The broker turns those into `[response_unreadable]` with the upstream status, like a reply it could not decode, and records the status on the timeline with the cause (`response_too_large`, `timeout`, `upstream_error`). A failure before any status line is unchanged (`[upstream_timeout]` etc.), since Forge cannot tell whether the request ran. Decision: `_http.send` keeps raising its own errors (with `upstream_status` attached) so the transport contract and its tests are unchanged; the broker does the conversion. docs/MCP_Usage.md and the tool description updated.
+**Completed:** 2026-12-08 (branch claude/eloquent-euler-khs3ta)
 
 ### Cheaper idle work in the agent sweeper and call path
 

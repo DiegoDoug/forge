@@ -484,6 +484,7 @@ async def _exchange(
     ssl_context: ssl.SSLContext,
     connect_timeout: float,
     total_timeout: float,
+    received_status: list[int],
 ) -> tuple[int, tuple[tuple[str, str], ...], bytes]:
     transport = _PinnedTransport(
         ssl_context=ssl_context,
@@ -502,6 +503,8 @@ async def _exchange(
             content=content,
         )
         response = await client.send(request, stream=True)
+        # The status line is in: the request reached the host and ran.
+        received_status.append(response.status_code)
         try:
             body = await _read_capped(response)
         finally:
@@ -538,7 +541,10 @@ async def send(
     Raises only ``InvalidRequestError`` (URL, method, body or agent headers),
     ``HostNotAllowedError``, ``SecretNotSendableError``,
     ``DestinationBlockedError``, ``UpstreamTimeoutError``,
-    ``ResponseTooLargeError`` or ``UpstreamError``.
+    ``ResponseTooLargeError`` or ``UpstreamError``. A failure once the
+    network part started carries ``upstream_status``: the status the host
+    answered with if it came after the status line (so the request ran),
+    else None. Errors raised before that (URL, headers) don't have it.
     """
     if not isinstance(method, str) or not _TOKEN.fullmatch(method):
         raise InvalidRequestError("The method is not a valid HTTP method")
@@ -548,6 +554,7 @@ async def send(
     built_headers = request_headers(target.host, headers, auth, secret_value)
 
     failure: AppError | None = None
+    received_status: list[int] = []
     in_call = _IN_BROKER_CALL.set(True)
     started = time.monotonic()
     try:
@@ -563,6 +570,7 @@ async def send(
                 ssl_context=ssl_context or _default_ssl_context(),
                 connect_timeout=connect_timeout,
                 total_timeout=total_timeout,
+                received_status=received_status,
             )
     except AppError as exc:  # ours: messages are already safe
         failure = exc
@@ -573,6 +581,10 @@ async def send(
     finally:
         _IN_BROKER_CALL.reset(in_call)
     if failure is not None:
+        # Set when the host had already answered with a status line (a body
+        # over 10 MiB, a timeout or a broken connection while reading it):
+        # the request ran, and the broker tells the agent so.
+        failure.upstream_status = received_status[0] if received_status else None
         # Raised outside the except block and stripped, so neither
         # __context__, __cause__ nor the traceback leads back to a library
         # exception whose text may quote a header value.
