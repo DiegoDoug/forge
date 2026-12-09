@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import secrets as pysecrets
 from datetime import datetime, timedelta, timezone
 
@@ -87,7 +88,16 @@ def aes_decrypt(ciphertext_b64: str, nonce_b64: str, salt_b64: str, passphrase: 
 # --- JWT -----------------------------------------------------------------
 
 
+# JWS compact serialization: three unpadded base64url segments (RFC 7515
+# section 2). Checked here so a PyJWT release that starts tolerating padding
+# (2.15.1 accepts "e30=") cannot make the server disagree with the browser's
+# parser in frontend/lib/detect/parsers.ts.
+_JWT_SEGMENTS = re.compile(r"[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*")
+
+
 def jwt_decode_unverified(token: str) -> dict:
+    if not _JWT_SEGMENTS.fullmatch(token):
+        raise AppError("Invalid JWT: expected three unpadded base64url segments")
     try:
         header = pyjwt.get_unverified_header(token)
         payload = pyjwt.decode(token, options={"verify_signature": False})
