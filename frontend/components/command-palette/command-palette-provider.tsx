@@ -149,7 +149,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
           <CommandEmpty>No results found.</CommandEmpty>
 
           {gate.gated ? (
-            <CommandGroup heading="Pasted">
+            <CommandGroup forceMount heading="Pasted">
               <CommandItem forceMount value="inspect-on-home" onSelect={inspectOnHome}>
                 <ScanSearch className="h-4 w-4" />
                 <span>Inspect on Home</span>

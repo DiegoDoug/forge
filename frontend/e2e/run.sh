@@ -77,3 +77,4 @@ fi
 
 cd "$FRONTEND_DIR"
 node e2e/agent-sessions.e2e.mjs || { echo "logs: $LOGS" >&2; exit 1; }
+node e2e/front-door.e2e.mjs || { echo "logs: $LOGS" >&2; exit 1; }

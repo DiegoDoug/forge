@@ -74,14 +74,15 @@ export function NavLinks({
         <div className="flex flex-col gap-0.5">{items.map(renderItem)}</div>
       </nav>
 
-      <div
+      <nav
+        aria-label="Utility"
         className={cn(
           "border-t px-3 py-2",
           variant === "rail" ? "border-sidebar-border" : "border-border",
         )}
       >
         {utilityItems.map(renderItem)}
-      </div>
+      </nav>
     </>
   );
 }

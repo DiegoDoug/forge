@@ -20,16 +20,15 @@ import tempfile
 import time
 from pathlib import Path
 
-os.environ["FORGE_DATA_DIR"] = tempfile.mkdtemp(prefix="forge-log-hygiene-test-")
+import httpx
+import pytest
+from sqlalchemy import text
+from starlette.testclient import TestClient
 
-import httpx  # noqa: E402
-import pytest  # noqa: E402
-from sqlalchemy import text  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
-
-from app.core.errors import _without_query_input  # noqa: E402
-from app.core.log_filters import StripQueryFilter, strip_query  # noqa: E402
-from app.main import app  # noqa: E402
+from app.core.config import get_settings
+from app.core.errors import _without_query_input
+from app.core.log_filters import StripQueryFilter, strip_query
+from app.database.session import get_engine, get_sessionmaker
 
 BACKEND = Path(__file__).resolve().parents[1]
 REPO = BACKEND.parent
@@ -166,9 +165,26 @@ def test_nginx_logs_paths_only():
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app, raise_server_exceptions=False) as c:
-        assert c.post("/api/setup", json={"master_password": "correct horse battery staple"}).status_code == 200
-        yield c
+    # Its own data dir and a fresh app, with the process-wide settings and
+    # engine caches cleared before and after, so this module's /api/setup
+    # never leaks into another module's database.
+    from app.main import create_app
+
+    previous = os.environ.get("FORGE_DATA_DIR")
+    for cache in (get_settings, get_engine, get_sessionmaker):
+        cache.cache_clear()
+    os.environ["FORGE_DATA_DIR"] = tempfile.mkdtemp(prefix="forge-log-hygiene-test-")
+    try:
+        with TestClient(create_app(), raise_server_exceptions=False) as c:
+            assert c.post("/api/setup", json={"master_password": "correct horse battery staple"}).status_code == 200
+            yield c
+    finally:
+        if previous is None:
+            os.environ.pop("FORGE_DATA_DIR", None)
+        else:
+            os.environ["FORGE_DATA_DIR"] = previous
+        for cache in (get_settings, get_engine, get_sessionmaker):
+            cache.cache_clear()
 
 
 def test_query_validation_error_does_not_echo_the_value(client):

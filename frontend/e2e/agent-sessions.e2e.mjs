@@ -411,8 +411,8 @@ test("a note deleted in the browser waits in the Trash: restore it, then delete 
   await deleteFromBoard();
   assert.ok(!(await api("GET", "/api/notes")).some((n) => n.id === note.id), "a trashed note isn't listed");
 
-  // Library -> Trash, from the sidebar.
-  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Trash" }).click();
+  // Trash, from the sidebar's utility links.
+  await page.getByRole("navigation", { name: "Utility" }).getByRole("link", { name: "Trash" }).click();
   await page.waitForURL(/\/trash/);
   const row = page.locator(`#trash-note-${note.id}`);
   await row.getByText(title).waitFor();
