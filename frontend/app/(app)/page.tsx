@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { PageHeader } from "@/components/page-header";
 import { DetectedPanel, type SaveSecretState } from "@/features/home/detected-panel";
+import { decideCopy } from "@/lib/copy-guard";
 import { PinnedTools } from "@/features/home/pinned-tools";
 import { RecentNotes } from "@/features/home/recent-notes";
 import { RecentTools } from "@/features/home/recent-tools";
@@ -87,6 +88,20 @@ export default function HomePage() {
   const recognised = candidates.filter((c) => c.kind !== "text");
   const shown: Candidate | undefined = recognised[chosen] ?? recognised[0] ?? candidates.find((c) => c.kind === "text");
   const alternates = recognised.filter((c) => c !== shown).slice(0, MAX_ALTERNATES);
+  // Which masked fields the user revealed, for the answer now shown; a new
+  // input or another candidate starts masked again.
+  const revealKey = shown ? `${shown.kind}\u0000${shown.label}\u0000${detectInput}` : "";
+  const [revealState, setRevealState] = useState<{ key: string; labels: string[] }>({ key: "", labels: [] });
+  const revealed = revealState.key === revealKey ? revealState.labels : [];
+  function toggleReveal(label: string, show?: boolean) {
+    setRevealState((state) => {
+      const current = state.key === revealKey ? state.labels : [];
+      const isShown = current.includes(label);
+      const next = show ?? !isShown;
+      if (next === isShown) return { key: revealKey, labels: current };
+      return { key: revealKey, labels: next ? [...current, label] : current.filter((l) => l !== label) };
+    });
+  }
   const toolMatches: RegistryEntry[] =
     input.trim() && !gate.gated ? searchRegistry(input.trim()).slice(0, MAX_TOOL_MATCHES) : [];
   const active = input.trim().length > 0;
@@ -126,10 +141,15 @@ export default function HomePage() {
 
   async function copy(field: string) {
     if (!shown) return;
-    let value: string;
-    if (field === "__input") value = input;
-    else if (field === "__keys") value = shown.fields.map((f) => f.label).join("\n");
-    else value = shown.fields.find((f) => f.label === field)?.value ?? "";
+    const decision = decideCopy(shown.fields, field, input, revealed);
+    if (decision.kind === "none") return;
+    if (decision.kind === "reveal") {
+      // A masked field is copied only after Reveal: show it, then copy on the next press.
+      toggleReveal(decision.label, true);
+      toast.info(`Revealed ${decision.label}: press Copy again to copy it.`);
+      return;
+    }
+    const value = decision.value;
     try {
       await copyText(value);
       toast.success("Copied");
@@ -310,6 +330,8 @@ export default function HomePage() {
               <div className={cn("rounded-lg", activeRow === 0 && "ring-2 ring-ring/40")}>
                 <DetectedPanel
                   candidate={shown}
+                  revealed={revealed}
+                  onToggleReveal={(label) => toggleReveal(label)}
                   truncated={result?.truncated ?? false}
                   busy={saveNote.isPending || createSecret.isPending}
                   onAction={run}

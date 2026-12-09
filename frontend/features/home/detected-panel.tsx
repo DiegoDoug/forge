@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { Eye, Loader2 } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -15,8 +14,7 @@ import { cn } from "@/lib/utils";
  * placeholder renders instead (not CSS-hidden text), so DOM snapshots and
  * accessibility trees never hold it.
  */
-function FieldRow({ field }: { field: AnswerField }) {
-  const [revealed, setRevealed] = useState(false);
+function FieldRow({ field, revealed, onToggleReveal }: { field: AnswerField; revealed: boolean; onToggleReveal: () => void }) {
   const hidden = field.sensitive && !revealed;
   return (
     <div className={cn("grid gap-x-3 gap-y-1", field.block ? "grid-cols-1" : "grid-cols-[8rem_1fr] items-start")}>
@@ -37,7 +35,7 @@ function FieldRow({ field }: { field: AnswerField }) {
         {field.sensitive ? (
           <button
             type="button"
-            onClick={() => setRevealed((r) => !r)}
+            onClick={onToggleReveal}
             className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
             <Eye className="h-3 w-3" aria-hidden />
@@ -58,6 +56,8 @@ export interface SaveSecretState {
 
 export function DetectedPanel({
   candidate,
+  revealed,
+  onToggleReveal,
   truncated,
   busy,
   onAction,
@@ -67,6 +67,9 @@ export function DetectedPanel({
   onSaveSecretCancel,
 }: {
   candidate: Candidate;
+  /** Labels of the masked fields the user revealed (owned by Home, so Copy can check it). */
+  revealed: readonly string[];
+  onToggleReveal: (label: string) => void;
   truncated: boolean;
   /** An action is running (a save): buttons are disabled. */
   busy: boolean;
@@ -95,7 +98,12 @@ export function DetectedPanel({
       ) : (
         <div className="flex max-h-80 flex-col gap-2 overflow-auto rounded-md bg-muted/40 p-3">
           {candidate.fields.map((field) => (
-            <FieldRow key={field.label} field={field} />
+            <FieldRow
+              key={field.label}
+              field={field}
+              revealed={revealed.includes(field.label)}
+              onToggleReveal={() => onToggleReveal(field.label)}
+            />
           ))}
           {truncated ? <p className="data-meta">Input is over 200 KB; open in a tool to see everything.</p> : null}
         </div>

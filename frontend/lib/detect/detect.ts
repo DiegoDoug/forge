@@ -340,7 +340,8 @@ function decodedLooksSecret(value: string): boolean {
   const text = value.trim();
   if (!text) return false;
   if (/^[^\s:@/]{1,128}:\S+$/.test(text) && !/^\d{1,2}:\d{2}/.test(text)) return true;
-  if (/^[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]*@/i.test(text)) return true;
+  // The user part excludes ':' so a long ':' run without '@' stays linear.
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]*@/i.test(text)) return true;
   if (text.includes("-----BEGIN ") || isHighEntropyToken(text)) return true;
   return envCandidate(text)?.sensitive === true;
 }

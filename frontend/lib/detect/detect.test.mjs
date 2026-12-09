@@ -192,6 +192,9 @@ test("hostile inputs finish within the time budget", () => {
     "* ".repeat(MAX_DETECT_CHARS / 2),
     "1".repeat(MAX_DETECT_CHARS),
     "{".repeat(MAX_DETECT_CHARS),
+    // URL-encoded, decodes to "a://" plus a run of ':' with no '@': the
+    // credential-URL check in decodedLooksSecret once went quadratic on it.
+    `a%3A%2F%2F${":".repeat(MAX_DETECT_CHARS - 20)}%20x`,
   ];
   for (const input of hostile) {
     const start = performance.now();
