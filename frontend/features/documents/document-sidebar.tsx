@@ -33,7 +33,7 @@ export function DocumentSidebar({
   onRetry: () => void;
   selectedId: string | null;
   query: string;
-  onQueryChange: (q: string) => void;
+  onQueryChange: (q: string, gated: boolean) => void;
   projectId: string | null;
   onProjectChange: (id: string | null) => void;
   onSelect: (id: string) => void;
@@ -48,7 +48,7 @@ export function DocumentSidebar({
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex flex-col gap-2 border-b border-border pb-3">
         <div className="flex items-center gap-2">
-          <SearchField value={query} onChange={onQueryChange} placeholder="Search documents…" className="flex-1" />
+          <SearchField gate value={query} onChange={onQueryChange} placeholder="Search documents…" className="flex-1" />
           <Button size="icon-sm" title="New document" onClick={onNew}>
             <Plus className="h-4 w-4" />
           </Button>

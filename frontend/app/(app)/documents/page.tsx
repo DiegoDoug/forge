@@ -29,6 +29,8 @@ export default function DocumentsPage() {
   const selectedId = searchParams.get("open");
 
   const [query, setQuery] = useState("");
+  // Pasted text never leaves the page as a search (M1 paste gate).
+  const [queryGated, setQueryGated] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(() => searchParams.get("project_id"));
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -39,7 +41,7 @@ export default function DocumentsPage() {
   const loadedFor = useRef<string | null>(null);
 
   const listQuery = useDocuments(projectId ?? undefined);
-  const searchQuery = useDocumentSearch(query);
+  const searchQuery = useDocumentSearch(queryGated ? "" : query);
   const documentQuery = useDocument(selectedId);
   const { create, update, remove } = useDocumentMutations();
   // Document/DocumentOut carries no `tags` field (untouched by this phase,
@@ -48,7 +50,7 @@ export default function DocumentsPage() {
   // instead, capped to its first 100 most-recently-updated documents.
   const hubDocumentsQuery = useKnowledgeList({ type: "document" });
 
-  const isSearching = query.trim().length > 0;
+  const isSearching = query.trim().length > 0 && !queryGated;
   const documents = isSearching ? (searchQuery.data ?? []) : (listQuery.data ?? []);
   const listIsLoading = isSearching ? searchQuery.isLoading : listQuery.isLoading;
   const listIsError = isSearching ? searchQuery.isError : listQuery.isError;
@@ -135,7 +137,10 @@ export default function DocumentsPage() {
             onRetry={retryList}
             selectedId={selectedId}
             query={query}
-            onQueryChange={setQuery}
+            onQueryChange={(value, gated) => {
+              setQuery(value);
+              setQueryGated(gated);
+            }}
             projectId={projectId}
             onProjectChange={setProjectId}
             onSelect={selectDocument}

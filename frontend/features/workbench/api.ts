@@ -103,12 +103,3 @@ export function useUpdateLayoutMutation() {
     onSettled: () => qc.invalidateQueries({ queryKey: WORKBENCH_KEY }),
   });
 }
-
-export function useResetLayoutMutation() {
-  const qc = useQueryClient();
-
-  return useMutation({
-    mutationFn: workbenchApi.resetLayout,
-    onSuccess: () => qc.invalidateQueries({ queryKey: WORKBENCH_KEY }),
-  });
-}

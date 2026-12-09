@@ -2,17 +2,17 @@
 
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { iconFor } from "@/features/tools/tool-icons";
+import { ApiError } from "@/lib/api-client";
+import { getEntry } from "@/lib/tool-registry";
 import { useUpdateLayoutMutation, useWorkbenchQuery } from "../api";
-import { getToolMetadataMap } from "../tool-metadata";
 
 export function PinPickerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { data, isLoading } = useWorkbenchQuery();
   const updateLayout = useUpdateLayoutMutation();
-  const metadataMap = getToolMetadataMap();
 
   const pinnedKeys = new Set((data?.layout.pinned_tools ?? []).map((t) => t.key));
 
@@ -23,7 +23,14 @@ export function PinPickerDialog({ open, onOpenChange }: { open: boolean; onOpenC
       : [...data.layout.pinned_tools.map((t) => t.key), key];
     updateLayout.mutate(
       { panels: data.layout.panels, pinned_tools: nextKeys },
-      { onError: () => toast.error("Couldn't update pinned tools. Try again.") },
+      {
+        onError: (error) =>
+          toast.error(
+            error instanceof ApiError && error.status === 422
+              ? "Pins changed in this version; reload to continue."
+              : "Couldn't update pinned tools. Try again.",
+          ),
+      },
     );
   }
 
@@ -31,31 +38,29 @@ export function PinPickerDialog({ open, onOpenChange }: { open: boolean; onOpenC
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Manage pinned tools</DialogTitle>
-          <DialogDescription>Choose which tools appear in your Pinned Tools panel.</DialogDescription>
+          <DialogTitle>Edit pins</DialogTitle>
+          <DialogDescription>Choose what Home shows under Pinned tools. Reorder on Home by dragging.</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-96 flex-col gap-1 overflow-y-auto">
           {isLoading || !data
             ? Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-10 w-full" />)
-            : data.layout.tool_catalog.map((entry) => {
-                const meta = metadataMap[entry.key];
-                if (!meta) return null;
-                const Icon = meta.icon;
-                const pinned = pinnedKeys.has(entry.key);
+            : data.layout.tool_catalog.map((catalogEntry) => {
+                // A key this frontend doesn't know (a newer server) is skipped, not shown blank.
+                const entry = getEntry(catalogEntry.key);
+                if (!entry) return null;
+                const Icon = iconFor(entry.id);
+                const pinned = pinnedKeys.has(entry.id);
                 return (
-                  <div key={entry.key} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-accent/40">
-                    <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <div key={entry.id} className="flex min-h-10 items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-muted">
+                    <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate text-sm font-medium">{meta.title}</p>
-                        {!entry.available && <Badge variant="secondary">Coming soon</Badge>}
-                      </div>
-                      <p className="truncate text-xs text-muted-foreground">{meta.description}</p>
+                      <p className="data-primary truncate">{entry.title}</p>
+                      <p className="data-meta truncate">{entry.description}</p>
                     </div>
                     <Switch
                       checked={pinned}
-                      onCheckedChange={() => togglePin(entry.key)}
-                      aria-label={`${pinned ? "Unpin" : "Pin"} ${meta.title}`}
+                      onCheckedChange={() => togglePin(entry.id)}
+                      aria-label={`${pinned ? "Unpin" : "Pin"} ${entry.title}`}
                     />
                   </div>
                 );

@@ -85,9 +85,16 @@ async def test_update_layout_rejects_unknown_pinned_tool(db_session):
     assert exc_info.value.status_code == 422
 
 
-async def test_update_layout_accepts_an_unavailable_pinned_tool(db_session):
-    layout = await workbench_service.update_layout(db_session, panels=[], pinned_tools=["prompt_studio"])
-    assert json.loads(layout.pinned_tools) == ["prompt_studio"]
+async def test_update_layout_maps_legacy_pins_and_drops_retired_ones(db_session):
+    # An older open tab still sends M1's retired keys: they are mapped
+    # (Converter / Developer Toolkit -> the Tools page) or dropped (Search,
+    # Prompt Studio, Model Playground), and duplicates collapse, in order.
+    layout = await workbench_service.update_layout(
+        db_session,
+        panels=[],
+        pinned_tools=["converters", "jwt", "prompt_studio", "developer_toolkit", "search", "secrets"],
+    )
+    assert json.loads(layout.pinned_tools) == ["tools", "jwt", "secrets"]
 
 
 async def test_reset_layout_restores_the_default_layout(db_session):
@@ -100,11 +107,7 @@ async def test_reset_layout_restores_the_default_layout(db_session):
     # panel set, per ADR-0005.
     assert len(json.loads(layout.panels)) == 6
     assert json.loads(layout.pinned_tools) == workbench_service.DEFAULT_PINNED_TOOLS
-    # 5, not 6: Universal Converter (Phase 04) Milestone 5 retired the dead
-    # "ingest" key and the now-redundant "universal_converter" placeholder,
-    # both folded into the existing "converters" key — see workbench.py's
-    # DEFAULT_PINNED_TOOLS comment.
-    assert len(json.loads(layout.pinned_tools)) == 5
+    assert json.loads(layout.pinned_tools) == ["secrets", "notes", "jwt", "json", "base64"]
 
 
 async def test_get_workbench_matches_dashboard_shape_minus_recent_secrets(db_session):
@@ -170,13 +173,14 @@ def test_setup_then_get_workbench_returns_full_shape(client):
 def test_put_layout_valid_payload_is_reflected_on_get(client):
     put_response = client.put(
         "/api/workbench/layout",
-        json={"panels": [{"type": "recent_notes", "visible": False}], "pinned_tools": ["secrets", "search"]},
+        json={"panels": [{"type": "recent_notes", "visible": False}], "pinned_tools": ["secrets", "cron"]},
     )
     assert put_response.status_code == 200
     assert put_response.json()["panels"] == [{"type": "recent_notes", "visible": False}]
 
     get_response = client.get("/api/workbench")
     assert get_response.json()["layout"]["panels"] == [{"type": "recent_notes", "visible": False}]
+    assert [p["key"] for p in get_response.json()["layout"]["pinned_tools"]] == ["secrets", "cron"]
 
 
 def test_put_layout_rejects_unknown_pinned_tool(client):
@@ -224,10 +228,28 @@ def test_serialize_layout_skips_pins_for_retired_tool_keys():
 
     serialized = workbench_service.serialize_layout(layout)
 
-    assert [p["key"] for p in serialized["pinned_tools"]] == ["notes", "secrets"]
-    # The surviving pins keep their real availability, and the retired keys
-    # don't reappear in the catalog either.
+    # Since M1 the old Developer Toolkit keys map to the Tools page (once).
+    assert [p["key"] for p in serialized["pinned_tools"]] == ["notes", "tools", "secrets"]
     assert all(p["available"] for p in serialized["pinned_tools"])
     catalog_keys = {entry["key"] for entry in serialized["tool_catalog"]}
-    assert catalog_keys.isdisjoint({"generators", "crypto", "utilities"})
-    assert "developer_toolkit" in catalog_keys
+    assert catalog_keys.isdisjoint({"generators", "crypto", "utilities", "developer_toolkit", "converters"})
+
+
+def test_serialize_layout_maps_a_pre_m1_default_layout():
+    # The default every install had before M1, as stored.
+    layout = WorkbenchLayout(
+        id=1,
+        panels="[]",
+        pinned_tools=json.dumps(["converters", "notes", "prompt_studio", "secrets", "search", "not_a_real_tool"]),
+    )
+    serialized = workbench_service.serialize_layout(layout)
+    assert [p["key"] for p in serialized["pinned_tools"]] == ["tools", "notes", "secrets"]
+
+
+def test_catalog_is_the_section_pins_plus_every_tool():
+    keys = [entry["key"] for entry in workbench_service.serialize_layout(
+        WorkbenchLayout(id=1, panels="[]", pinned_tools="[]")
+    )["tool_catalog"]]
+    assert keys[:4] == ["secrets", "notes", "documents", "tools"]
+    assert len(keys) == 4 + 30
+    assert set(workbench_service.DEFAULT_PINNED_TOOLS) <= set(keys)

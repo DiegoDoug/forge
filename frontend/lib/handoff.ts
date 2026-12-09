@@ -9,6 +9,9 @@
 
 export const HANDOFF_TTL_MS = 60_000;
 
+/** The palette overlay hands pasted input to Home under this ID. */
+export const HOME_HANDOFF = "home";
+
 interface Handoff {
   toolId: string;
   value: string;

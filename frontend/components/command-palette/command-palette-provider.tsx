@@ -1,9 +1,9 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
-import { FileText, KeyRound, Lock, SearchIcon, StickyNote } from "lucide-react";
+import { FileText, KeyRound, Lock, ScanSearch, SearchIcon, StickyNote } from "lucide-react";
 
 import {
   CommandDialog,
@@ -18,6 +18,11 @@ import {
 import { NAV_ITEMS } from "@/lib/nav-registry";
 import { authApi } from "@/features/auth/api";
 import { searchApi } from "@/features/search/api";
+import { usePasteGate } from "@/features/home/use-paste-gate";
+import { iconFor } from "@/features/tools/tool-icons";
+import { HOME_HANDOFF, setHandoff } from "@/lib/handoff";
+import { onSessionEnded } from "@/lib/session-end";
+import { TOOL_ENTRIES, toolHref } from "@/lib/tool-registry";
 
 interface CommandPaletteContextValue {
   openPalette: () => void;
@@ -35,6 +40,15 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const router = useRouter();
+  const pathname = usePathname();
+  const queryClient = useQueryClient();
+  // Pasted text never leaves this tab as a search (M1 paste gate).
+  const gate = usePasteGate(query);
+
+  function changeQuery(next: string) {
+    gate.track(next);
+    setQuery(next);
+  }
 
   // ⌘K/Ctrl+K toggles the palette from anywhere, unchanged. While the
   // palette is open, ⌘/Ctrl + one of the eight NAV_ITEMS[].shortcut letters
@@ -50,7 +64,14 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
       if (!open) {
         if (key === "k") {
           e.preventDefault();
-          setOpen(true);
+          // Home's box is the palette there: focus it instead of opening the overlay.
+          const homeBox = pathname === "/" ? document.getElementById("home-box") : null;
+          if (homeBox instanceof HTMLTextAreaElement) {
+            homeBox.focus();
+            homeBox.select();
+          } else {
+            setOpen(true);
+          }
         }
         return;
       }
@@ -78,13 +99,14 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, router]);
+  }, [open, router, pathname]);
 
   const results = useQuery({
     queryKey: ["command-search", query],
     queryFn: () => searchApi.search(query),
-    enabled: open && query.trim().length > 1,
+    enabled: open && query.trim().length > 1 && !gate.gated,
   });
+  const searching = query.trim().length > 1 && !gate.gated;
 
   function go(href: string) {
     setOpen(false);
@@ -96,15 +118,44 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     setOpen(false);
     await authApi.lock();
     router.replace("/unlock");
+    onSessionEnded(queryClient);
+  }
+
+  function inspectOnHome() {
+    // In memory only, like a tool hand-off; Home reads it once.
+    setHandoff(HOME_HANDOFF, query);
+    setOpen(false);
+    setQuery("");
+    router.push("/");
   }
 
   return (
     <CommandPaletteContext.Provider value={{ openPalette: () => setOpen(true) }}>
       {children}
       <CommandDialog open={open} onOpenChange={setOpen} title="Command palette" description="Search Forge">
-        <CommandInput placeholder="Search tools, secrets, notes, documents…" value={query} onValueChange={setQuery} />
+        <CommandInput
+          ref={gate.ref}
+          placeholder="Search tools, secrets, notes, documents…"
+          value={query}
+          onValueChange={changeQuery}
+        />
+        {gate.gated ? (
+          <p className="data-meta flex items-center gap-1 border-b border-border px-3 py-1.5">
+            <Lock className="h-3 w-3" aria-hidden />
+            Pasted input stays local · Clear to search
+          </p>
+        ) : null}
         <CommandList>
           <CommandEmpty>No results found.</CommandEmpty>
+
+          {gate.gated ? (
+            <CommandGroup heading="Pasted">
+              <CommandItem forceMount value="inspect-on-home" onSelect={inspectOnHome}>
+                <ScanSearch className="h-4 w-4" />
+                <span>Inspect on Home</span>
+              </CommandItem>
+            </CommandGroup>
+          ) : null}
 
           <CommandGroup heading="Navigate">
             {NAV_ITEMS.map((item) => (
@@ -116,7 +167,23 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
             ))}
           </CommandGroup>
 
-          {query.trim().length > 1 ? (
+          <CommandGroup heading="Tools">
+            {TOOL_ENTRIES.map((tool) => {
+              const Icon = iconFor(tool.id);
+              return (
+                <CommandItem
+                  key={tool.id}
+                  value={`tool-${tool.id} ${tool.title} ${tool.description} ${tool.keywords.join(" ")}`}
+                  onSelect={() => go(toolHref(tool.id))}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{tool.title}</span>
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+
+          {searching ? (
             <>
               <CommandSeparator />
               <CommandGroup heading="Search">
@@ -131,7 +198,8 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
             </>
           ) : null}
 
-          {results.data &&
+          {searching &&
+          results.data &&
           (results.data.secrets.length > 0 || results.data.notes.length > 0 || results.data.documents.length > 0) ? (
             <>
               <CommandSeparator />

@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import { Tag as TagIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +26,8 @@ export function KnowledgeFilterBar({
   const tagsQuery = useKnowledgeTags();
   const tags = tagsQuery.data ?? [];
   const selectedTagIds = filters.tagIds ?? [];
+  // The field's own text: it differs from filters.q while the paste gate holds.
+  const [text, setText] = useState(filters.q ?? "");
 
   function toggleTag(tagId: string) {
     const next = selectedTagIds.includes(tagId)
@@ -35,8 +39,13 @@ export function KnowledgeFilterBar({
   return (
     <Toolbar>
       <SearchField
-        value={filters.q ?? ""}
-        onChange={(q) => onChange({ ...filters, q: q || undefined })}
+        gate
+        value={text}
+        onChange={(q, gated) => {
+          setText(q);
+          // Pasted text stays in the field and never reaches the server.
+          onChange({ ...filters, q: gated ? undefined : q || undefined });
+        }}
         placeholder="Filter by keyword…"
         className="max-w-xs flex-1"
       />

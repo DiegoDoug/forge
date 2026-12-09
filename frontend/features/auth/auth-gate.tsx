@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
@@ -9,10 +9,12 @@ import { settingsApi, themeKey } from "@/features/settings/api";
 import { themeToApply } from "@/features/settings/theme-sync";
 
 import { ApiError } from "@/lib/api-client";
+import { onSessionEnded } from "@/lib/session-end";
 import { authApi } from "./api";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const setupQuery = useQuery({
     queryKey: ["setup-status"],
@@ -65,9 +67,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       const err = sessionQuery.error;
       if (err instanceof ApiError && (err.status === 401 || err.code === "setup_required")) {
         router.replace("/unlock");
+        // The session is gone: drop what this tab kept for it (hand-off,
+        // recent tools, cached data).
+        onSessionEnded(queryClient);
       }
     }
-  }, [sessionQuery.isError, sessionQuery.error, router]);
+  }, [sessionQuery.isError, sessionQuery.error, router, queryClient]);
 
   const ready =
     setupQuery.data?.setup_completed === true &&

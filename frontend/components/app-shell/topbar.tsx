@@ -1,21 +1,26 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { Lock, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { authApi } from "@/features/auth/api";
 import { useCommandPalette } from "@/components/command-palette/command-palette-provider";
+import { onSessionEnded } from "@/lib/session-end";
 import { MobileNav } from "./mobile-nav";
 
 export function Topbar() {
   const { openPalette } = useCommandPalette();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const lockMutation = useMutation({
     mutationFn: authApi.lock,
-    onSuccess: () => router.replace("/unlock"),
+    onSuccess: () => {
+      router.replace("/unlock");
+      onSessionEnded(queryClient);
+    },
   });
 
   return (

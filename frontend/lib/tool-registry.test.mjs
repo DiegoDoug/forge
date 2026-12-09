@@ -52,3 +52,31 @@ test("legacy URLs land on the Tools page with the old category", () => {
   assert.equal(legacyRedirect("developer-toolkit", "bogus"), "/tools?from=developer-toolkit");
   assert.equal(legacyRedirect("converters", null), "/tools?from=converters");
 });
+
+test("every copy action names a field detect() emits for that kind", () => {
+  const j = (...p) => p.join("");
+  const samples = {
+    jwt: getTool("jwt").example,
+    pem: j("-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----"),
+    cron: "*/15 * * * *",
+    uuid: "550E8400-E29B-41D4-A716-446655440000",
+    connection: j("postgres", "://app:", "pw@db:5432/x"),
+    env: "A_KEY=1\nB_KEY=2",
+    timestamp: "1700000000",
+    json: '{"a":1}',
+    base64: "aGVsbG8gZnJvbSBmb3JnZQ==",
+    hex: "68656c6c6f",
+    "url-encoded": "hello%20world%21",
+    text: "just some words here",
+  };
+  assert.deepEqual(Object.keys(samples).sort(), Object.keys(KIND_ACTIONS).sort());
+  for (const [kind, input] of Object.entries(samples)) {
+    const [top] = detect(input, NOW).candidates;
+    assert.equal(top.kind, kind, input);
+    const labels = new Set(top.fields.map((f) => f.label));
+    const { primary, secondary, storage } = KIND_ACTIONS[kind];
+    for (const action of [primary, ...secondary, ...storage]) {
+      if (action.type === "copy" && !action.field.startsWith("__")) assert.ok(labels.has(action.field), `${kind}: ${action.field}`);
+    }
+  }
+});
