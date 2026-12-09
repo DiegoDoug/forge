@@ -23,6 +23,10 @@ const nextConfig: NextConfig = {
       { source: "/generators", destination: "/tools?category=generate", permanent: false },
       { source: "/crypto", destination: "/tools?category=crypto", permanent: false },
       { source: "/utilities", destination: "/tools?category=format", permanent: false },
+      // M1 removed Prompt Studio and Model Playground. Prompts are no longer
+      // shown; the provider keys Project AI needs moved to Settings.
+      { source: "/prompt-studio", destination: "/", permanent: false },
+      { source: "/model-playground", destination: "/settings#ai-providers", permanent: false },
     ];
   },
   async rewrites() {
