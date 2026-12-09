@@ -20,7 +20,9 @@ pip install -r requirements.txt
 export FORGE_MASTER_KEY="dev-only-key-change-me"
 export FORGE_DATA_DIR=./.dev-data
 
-python -m uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 5
+# --log-config keeps query strings out of the access log, as in production
+# (the Dockerfile CMD passes the same file).
+python -m uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 5 --log-config app/core/logging.json
 ```
 
 Migrations run automatically on startup (`alembic upgrade head`, invoked from
