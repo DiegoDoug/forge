@@ -4,6 +4,34 @@
 
 Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-12-08).
 
+### Unit test: a failing detect() never logs the input
+
+**What:** Add a unit test that makes `detect()` throw and asserts that no `console` call receives the pasted input.
+**Why:** The plan (DX6) requires that a detector crash never echoes a pasted secret into the browser console. The code handles this, but no test pins it.
+**Context:** Deferred from plan: docs/designs/forge-front-door.md. Start in `frontend/lib/detect/detect.test.mjs`: stub `console.error` and `console.warn`, force a parser to throw, then check every argument.
+**Effort:** S
+**Priority:** P1
+**Depends on:** None
+
+### Browser E2E for the rest of the front-door plan
+
+**What:** Add E2E coverage for these front-door behaviours:
+- Edit pins.
+- The position shown for invalid-JSON errors.
+- Truncation of a 300 KB paste.
+- 375px layout with 44px touch targets.
+- axe checks on Home and Tools.
+- The drag-drop gate.
+- The one-time notice and toast.
+- A redirect for an unknown tab.
+- Pin order surviving a reload.
+
+**Why:** The plan's test section lists all of these. Today unit tests cover the logic, but none of these flows runs in a real browser.
+**Context:** Deferred from plan: docs/designs/forge-front-door.md. Extend `frontend/e2e/front-door.e2e.mjs`, and add a reveal-then-copy check for Home: press Copy on a masked field, check it reveals rather than copies, then paste a new secret and check the field is masked again. That gap came from the ship review.
+**Effort:** M
+**Priority:** P1
+**Depends on:** None
+
 ### Pre-landing review follow-ups (M1)
 
 Deferred from the /review of the M1 diff (2026-12-09). Each was checked on disk; none blocks M1.
