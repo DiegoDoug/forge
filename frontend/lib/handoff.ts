@@ -26,14 +26,6 @@ export function setHandoff(toolId: string, value: string, now: number = Date.now
 
 export type TakeResult = { status: "none" } | { status: "expired" } | { status: "ok"; value: string };
 
-/** Reads and clears the hand-off for this tool. Another tool's hand-off is left alone. */
-export function takeHandoff(toolId: string, now: number = Date.now()): TakeResult {
-  if (!slot || slot.toolId !== toolId) return { status: "none" };
-  const { value, expiresAt } = slot;
-  slot = null;
-  return now > expiresAt ? { status: "expired" } : { status: "ok", value };
-}
-
 /**
  * Reads the hand-off for this tool without clearing it, for render-time
  * initial state (React may run an initializer twice); the page clears it in

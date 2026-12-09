@@ -123,6 +123,18 @@ test("the overlay palette gates a paste and hands it to Home", async () => {
   await page.getByRole("option", { name: "Inspect on Home" }).click();
   await page.waitForURL(`${BASE}/`);
   await page.getByRole("region", { name: "Detected: JWT" }).waitFor();
+  // It was pasted in the palette, so it stays gated on Home too.
+  await page.getByText("Pasted input stays local").first().waitFor();
+  assert.equal(await page.getByText("Matching tools").count(), 0, "no tool matches for pasted input");
+  await page.context().close();
+});
+
+test("on Home the topbar search focuses the box instead of opening the overlay", async () => {
+  const page = await newPage("/");
+  await page.getByRole("heading", { name: "Pinned tools" }).waitFor();
+  await page.getByRole("button", { name: /Search Forge/ }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "home-box");
+  assert.equal(await page.getByRole("dialog").count(), 0, "no overlay on Home");
   await page.context().close();
 });
 
@@ -223,6 +235,19 @@ test("locking clears recent tools", async () => {
   await page.getByRole("button", { name: /lock/i }).first().click();
   await page.waitForURL(/\/unlock/);
   assert.equal(await page.evaluate(() => localStorage.getItem("forge.recentTools")), null);
+  await page.context().close();
+});
+
+test("the Knowledge filter field keeps what you type and follows Clear filters", async () => {
+  const page = await newPage("/knowledge");
+  const field = page.getByPlaceholder("Filter by keyword…");
+  await field.waitFor();
+  await field.pressSequentially("zzqq");
+  await page.waitForURL(/[?&]q=zzqq/);
+  assert.equal(await field.inputValue(), "zzqq", "typing is not overwritten by the lagging URL");
+  await page.getByRole("button", { name: "Clear filters" }).first().click();
+  await page.waitForURL((url) => !url.searchParams.has("q"));
+  await page.waitForFunction(() => document.querySelector('input[placeholder="Filter by keyword…"]')?.value === "");
   await page.context().close();
 });
 

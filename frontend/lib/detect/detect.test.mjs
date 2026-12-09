@@ -112,6 +112,9 @@ test("cron answer is plain language", () => {
   assert.equal(detect("*/15 * * * *", NOW).candidates[0].fact, "Every 15 minutes");
   assert.equal(detect("0 9 * * 1-5", NOW).candidates[0].fact, "At 09:00, on Monday through Friday");
   assert.equal(detect("30 2 1 * *", NOW).candidates[0].fact, "At 02:30, on day 1 of the month");
+  assert.equal(detect("0 0 L * *", NOW).candidates[0].kind, "cron");
+  assert.match(detect("0 0 L * *", NOW).candidates[0].fact, /last day of the month/);
+  assert.match(detect("*/10 * * * * *", NOW).candidates[0].fact, /second/i);
 });
 
 // The most common malformations give {position, expected, got} and a message.
@@ -123,15 +126,14 @@ const ERRORS = [
   ["0 0 * * 8", "cron", { position: 5, expected: "0–7", got: "8" }, "cron field 5 (day of week): 8 is outside 0–7"],
   ["*/0 * * * *", "cron", { position: 1, expected: "a step of 1 or more", got: "0" }, "cron field 1 (minute): a step of 0 never runs"],
   ["10-5 * * * *", "cron", { position: 1, expected: "a range that goes up", got: "10-5" }, "cron field 1 (minute): range 10-5 goes backwards"],
+  ["0 0 31 2 *", "cron", { position: 3, expected: "a day the chosen months have", got: "31" }, "cron field 3 (day of month): day 31 never comes in February"],
   ['{"a": 1,}', "json", { position: 9 }, null],
   ['{"a": }', "json", { position: 7 }, null],
-  [`${b64url({ alg: "HS256" })}.e30!.sig`.replace("!", ""), null, null, null],
   ["eyJhbGciOiJIUzI1NiJ9.bm90IGpzb24.sig", "jwt", { position: 2, expected: "segment 2 (payload) as a JSON object" }, "JWT segment 2 (payload) is not a JSON object"],
   ["-----BEGIN PUBLIC KEY-----\nabc", "pem", { expected: "-----END PUBLIC KEY-----", got: "end of input" }, 'The PEM block has no "-----END PUBLIC KEY-----" line'],
 ];
 
 for (const [input, kind, fields, message] of ERRORS) {
-  if (!kind) continue;
   test(`error for ${JSON.stringify(input).slice(0, 30)}`, () => {
     const candidate = detect(input, NOW).candidates[0];
     assert.equal(candidate.kind, kind);
@@ -141,6 +143,28 @@ for (const [input, kind, fields, message] of ERRORS) {
     else assert.ok(candidate.error.message.length > 0);
   });
 }
+
+test("an encoding reading of a secret stays masked (review: alternate rows)", () => {
+  // A %-encoded password: the connection row masks it, so the URL-encoded row must too.
+  const pctPassword = j("postgres", "://admin:p", "%40ss", "W0rd@db.local:5432/app");
+  const plain = j("p", "@ss", "W0rd");
+  for (const c of detect(pctPassword, NOW).candidates) {
+    if (c.kind === "text") continue;
+    assert.ok(c.sensitive, `${c.kind} is sensitive`);
+    for (const f of c.fields) {
+      if (f.value.includes(plain)) assert.ok(f.sensitive, `${c.kind}.${f.label} is masked`);
+    }
+  }
+  // Base64 of user:pass decodes to a credential: masked.
+  const basic = Buffer.from(j("user", ":hun", "ter2")).toString("base64");
+  const b64 = detect(basic, NOW).candidates.find((c) => c.kind === "base64");
+  assert.ok(b64?.sensitive, "base64 user:pass is sensitive");
+  assert.ok(b64.fields.every((f) => f.sensitive), "its decoded field is masked");
+  // Ordinary encoded text is not.
+  const hello = detect(Buffer.from("hello there, world").toString("base64"), NOW).candidates.find((c) => c.kind === "base64");
+  assert.equal(hello?.sensitive, false);
+  assert.equal(detect("a%20b%20c", NOW).candidates[0].sensitive, false);
+});
 
 test("empty and whitespace input give no candidates", () => {
   assert.deepEqual(detect("", NOW), { candidates: [], truncated: false });

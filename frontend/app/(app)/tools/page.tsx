@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { SearchX } from "lucide-react";
 
 import { EmptyState } from "@/components/empty-state";
+import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/page-header";
 import { SearchField } from "@/components/search-field";
 import { iconFor } from "@/features/tools/tool-icons";
@@ -75,7 +76,7 @@ function ToolsIndex() {
             autoFocus
           />
         </div>
-        <div role="group" aria-label="Category" className="flex flex-wrap gap-1.5">
+        <div role="group" aria-label="Category" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
           {[{ id: "all" as const, label: "All" }, ...TOOL_CATEGORIES].map((c) => (
             <button
               key={c.id}
@@ -86,7 +87,7 @@ function ToolsIndex() {
                 setActive(0);
               }}
               className={cn(
-                "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                "min-h-11 shrink-0 rounded-md border px-2.5 text-xs font-medium transition-colors md:h-7 md:min-h-0 outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
                 category === c.id
                   ? "border-foreground/20 bg-secondary text-foreground"
                   : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -98,7 +99,28 @@ function ToolsIndex() {
         </div>
 
         {tools.length === 0 ? (
-          <EmptyState icon={SearchX} title="No tool matches" description={`Nothing for “${query}”. Try a shorter word, or All.`} />
+          <EmptyState
+            icon={SearchX}
+            title="No tool matches"
+            description={
+              query.trim()
+                ? `Nothing for “${query.trim()}”${category === "all" ? "" : " in this category"}. Try a shorter word${category === "all" ? "" : ", or All"}.`
+                : "This category has no tools yet."
+            }
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQuery("");
+                  setCategory("all");
+                  setActive(0);
+                }}
+              >
+                Clear filters
+              </Button>
+            }
+          />
         ) : (
           <ul aria-label="Tools" className="divide-y divide-border rounded-lg border border-border">
             {tools.map((tool, index) => {
@@ -114,7 +136,7 @@ function ToolsIndex() {
                       index === highlighted && "bg-muted",
                     )}
                   >
-                    <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="data-primary shrink-0">{tool.title}</span>
                     <span className="data-meta truncate">{tool.description}</span>
                     <span className="ml-auto hidden shrink-0 text-xs text-muted-foreground sm:inline">

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from croniter import CroniterBadCronError, croniter
+from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 
 from app.core.errors import AppError
 
@@ -18,7 +18,7 @@ def parse_cron(expression: str, count: int = 5) -> dict:
         base = datetime.now(timezone.utc)
         it = croniter(expression, base)
         next_runs = [it.get_next(datetime).isoformat() for _ in range(count)]
-    except CroniterBadCronError as exc:
+    except (CroniterBadCronError, CroniterBadDateError) as exc:  # bad syntax, or a day that never comes (Feb 31)
         raise AppError(f"Invalid cron expression: {exc}") from exc
 
     fields = expression.split()

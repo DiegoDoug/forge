@@ -53,6 +53,26 @@
     {
       "token": "eyJhbGciOiJIUzI1NiJ9.!!!.sig",
       "valid": false
+    },
+    {
+      "token": "eyJhbGciOiJIUzI1NiJ9.e30=.sig",
+      "valid": false
+    },
+    {
+      "token": "eyJhbGciOiJIUzI1NiJ9.e30.!!",
+      "valid": false
+    },
+    {
+      "token": " eyJhbGciOiJIUzI1NiJ9.e30.sig ",
+      "valid": false
+    },
+    {
+      "token": "eyJhbGciOiJIUzI1NiJ9.e30.",
+      "valid": true,
+      "header": {
+        "alg": "HS256"
+      },
+      "payload": {}
     }
   ],
   "cron": [
@@ -115,6 +135,38 @@
     {
       "expression": "10-5 * * * *",
       "valid": false
+    },
+    {
+      "expression": "0 0 31 2 *",
+      "valid": false
+    },
+    {
+      "expression": "0 0 30 2 1",
+      "valid": false
+    },
+    {
+      "expression": "0 0 31 4,6 *",
+      "valid": false
+    },
+    {
+      "expression": "0 0 31 */2 *",
+      "valid": true
+    },
+    {
+      "expression": "0 0 29 2 *",
+      "valid": true
+    },
+    {
+      "expression": "* * * * * *",
+      "valid": true
+    },
+    {
+      "expression": "0 0 L * *",
+      "valid": true
+    },
+    {
+      "expression": "0 0 L 2 *",
+      "valid": true
     }
   ]
 }

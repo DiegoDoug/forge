@@ -194,9 +194,20 @@ function decodeSegment(segment: string, index: number, name: string): ParseResul
 
 /** Decodes a JWT without verifying it. */
 export function decodeJwt(input: string): ParseResult<DecodedJwt> {
-  const parts = input.trim().split(".");
+  // Matches the server (PyJWT): no surrounding whitespace, no "=" padding, base64url only.
+  if (input !== input.trim()) {
+    return fail(0, "a token without surrounding spaces", "whitespace", "A JWT can't start or end with spaces");
+  }
+  const parts = input.split(".");
   if (parts.length !== 3) {
     return fail(parts.length, "3 dot-separated segments", String(parts.length), `A JWT has 3 segments; this has ${parts.length}`);
+  }
+  const names = ["header", "payload", "signature"];
+  for (let i = 0; i < 3; i++) {
+    if (!/^[A-Za-z0-9_-]*$/.test(parts[i])) {
+      const n = i + 1;
+      return fail(n, `segment ${n} (${names[i]}) in base64url without padding`, show(parts[i], 12), `JWT segment ${n} (${names[i]}) is not valid base64url`);
+    }
   }
   const header = decodeSegment(parts[0], 1, "header");
   if (!header.ok) return header;
@@ -397,6 +408,10 @@ const CRON_FIELDS: CronField[] = [
   { name: "day of week", min: 0, max: 7, names: ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] },
 ];
 
+/** The optional sixth field, as the server's croniter reads it: seconds, last. */
+const CRON_SECONDS: CronField = { name: "second", min: 0, max: 59 };
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 const CRON_TOKEN_RE = /^[0-9A-Za-z*?/,-]+$/;
 const CRON_MACROS: Record<string, string> = {
   "@yearly": "0 0 1 1 *",
@@ -408,12 +423,12 @@ const CRON_MACROS: Record<string, string> = {
   "@hourly": "0 * * * *",
 };
 
-/** True when the text has the shape of a 5-field cron expression (or a macro). */
+/** True when the text has the shape of a 5- or 6-field cron expression (or a macro). */
 export function looksLikeCron(input: string): boolean {
   const text = input.trim();
   if (text.toLowerCase() in CRON_MACROS) return true;
   const fields = text.split(/\s+/);
-  if (fields.length !== 5 || !fields.every((f) => CRON_TOKEN_RE.test(f))) return false;
+  if ((fields.length !== 5 && fields.length !== 6) || !fields.every((f) => CRON_TOKEN_RE.test(f))) return false;
   // At least one cron operator, or all-numeric fields; plain words are not cron.
   return fields.some((f) => /[*/,-]/.test(f)) || fields.every((f) => /^\d+$/.test(f));
 }
@@ -444,6 +459,8 @@ function checkCronField(token: string, field: CronField, index: number): ParseEr
       return { position: index + 1, expected: "a step of 1 or more", got: "0", message: `cron field ${index + 1} (${field.name}): a step of 0 never runs` };
     }
     if (base === "*" || base === "?") continue;
+    // "L": the last day of the month (day of month only, as croniter reads it).
+    if (base === "L" && field.name === "day of month" && step === undefined) continue;
     const ends = base.split("-");
     if (ends.length > 2 || ends.some((e) => e === "")) {
       return { position: index + 1, expected: `a value or range in ${rangeText(field)}`, got: base, message: `cron field ${index + 1} (${field.name}): "${base}" is not a value or range` };
@@ -461,6 +478,43 @@ function checkCronField(token: string, field: CronField, index: number): ParseEr
     }
   }
   return null;
+}
+
+/** Every value a valid field token selects (L counts as day 28, which every month has). */
+function expandCronField(token: string, field: CronField): Set<number> {
+  const out = new Set<number>();
+  for (const part of token.split(",")) {
+    const [base, stepText] = part.split("/");
+    const step = stepText === undefined ? 1 : Number(stepText);
+    let lo = field.min;
+    let hi = field.max;
+    if (base === "L") {
+      lo = hi = 28;
+    } else if (base !== "*" && base !== "?") {
+      const ends = base.split("-").map((e) => fieldValue(e, field) as number);
+      lo = ends[0];
+      hi = ends.length === 2 ? ends[1] : stepText === undefined ? ends[0] : field.max;
+    }
+    for (let v = lo; v <= hi; v += step) out.add(v);
+  }
+  return out;
+}
+
+/** A day of month that none of the chosen months has (31 February): croniter never finds a run. */
+function impossibleDate(dom: string, month: string): ParseError | null {
+  if (dom === "*" || dom === "?") return null;
+  const days = expandCronField(dom, CRON_FIELDS[2]);
+  const months = expandCronField(month, CRON_FIELDS[3]);
+  for (const m of months) {
+    for (const d of days) if (d <= DAYS_IN_MONTH[m - 1]) return null;
+  }
+  const monthText = [...months].map((m) => MONTH_NAMES[m]).join(", ");
+  return {
+    position: 3,
+    expected: "a day the chosen months have",
+    got: dom,
+    message: `cron field 3 (day of month): day ${dom} never comes in ${monthText}`,
+  };
 }
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -489,9 +543,9 @@ function pad(n: string): string {
   return n.padStart(2, "0");
 }
 
-/** Plain-language description of a valid 5-field expression. */
+/** Plain-language description of a valid 5- or 6-field expression. */
 function describeCron(fields: string[]): string {
-  const [minute, hour, dom, month, dow] = fields;
+  const [minute, hour, dom, month, dow, second] = fields;
   let time: string;
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour)) {
     time = `At ${pad(hour)}:${pad(minute)}`;
@@ -503,8 +557,12 @@ function describeCron(fields: string[]): string {
     time = `${m ? m[0].toUpperCase() + m.slice(1) : ""}${h}`;
   }
   const extra: string[] = [];
-  const d = describeList(dom, CRON_FIELDS[2], "day");
-  if (d) extra.push(/^every/.test(d) ? d : `on day ${d} of the month`);
+  if (second !== undefined && second !== "0") {
+    const sec = describeList(second, CRON_SECONDS, "second");
+    extra.push(sec === null ? "every second" : /^every/.test(sec) ? sec : `at second ${sec}`);
+  }
+  const d = dom === "L" ? "the last day of the month" : describeList(dom, CRON_FIELDS[2], "day");
+  if (d) extra.push(/^every/.test(d) || dom === "L" ? (dom === "L" ? `on ${d}` : d) : `on day ${d} of the month`);
   const w = describeList(dow, CRON_FIELDS[4], "day");
   if (w) extra.push(/^every/.test(w) ? w : `on ${w}`);
   const mo = describeList(month, CRON_FIELDS[3], "month");
@@ -522,16 +580,19 @@ export function parseCron(input: string): ParseResult<ParsedCron> {
   const macro = CRON_MACROS[text.toLowerCase()];
   if (macro) text = macro;
   const fields = text.split(/\s+/);
-  if (fields.length !== 5) {
-    return fail(fields.length, "5 fields (minute hour day-of-month month day-of-week)", String(fields.length), `A cron expression has 5 fields; this has ${fields.length}`);
+  if (fields.length !== 5 && fields.length !== 6) {
+    return fail(fields.length, "5 fields (minute hour day-of-month month day-of-week), or 6 with seconds last", String(fields.length), `A cron expression has 5 fields (6 with seconds); this has ${fields.length}`);
   }
-  for (let i = 0; i < 5; i++) {
+  const specs = [...CRON_FIELDS, CRON_SECONDS];
+  for (let i = 0; i < fields.length; i++) {
     if (!CRON_TOKEN_RE.test(fields[i])) {
-      return fail(i + 1, `a value in ${rangeText(CRON_FIELDS[i])}`, fields[i], `cron field ${i + 1} (${CRON_FIELDS[i].name}): "${fields[i]}" is not valid`);
+      return fail(i + 1, `a value in ${rangeText(specs[i])}`, fields[i], `cron field ${i + 1} (${specs[i].name}): "${fields[i]}" is not valid`);
     }
-    const error = checkCronField(fields[i], CRON_FIELDS[i], i);
+    const error = checkCronField(fields[i], specs[i], i);
     if (error) return { ok: false, error };
   }
+  const impossible = impossibleDate(fields[2], fields[3]);
+  if (impossible) return { ok: false, error: impossible };
   return { ok: true, value: { fields, description: describeCron(fields) } };
 }
 

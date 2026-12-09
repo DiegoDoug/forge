@@ -37,7 +37,7 @@ export function RecentTools() {
         <h2 id="home-recent-tools" className="label-structural">
           Recent tools
         </h2>
-        <button type="button" onClick={() => clearRecentTools()} className="text-xs text-muted-foreground hover:text-foreground">
+        <button type="button" onClick={() => clearRecentTools()} className="text-xs text-muted-foreground hover:text-foreground min-h-11 min-w-11 md:min-h-0 md:min-w-0">
           Clear
         </button>
       </div>

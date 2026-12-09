@@ -74,7 +74,7 @@ export default function HomePage() {
   useEffect(() => {
     clearHandoff();
     // A handed-over value was pasted elsewhere: it stays gated here too.
-    if (input) gate.track(input);
+    if (input) gate.track(input, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
   }, []);
   useEffect(() => () => {
@@ -263,14 +263,14 @@ export default function HomePage() {
               aria-label="Paste or type"
               aria-describedby={gate.gated ? "home-gate" : undefined}
               placeholder="Paste a token, JSON, cron, connection string…"
-              className="block min-h-[7.5rem] w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 pr-9 font-mono text-base outline-none placeholder:font-sans placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm dark:bg-input/30"
+              className="block min-h-[7.5rem] w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 pr-12 md:pr-9 font-mono text-[length:var(--font-size-md)] outline-none placeholder:font-sans placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm dark:bg-input/30"
             />
             {input ? (
               <button
                 type="button"
                 aria-label="Clear"
                 onClick={clear}
-                className="absolute top-2 right-2 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="absolute top-1 right-1 inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:top-2 md:right-2 md:min-h-0 md:min-w-0 md:p-1"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -290,7 +290,7 @@ export default function HomePage() {
                   key={chip.id}
                   type="button"
                   onClick={() => loadExample(chip.id)}
-                  className="h-7 rounded-md border border-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="min-h-11 rounded-md border border-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground md:h-7 md:min-h-0"
                 >
                   {chip.label}
                 </button>
@@ -338,7 +338,7 @@ export default function HomePage() {
                           setChosen(recognised.indexOf(alt));
                           setActiveRow(0);
                         }}
-                        className="ml-auto shrink-0 text-xs text-muted-foreground hover:text-foreground"
+                        className="ml-auto shrink-0 text-xs text-muted-foreground hover:text-foreground min-h-11 min-w-11 md:min-h-0 md:min-w-0"
                       >
                         Show
                       </button>

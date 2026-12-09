@@ -85,14 +85,15 @@ interchangeable with the browser session above. See
 
 ## Converter
 
-The Converter page (`/converters`) unifies two format-conversion surfaces
-that used to be separate pages (Phase 04, Universal Converter): client-side
+The Tools page (`/tools`, docs/designs/forge-front-door.md M1) holds what the
+Converter page (Phase 04, Universal Converter) used to unify: client-side
 text/data tools (JSON, YAML, XML, CSV, regex, cron, diff, timestamp,
 URL/Unicode) and document conversion, backed by a direct port of the
 standalone [Ingest](https://github.com/DiegoDoug/Ingest) project's pipeline
 (`app/services/ingest/`) — MarkItDown-based document→Markdown conversion, an
 in-memory job store with TTL cleanup, and optional vision-LLM assistance for
-scanned PDFs/images. The old `/ingest` route redirects to `/converters`.
+scanned PDFs/images, now the File convert tool (`/tools/file-convert`). The
+old `/ingest` route redirects there, and `/converters` redirects to `/tools`.
 Ingest's pipeline is intentionally *not* persisted to the database: uploads
 and results are scratch data, unlike secrets and notes.
 

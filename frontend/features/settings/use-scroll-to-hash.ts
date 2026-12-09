@@ -9,7 +9,12 @@ import { useEffect } from "react";
  */
 export function useScrollToHash() {
   useEffect(() => {
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    let id: string;
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      return; // a malformed escape like #%E0 names no element
+    }
     if (!id) return;
     let frame = 0;
     let tries = 0;

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 import { FileText, KeyRound, Lock, ScanSearch, SearchIcon, StickyNote } from "lucide-react";
+import { toast } from "sonner";
 
 import {
   CommandDialog,
@@ -36,6 +37,21 @@ export function useCommandPalette() {
   return ctx;
 }
 
+/**
+ * On Home the inline box is the palette: focus and select it instead of
+ * opening the overlay (the overlay's "Inspect on Home" could not reach a
+ * Home that is already mounted). Elsewhere, open the overlay.
+ */
+function openOrFocusHome(pathname: string, open: () => void): void {
+  const homeBox = pathname === "/" ? document.getElementById("home-box") : null;
+  if (homeBox instanceof HTMLTextAreaElement) {
+    homeBox.focus();
+    homeBox.select();
+  } else {
+    open();
+  }
+}
+
 export function CommandPaletteProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -64,14 +80,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
       if (!open) {
         if (key === "k") {
           e.preventDefault();
-          // Home's box is the palette there: focus it instead of opening the overlay.
-          const homeBox = pathname === "/" ? document.getElementById("home-box") : null;
-          if (homeBox instanceof HTMLTextAreaElement) {
-            homeBox.focus();
-            homeBox.select();
-          } else {
-            setOpen(true);
-          }
+          openOrFocusHome(pathname, () => setOpen(true));
         }
         return;
       }
@@ -116,7 +125,12 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
 
   async function lock() {
     setOpen(false);
-    await authApi.lock();
+    try {
+      await authApi.lock();
+    } catch {
+      toast.error("Couldn't lock Forge. Check the connection and try again.");
+      return;
+    }
     router.replace("/unlock");
     onSessionEnded(queryClient);
   }
@@ -130,7 +144,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   }
 
   return (
-    <CommandPaletteContext.Provider value={{ openPalette: () => setOpen(true) }}>
+    <CommandPaletteContext.Provider value={{ openPalette: () => openOrFocusHome(pathname, () => setOpen(true)) }}>
       {children}
       <CommandDialog open={open} onOpenChange={setOpen} title="Command palette" description="Search Forge">
         <CommandInput

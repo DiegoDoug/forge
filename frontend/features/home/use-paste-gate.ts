@@ -47,10 +47,14 @@ export function usePasteGate(value: string) {
     [set],
   );
 
-  /** Call with the new value on every change, before storing it; returns the gate for that value. */
+  /**
+   * Call with the new value on every change, before storing it; returns the
+   * gate for that value. `pasted` marks a value known to come from a paste
+   * elsewhere (a hand-off), which no change in length would reveal.
+   */
   const track = useCallback(
-    (next: string): boolean => {
-      const result = nextGate(gatedNow.current, previous.current, next);
+    (next: string, pasted = false): boolean => {
+      const result = nextGate(gatedNow.current, previous.current, next, pasted);
       previous.current = next;
       set(result);
       return result;

@@ -33,31 +33,33 @@ export function SearchField({
   const gated = gate && pasteGate.gated;
 
   return (
-    <div className={cn("relative", className)}>
-      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-      <Input
-        type="search"
-        role="searchbox"
-        value={value}
-        ref={gate ? pasteGate.ref : undefined}
-        onChange={(e) => onChange(e.target.value, gate ? pasteGate.track(e.target.value) : false)}
-        placeholder={placeholder}
-        autoFocus={autoFocus}
-        className={cn("pl-8", value ? "pr-8" : undefined)}
-      />
-      {value ? (
-        <button
-          type="button"
-          aria-label="Clear search"
-          onClick={() => onChange("", false)}
-          className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      ) : null}
+    <div className={className}>
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          type="search"
+          role="searchbox"
+          value={value}
+          ref={gate ? pasteGate.ref : undefined}
+          onChange={(e) => onChange(e.target.value, gate ? pasteGate.track(e.target.value) : false)}
+          placeholder={placeholder}
+          autoFocus={autoFocus}
+          className={cn("pl-8", value ? "pr-8" : undefined)}
+        />
+        {value ? (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => onChange("", false)}
+            className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
       {gated ? (
-        <p className="data-meta absolute top-full left-0 mt-1 flex items-center gap-1 whitespace-nowrap">
-          <Lock className="h-3 w-3" aria-hidden />
+        <p className="data-meta mt-1 flex items-start gap-1">
+          <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
           Pasted input stays local · Clear to search
         </p>
       ) : null}

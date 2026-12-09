@@ -85,7 +85,7 @@ function ToolView({ tool }: { tool: ToolEntry }) {
       />
       <div ref={container} className="mx-auto flex max-w-3xl flex-col gap-3 p-4 md:p-6">
         {handoff.status === "expired" && mountKey === 0 ? (
-          <p role="status" className="text-sm text-muted-foreground">
+          <p role="status" className="data-meta">
             Pasted input expired; paste again.
           </p>
         ) : null}

@@ -335,6 +335,21 @@ function textCandidate(text: string, sensitive: boolean): Candidate {
   };
 }
 
+/** `user:pass`, a URL with credentials, or text whose own strict reading is sensitive. */
+function decodedLooksSecret(value: string): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  if (/^[^\s:@/]{1,128}:\S+$/.test(text) && !/^\d{1,2}:\d{2}/.test(text)) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]*@/i.test(text)) return true;
+  if (text.includes("-----BEGIN ") || isHighEntropyToken(text)) return true;
+  return envCandidate(text)?.sensitive === true;
+}
+
+function maskCandidate(c: Candidate): void {
+  c.sensitive = true;
+  c.fields = c.fields.map((f) => ({ ...f, sensitive: true }));
+}
+
 /** Ranked candidates for `input`. Never throws for any string. */
 export function detect(input: string, now: Date = new Date()): DetectResult {
   const truncated = input.length > MAX_DETECT_CHARS;
@@ -392,6 +407,14 @@ export function detect(input: string, now: Date = new Date()): DetectResult {
   }
   const url = urlCandidate(text);
   if (url) encodings.push(url);
+
+  // An encoding reading of a secret is the same secret: when a strict reading
+  // is sensitive (a connection string whose password is %-encoded), or the
+  // decoded text is itself credential-shaped, the encoding row is masked too.
+  const inputSensitive = strict.some((c) => c.sensitive);
+  for (const c of encodings) {
+    if (inputSensitive || c.sensitive || c.fields.some((f) => decodedLooksSecret(f.value))) maskCandidate(c);
+  }
 
   const ranked = [...strict, ...encodings];
   const sensitive = ranked.some((c) => c.sensitive) || isHighEntropyToken(text);

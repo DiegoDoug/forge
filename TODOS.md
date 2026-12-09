@@ -4,6 +4,17 @@
 
 Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-12-08).
 
+### Pre-landing review follow-ups (M1)
+
+Deferred from the /review of the M1 diff (2026-12-09). Each was checked on disk; none blocks M1.
+
+- **Gate the /search page and the Secrets field.** Pre-existing: a paste into the `/search` page's field or the Secrets page search still goes to the server as a query. Opt both into `SearchField gate`. (S, P2)
+- **Pin picker saves can race the reorder queue.** The picker's save goes around `serial-save.ts`, so a picker save during a queued drag can be overwritten, and keys the client does not know are dropped from the saved layout. Route picker saves through the same queue and keep unknown keys. (S, P2)
+- **Mask `private_key` inside JSON.** A pasted service-account JSON shows its `private_key` field unmasked in the JSON reading (PEM detection masks it only when the PEM is the whole paste). (S, P2)
+- **Copy fallback selects the whole box.** On plain HTTP the copy fallback selects the full input, not the field being copied. (S, P3)
+- **Shared Input and Textarea are 14px on phones.** `components/ui/input.tsx` and `textarea.tsx` use `text-base` (14px in this type ramp), which beats the 16px iOS zoom guard in `globals.css`. The Home box is fixed; the shared components are not. (S, P2)
+- **State-matrix cells without tests.** From `.gstack/tmp/state-machines.72d43242de71.md`: `serial-save.ts` save-fail rollback and confirm-while-busy (unit), hand-off cleared by navigating away (e2e) and by session end (unit), Home hand-off expiry (unit), and the gate released when a handed-over paste is cleared (e2e). (M, P2)
+
 ### Drop Prompt Studio rows after M3
 
 **What:** Add a migration that drops the prompt tables once M3 has shipped.

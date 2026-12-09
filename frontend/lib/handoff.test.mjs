@@ -1,32 +1,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setHandoff, takeHandoff, clearHandoff, pendingHandoffTool, HANDOFF_TTL_MS } from "./handoff.ts";
+import { setHandoff, peekHandoff, clearHandoff, pendingHandoffTool, HANDOFF_TTL_MS } from "./handoff.ts";
 
-test("a hand-off is read once by its own tool", () => {
+// The tool page reads with peekHandoff at render and calls clearHandoff once mounted.
+test("a hand-off is for its own tool, and gone once cleared", () => {
   setHandoff("jwt", "abc", 0);
-  assert.deepEqual(takeHandoff("json", 1), { status: "none" });
+  assert.deepEqual(peekHandoff("json", 1), { status: "none" });
   assert.equal(pendingHandoffTool(), "jwt");
-  assert.deepEqual(takeHandoff("jwt", 1), { status: "ok", value: "abc" });
-  assert.deepEqual(takeHandoff("jwt", 2), { status: "none" });
+  assert.deepEqual(peekHandoff("jwt", 1), { status: "ok", value: "abc" });
+  clearHandoff();
+  assert.deepEqual(peekHandoff("jwt", 2), { status: "none" });
 });
 
-test("a hand-off past 60 s reads as expired and is gone", () => {
+test("a hand-off past 60 s reads as expired", () => {
   setHandoff("jwt", "abc", 0);
-  assert.deepEqual(takeHandoff("jwt", HANDOFF_TTL_MS + 1), { status: "expired" });
+  assert.deepEqual(peekHandoff("jwt", HANDOFF_TTL_MS + 1), { status: "expired" });
+  clearHandoff();
   assert.equal(pendingHandoffTool(), null);
 });
 
-test("clear drops it", () => {
-  setHandoff("cron", "* * * * *", 0);
-  clearHandoff();
-  assert.deepEqual(takeHandoff("cron", 1), { status: "none" });
-});
-
-test("peek leaves the hand-off in place", async () => {
-  const { peekHandoff } = await import("./handoff.ts");
+test("peek leaves the hand-off in place", () => {
   setHandoff("json", "{}", 0);
   assert.deepEqual(peekHandoff("json", 1), { status: "ok", value: "{}" });
-  assert.deepEqual(peekHandoff("json", HANDOFF_TTL_MS + 1), { status: "expired" });
+  assert.deepEqual(peekHandoff("json", 1), { status: "ok", value: "{}" });
   assert.equal(pendingHandoffTool(), "json");
   clearHandoff();
 });

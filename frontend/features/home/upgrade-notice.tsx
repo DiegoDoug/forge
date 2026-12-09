@@ -40,7 +40,7 @@ export function UpgradeNotice() {
           What changed
         </a>
       </p>
-      <button type="button" aria-label="Dismiss" onClick={dismiss} className="text-muted-foreground hover:text-foreground">
+      <button type="button" aria-label="Dismiss" onClick={dismiss} className="-my-2 -mr-2 inline-flex shrink-0 items-center justify-center text-muted-foreground hover:text-foreground min-h-11 min-w-11 md:min-h-0 md:min-w-0">
         <X className="h-4 w-4" />
       </button>
     </div>

@@ -17,7 +17,7 @@
 | ID | Asset | Where it lives |
 |---|---|---|
 | A1 | Secret plaintext values and metadata (username / url / notes) | Ciphertext in `secrets`, `secret_versions`. Plaintext exists only in process memory during a request. |
-| A2 | Provider API keys (Model Playground) | Ciphertext in `provider_credentials.encrypted_api_key` |
+| A2 | AI provider API keys (managed in Settings → AI providers; stored by `services/model_playground/credentials.py`) | Ciphertext in `provider_credentials.encrypted_api_key` |
 | A3 | `FORGE_MASTER_KEY` / derived root key | Env var, `.env`, or the `FORGE_MASTER_KEY_FILE` file. Process memory (`_root_key` lru_cache). |
 | A4 | Master password | Typed by the user. Only the Argon2id hash is stored (`app_config.master_password_hash`). |
 | A5 | Session cookie `forge_session` | Browser, in transit |

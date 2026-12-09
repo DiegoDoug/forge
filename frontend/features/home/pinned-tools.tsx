@@ -76,7 +76,7 @@ export function PinnedTools({ query }: { query: ReturnType<typeof useWorkbenchQu
         <h2 id="home-pins" className="label-structural">
           Pinned tools
         </h2>
-        <button type="button" onClick={() => setPickerOpen(true)} className="text-xs text-muted-foreground hover:text-foreground">
+        <button type="button" onClick={() => setPickerOpen(true)} className="text-xs text-muted-foreground hover:text-foreground min-h-11 min-w-11 md:min-h-0 md:min-w-0">
           Edit pins
         </button>
       </div>
@@ -118,7 +118,7 @@ export function PinnedTools({ query }: { query: ReturnType<typeof useWorkbenchQu
                   if (dragging) move(dragging, index);
                   setDragging(null);
                 }}
-                className="flex h-8 items-center rounded-md border border-border data-[dragging=true]:opacity-50"
+                className="flex h-11 items-center rounded-md border border-border data-[dragging=true]:opacity-50 md:h-8"
                 data-dragging={dragging === key}
               >
                 <button
@@ -138,7 +138,7 @@ export function PinnedTools({ query }: { query: ReturnType<typeof useWorkbenchQu
                       move(key, index + 1);
                     }
                   }}
-                  className="flex h-full cursor-grab items-center rounded-l-md px-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex h-full min-w-11 cursor-grab items-center justify-center rounded-l-md px-1 text-muted-foreground md:min-w-0 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <GripVertical className="h-3.5 w-3.5" aria-hidden />
                 </button>

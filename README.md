@@ -13,6 +13,7 @@ converter into one application you run on your own hardware.
 - **Tools** — 30 tools on one filterable page, each at its own URL: JSON/YAML/XML/CSV, diff, regex, cron, timestamps, time zones, colors, Base64, URL/Unicode, QR codes, hashing and checksums, JWT decode/verify/build, AES-256-GCM, RSA, ECDSA, password/UUID/NanoID/API key generators, and document conversion (PDF, Office, HTML, images, audio) into clean Markdown
 - **Agent Sessions** — connect Claude Code (or another MCP client) to one project with a project-bound token, watch what it does on a live timeline, and approve, per request, when it wants to call an API with one of that project's secrets. Forge makes the call and redacts the key from the response; while a grant lasts, the agent can do anything that key can do on the hosts you allowed, so give agents narrowly scoped keys (see [docs/Security.md](docs/Security.md)). Notes and documents an agent deletes go to the Trash too
 - **Command palette** — Ctrl+K reaches every page, tool, secret, note and document. Text you paste into a search box never leaves the page as a search
+- **No queries in logs** — the server's access logs (nginx and the backend) record paths, never query strings, and a malformed search is rejected without echoing what you typed. To check it, search for a made-up word such as `zzmarker42`, then run `docker compose logs nginx backend frontend | grep zzmarker42`: it prints nothing
 
 ## Requirements
 

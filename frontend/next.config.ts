@@ -20,9 +20,9 @@ const nextConfig: NextConfig = {
       // /converters and /developer-toolkit themselves are client pages that
       // redirect (app/(app)/{converters,developer-toolkit}/page.tsx).
       { source: "/ingest", destination: "/tools/file-convert", permanent: false },
-      { source: "/generators", destination: "/tools?category=generate", permanent: false },
-      { source: "/crypto", destination: "/tools?category=crypto", permanent: false },
-      { source: "/utilities", destination: "/tools?category=format", permanent: false },
+      { source: "/generators", destination: "/tools?category=generate&from=legacy", permanent: false },
+      { source: "/crypto", destination: "/tools?category=crypto&from=legacy", permanent: false },
+      { source: "/utilities", destination: "/tools?category=format&from=legacy", permanent: false },
       // M1 removed Prompt Studio and Model Playground. Prompts are no longer
       // shown; the provider keys Project AI needs moved to Settings.
       { source: "/prompt-studio", destination: "/", permanent: false },

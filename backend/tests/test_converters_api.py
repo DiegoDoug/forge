@@ -109,6 +109,12 @@ def test_cron_parse_invalid_expression_contract_unchanged(client):
     assert response.json()["error"]["code"] == "app_error"
 
 
+def test_cron_parse_a_day_that_never_comes_is_a_400_not_a_500(client):
+    response = client.post("/api/converters/cron/parse", json={"expression": "0 0 31 2 *"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "app_error"
+
+
 # --- Contract preservation: /api/ingest/* ------------------------------------
 
 

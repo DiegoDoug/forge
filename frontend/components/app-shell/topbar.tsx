@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { Lock, Search } from "lucide-react";
 
@@ -21,6 +22,7 @@ export function Topbar() {
       router.replace("/unlock");
       onSessionEnded(queryClient);
     },
+    onError: () => toast.error("Couldn't lock Forge. Check the connection and try again."),
   });
 
   return (

@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { settingsApi, themeKey } from "@/features/settings/api";
 import { themeToApply } from "@/features/settings/theme-sync";
@@ -62,11 +62,21 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
   }, [setupQuery.isSuccess, setupQuery.data, router]);
 
+  // Once per session loss: clearing the cache refetches the session, and a
+  // second 401 must not clear (and refetch) again while /unlock loads.
+  const sessionEnded = useRef(false);
+  const authenticated = sessionQuery.data?.authenticated === true;
+  useEffect(() => {
+    if (authenticated) sessionEnded.current = false;
+  }, [authenticated]);
+
   useEffect(() => {
     if (sessionQuery.isError) {
       const err = sessionQuery.error;
       if (err instanceof ApiError && (err.status === 401 || err.code === "setup_required")) {
         router.replace("/unlock");
+        if (sessionEnded.current) return;
+        sessionEnded.current = true;
         // The session is gone: drop what this tab kept for it (hand-off,
         // recent tools, cached data).
         onSessionEnded(queryClient);

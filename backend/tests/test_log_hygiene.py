@@ -187,10 +187,25 @@ def client():
             cache.cache_clear()
 
 
-def test_query_validation_error_does_not_echo_the_value(client):
-    response = client.get("/api/trash", params={"limit": MARKER})
+def _server_log(caplog) -> str:
+    """What the server logged. The test client's own httpx logger records the
+    URL it requested; that is the client side of a test, not a server log."""
+    lines = []
+    for record in caplog.records:
+        if record.name.startswith("httpx"):
+            continue
+        lines.append(f"{record.getMessage()}\n{record.exc_text or ''}")
+        if record.exc_info and not record.exc_text:
+            lines.append(logging.Formatter().formatException(record.exc_info))
+    return "\n".join(lines)
+
+
+def test_query_validation_error_does_not_echo_the_value(client, caplog):
+    with caplog.at_level(logging.DEBUG):
+        response = client.get("/api/trash", params={"limit": MARKER})
     assert response.status_code == 422
     assert MARKER not in response.text
+    assert MARKER not in _server_log(caplog)
 
 
 def test_body_validation_errors_keep_their_input():
@@ -213,15 +228,19 @@ def test_failing_search_query_leaves_no_marker_in_logs_or_body(client, monkeypat
         response = client.get("/api/search", params={"q": MARKER})
     assert response.status_code == 500
     assert MARKER not in response.text
-    # The test client's own httpx logger records the URL it requested; that is
-    # the client side of this test, not a server log, so it is left out.
-    server_lines = "\n".join(
-        f"{record.getMessage()}\n{record.exc_text or ''}"
-        for record in caplog.records
-        if not record.name.startswith("httpx")
-    )
-    for record in caplog.records:
-        if record.exc_info and not record.exc_text:
-            server_lines += "\n" + logging.Formatter().formatException(record.exc_info)
+    server_lines = _server_log(caplog)
     assert "no_such_table" in server_lines  # the error was logged...
     assert MARKER not in server_lines  # ...without its parameters
+
+
+@pytest.mark.parametrize("path", ["/api/notes/search", "/api/documents/search", "/api/search"])
+def test_a_quote_in_a_search_query_is_searched_not_logged(client, caplog, path):
+    """A `"` used to end the FTS5 phrase early: the rest of the query became
+    FTS syntax, the driver error (with query words in it) was a 500, and the
+    500 handler logged it."""
+    word = "QUOTEMARKER7731"
+    query = f'ab" {word}:VAL "cd sk-live.TOK'
+    with caplog.at_level(logging.DEBUG):
+        response = client.get(path, params={"q": query})
+    assert response.status_code == 200, response.text
+    assert word not in _server_log(caplog)
