@@ -307,6 +307,141 @@ test("old Documents and Knowledge URLs land in the Notes space without the query
   await page.context().close();
 });
 
+// M3 storage routing. Credential-shaped values are put together from pieces.
+const pgUrl = (stamp) => "postgres" + "://app:" + `pw${stamp}x` + "@db.internal:5432/main";
+const ghToken = (stamp) => "gh" + "p_" + `A1b2C3d4E5f6G7h8I9j0K1l2M3n4${stamp}`;
+
+async function pasteInto(locator, text) {
+  await locator.evaluate((el, value) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", value);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+test("a secret pasted into a document is held, then moved to the vault", async () => {
+  const page = await newPage("/notes");
+  const stamp = Date.now();
+  const doc = await api(page, "POST", "/api/documents", { title: `Vault doc ${stamp}`, content: "<p>start</p>" });
+  await page.goto(`${BASE}/notes?doc=${doc.id}`);
+  const editor = page.locator(".forge-document-editor");
+  await editor.click();
+  await page.keyboard.press("End");
+  await pasteInto(editor, `DB is ${pgUrl(stamp)} today`);
+
+  const chip = page.getByRole("dialog", { name: /Looks like a secret: Connection string/ });
+  await chip.waitFor();
+  const name = chip.getByLabel("Name in the vault");
+  assert.equal(await name.inputValue(), "postgres-url");
+  assert.ok(!(await editor.innerText()).includes(`pw${stamp}x`), "nothing is inserted while the paste is held");
+  await name.fill(`db-${stamp}`);
+  await chip.getByRole("button", { name: "Move to vault" }).click();
+  await chip.waitFor({ state: "detached" });
+  await page.waitForFunction((n) => document.querySelector(".forge-document-editor")?.innerText.includes(`[secret: ${n}]`), `db-${stamp}`);
+  const text = await editor.innerText();
+  assert.ok(text.includes("DB is ") && text.includes(" today"), "the text around the secret is kept");
+
+  const secrets = await api(page, "GET", `/api/secrets/secrets?q=db-${stamp}`);
+  assert.equal(secrets.length, 1);
+  await page.waitForTimeout(1200); // autosave
+  const saved = await api(page, "GET", `/api/documents/${doc.id}`);
+  assert.ok(!saved.content.includes(`pw${stamp}x`), "the password never reaches the document");
+
+  // The same value under the same name: Use existing, never a second secret.
+  await editor.click();
+  await pasteInto(editor, pgUrl(stamp));
+  await chip.waitFor();
+  await chip.getByLabel("Name in the vault").fill(`db-${stamp}`);
+  await chip.getByRole("button", { name: "Move to vault" }).click();
+  await chip.getByRole("button", { name: "Use existing" }).click();
+  await chip.waitFor({ state: "detached" });
+  assert.equal((await api(page, "GET", `/api/secrets/secrets?q=db-${stamp}`)).length, 1);
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test("in a note, Esc cancels a held paste and Keep as text inserts it", async () => {
+  const page = await newPage("/notes");
+  const stamp = Date.now();
+  const title = `Paste note ${stamp}`;
+  await api(page, "POST", "/api/notes", { title, content: "", pos_x: 1200, pos_y: 700 });
+  await page.goto(`${BASE}/notes?view=board`);
+  const card = page.locator(`xpath=//input[@value="${title}"]/ancestor::div[contains(@class, "absolute")][1]`);
+  await card.getByText("Click to write…").click();
+  const textarea = card.locator("textarea");
+  await textarea.waitFor();
+
+  await pasteInto(textarea, ghToken(stamp));
+  const chip = page.getByRole("dialog", { name: /Looks like a secret: API key/ });
+  await chip.waitFor();
+  assert.equal(await chip.getByLabel("Name in the vault").inputValue(), "github-token");
+  await page.keyboard.press("Escape");
+  await chip.waitFor({ state: "detached" });
+  assert.equal(await textarea.inputValue(), "", "Esc inserts nothing");
+
+  await textarea.focus();
+  await pasteInto(textarea, ghToken(stamp));
+  await chip.getByRole("button", { name: "Keep as text" }).click();
+  await chip.waitFor({ state: "detached" });
+  assert.equal(await textarea.inputValue(), ghToken(stamp));
+
+  // A .env block opens the review table instead.
+  await pasteInto(textarea, `\nAPI_${stamp}=${ghToken(stamp)}\nDEBUG=false`);
+  const review = page.getByRole("dialog", { name: "Import secrets" });
+  await review.waitFor();
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await review.waitFor({ state: "detached" });
+  assert.equal(await textarea.inputValue(), ghToken(stamp), "cancelling the review inserts nothing");
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test("Secrets imports a .env file through the review table, idempotently", async () => {
+  const page = await newPage("/secrets");
+  const stamp = Date.now();
+  const envText = `# e2e\nIMPORT_A_${stamp}=${ghToken(stamp)}\nIMPORT_B_${stamp}=plain-value\n`;
+  const openReview = async () => {
+    await page.getByRole("button", { name: "Import .env" }).click();
+    const dialog = page.getByRole("dialog", { name: "Import a .env file" });
+    await dialog.getByLabel(".env contents").fill(envText);
+    await dialog.getByRole("button", { name: "Review" }).click();
+    return dialog;
+  };
+
+  let dialog = await openReview();
+  await dialog.getByText("New").first().waitFor();
+  assert.ok(!(await dialog.innerText()).includes(ghToken(stamp)), "values are masked until Reveal");
+  await dialog.getByRole("button", { name: "Import 2 secrets" }).click();
+  await dialog.getByText("2 created").waitFor();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const imported = await api(page, "GET", `/api/secrets/secrets?q=${stamp}`);
+  assert.equal(imported.length, 2);
+  assert.ok(imported.every((s) => s.type === "env_var"));
+
+  // The same file again: both already there, nothing to import.
+  dialog = await openReview();
+  await dialog.getByText("Exists, same value").first().waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Import 0 secrets" }).isDisabled(), true);
+  await dialog.getByRole("button", { name: "Done" }).click();
+  assert.equal((await api(page, "GET", `/api/secrets/secrets?q=${stamp}`)).length, 2);
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
+test("demo data status is reported, and Load is offered only on an empty Forge", async () => {
+  const page = await newPage("/settings#demo-data");
+  const status = await api(page, "GET", "/api/demo");
+  const card = page.locator("#demo-data");
+  await card.waitFor();
+  if (!status.can_load) {
+    await card.getByText(/No demo data loaded|Loaded:/).waitFor();
+    await page.goto(`${BASE}/`);
+    await page.getByRole("button", { name: "JWT" }).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "Load demo data" }).count(), 0);
+  }
+  await page.context().close();
+});
+
 browser = await chromium.launch();
 let failed = 0;
 for (const { name, fn } of tests) {

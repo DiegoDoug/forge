@@ -14,6 +14,7 @@ import { useKnowledgeList } from "@/features/knowledge/api";
 import { KnowledgeLinkPanel } from "@/features/knowledge/knowledge-link-panel";
 import { KnowledgeTagPicker } from "@/features/knowledge/knowledge-tag-picker";
 import { ProjectPicker } from "@/features/projects/project-picker";
+import { useHeldPaste } from "@/features/secrets/use-held-paste";
 import { cn } from "@/lib/utils";
 import type { Note } from "./api";
 import { useNoteMutations } from "./api";
@@ -38,6 +39,28 @@ export function NoteCard({ note, highlighted, dimmed }: { note: Note; highlighte
   const [size, setSize] = useState({ width: note.width, height: note.height });
   const resizing = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Where a held paste goes once the user chooses (M3 storage routing).
+  const pasteAt = useRef({ start: 0, end: 0 });
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  const heldPaste = useHeldPaste({
+    projectId: note.project_id,
+    insert: (text) => {
+      const { start, end } = pasteAt.current;
+      const current = contentRef.current;
+      const next = current.slice(0, start) + text + current.slice(end);
+      setContent(next);
+      scheduleSave({ content: next });
+      setEditing(true);
+      requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.focus();
+        ta.selectionStart = ta.selectionEnd = start + text.length;
+      });
+    },
+  });
 
   useEffect(() => {
     if (!editing) {
@@ -209,16 +232,27 @@ export function NoteCard({ note, highlighted, dimmed }: { note: Note; highlighte
         }}
       />
 
+      {heldPaste.element}
       <div className="min-h-0 flex-1 overflow-auto px-2.5 pb-1.5">
         {editing ? (
           <textarea
+            ref={textareaRef}
             autoFocus
             value={content}
             onChange={(e) => {
               setContent(e.target.value);
               scheduleSave({ content: e.target.value });
             }}
-            onBlur={() => setEditing(false)}
+            onPaste={(e) => {
+              const ta = e.currentTarget;
+              const rect = ta.getBoundingClientRect();
+              pasteAt.current = { start: ta.selectionStart, end: ta.selectionEnd };
+              if (heldPaste.onPaste(e.clipboardData.getData("text/plain"), { left: rect.left, top: rect.top, bottom: rect.bottom })) {
+                e.preventDefault();
+              }
+            }}
+            // The held-paste chip takes focus; the note stays in edit mode.
+            onBlur={() => !heldPaste.pending && setEditing(false)}
             className="h-full w-full resize-none bg-transparent text-sm outline-none"
             placeholder="Write in markdown…"
           />

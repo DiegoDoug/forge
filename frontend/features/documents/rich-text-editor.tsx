@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
+import { useHeldPaste } from "@/features/secrets/use-held-paste";
 import { RichTextToolbar } from "./rich-text-toolbar";
 
 export function RichTextEditor({
@@ -10,15 +11,47 @@ export function RichTextEditor({
   title,
   onChange,
   placeholder = "Start writing…",
+  projectId,
 }: {
   documentId: string;
   html: string;
   title: string;
   onChange: (html: string) => void;
   placeholder?: string;
+  /** New secrets from a held paste go into this project. */
+  projectId?: string | null;
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   const lastDocId = useRef<string | null>(null);
+  // Where a held paste goes once the user chooses (M3 storage routing).
+  const pasteRange = useRef<Range | null>(null);
+  const heldPaste = useHeldPaste({
+    projectId,
+    insert: (text) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.focus();
+      const selection = window.getSelection();
+      if (selection && pasteRange.current) {
+        selection.removeAllRanges();
+        selection.addRange(pasteRange.current);
+      }
+      // Fires `input`, so the change is saved like typing.
+      document.execCommand("insertText", false, text);
+      pasteRange.current = null;
+    },
+  });
+
+  function handlePaste(event: React.ClipboardEvent<HTMLDivElement>) {
+    const selection = window.getSelection();
+    const range = selection && selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+    let rect = range?.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) rect = event.currentTarget.getBoundingClientRect();
+    if (heldPaste.onPaste(event.clipboardData.getData("text/plain"), { left: rect.left, top: rect.top, bottom: rect.bottom })) {
+      event.preventDefault();
+      pasteRange.current = range;
+    }
+  }
 
   // Sync DOM from the `html` prop when switching documents, or when it
   // changes for the current document while the editor isn't focused (e.g.
@@ -68,13 +101,16 @@ export function RichTextEditor({
   return (
     <div className="flex h-full flex-col">
       <RichTextToolbar editorRef={editorRef} onCommand={emitChange} onPrint={handlePrint} />
+      {heldPaste.element}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div
           ref={editorRef}
           contentEditable
           suppressContentEditableWarning
           onInput={emitChange}
-          onBlur={emitChange}
+          onPaste={handlePaste}
+          // Autosave pauses while a paste is held.
+          onBlur={() => !heldPaste.pending && emitChange()}
           data-placeholder={placeholder}
           className="forge-document-editor prose prose-sm dark:prose-invert mx-auto min-h-full max-w-3xl px-10 py-8 text-sm outline-none empty:before:pointer-events-none empty:before:text-muted-foreground empty:before:content-[attr(data-placeholder)]"
         />

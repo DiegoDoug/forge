@@ -7,6 +7,7 @@ from app.api.routes import (
     auth,
     converters,
     crypto,
+    demo,
     documents,
     generators,
     ingest,
@@ -47,3 +48,4 @@ api_router.include_router(knowledge.router)
 api_router.include_router(mcp_tokens.router)
 api_router.include_router(agent_sessions.router)
 api_router.include_router(trash.router)
+api_router.include_router(demo.router)

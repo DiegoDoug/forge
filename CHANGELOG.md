@@ -1,5 +1,37 @@
 # Changelog
 
+## M3: storage routing and first run
+
+Secrets pasted where they don't belong get a way into the vault, and a new
+install has something to try
+(design: [docs/designs/forge-front-door.md](docs/designs/forge-front-door.md)).
+
+### Added
+- **Move to vault / Keep as text.** Paste a key, token, connection string
+  with a password, or private key into a note or document and Forge holds the
+  paste: nothing goes into the editor, so nothing is autosaved or kept in the
+  document's history, until you choose. The chip names what it found and
+  suggests a name (`postgres-url`, `github-token`, ...). **Move to vault**
+  saves it as a secret and puts `[secret: name]` in the text; when the paste
+  had other text around the secret, that text goes in as pasted. **Keep as
+  text** pastes it as is. Esc, clicking or typing elsewhere, or leaving the
+  editor pastes nothing. Every such paste asks again.
+- A name that is already taken never creates a second secret: **Use
+  existing** (offered when the stored value is the same) or **Rename**.
+- **Import .env** on Secrets, and the same review table when a `.env` block or
+  a paste with several secrets lands in an editor. Pick rows, edit names,
+  reveal values, and choose Overwrite or Skip for names that exist. The import
+  runs row by row: the summary lists what was created, overwritten, skipped or
+  failed (with the reason), and importing again retries only the failed rows.
+- **Load demo data** beside Home's examples while Forge is empty: three
+  secrets, three notes and a document, all tagged `demo`. **Settings → Demo
+  data** removes them for good after showing the counts.
+- `POST /api/secrets/secrets/match` (does a secret with this name exist, and
+  does it hold this value; compared on the server) and `GET/POST/DELETE
+  /api/demo`.
+- README: a GIF of the paste flow, and a note on what plain HTTP on a shared
+  network exposes.
+
 ## M2: one Notes space
 
 Notes, documents and the Knowledge Hub are one place

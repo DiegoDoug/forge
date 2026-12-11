@@ -18,6 +18,7 @@ import { formatBytes } from "@/lib/format";
 import { authApi } from "@/features/auth/api";
 import { McpTokensCard } from "@/features/mcp-tokens/mcp-tokens-card";
 import { NotificationSettingsCard } from "@/features/agent-sessions/notification-settings";
+import { DemoDataCard } from "@/features/demo/demo-data";
 import { settingsApi, themeKey, type BackupBundle } from "@/features/settings/api";
 import { RetentionCard } from "@/features/settings/retention-card";
 import { AiProvidersCard } from "@/features/settings/ai-providers-card";
@@ -215,6 +216,7 @@ export default function SettingsPage() {
               Manage projects
             </Link>
           </ToolCard>
+          <DemoDataCard />
         </div>
 
         <Separator />

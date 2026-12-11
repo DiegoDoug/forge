@@ -4,9 +4,12 @@ Forge is a self-hosted developer toolbox that combines a password/secrets
 manager, a notes board, code/crypto utilities, and a universal format
 converter into one application you run on your own hardware.
 
+![Pasting a token on Home, then a connection string into a document, which Forge offers to move to the vault](docs/images/paste-flow.gif)
+
 ## Features
 
 - **Secrets** — encrypted secret storage with folders, tags, favorites, and version history
+- **Paste routing** — paste a key, token, connection string or private key into a note or document and Forge holds it before it is saved: **Move to vault** stores it as a secret and leaves `[secret: name]` in the text, **Keep as text** pastes it, Esc pastes nothing. A `.env` block, or a paste with several secrets, opens an import table instead. Secrets also has **Import .env**
 - **Notes** — notes and documents in one list you can search, filter by type, tag and project, and link to each other. Notes also lay out on a drag-and-resize sticky board with Markdown; documents open in a rich text editor with history and export to TXT, Markdown, Word (.doc/.docx), PDF, and XML. Deleted notes and documents wait in the **Trash** for 30 days
 - **Home** — paste a token, JSON, cron expression, timestamp, key or connection string and Forge recognises it, decodes it in your browser, and offers the next step (open the right tool, copy a field, save it as a secret or note). Pinned tools, recent tools and recent notes and documents sit underneath
 - **Tools** — 30 tools on one filterable page, each at its own URL: JSON/YAML/XML/CSV, diff, regex, cron, timestamps, time zones, colors, Base64, URL/Unicode, QR codes, hashing and checksums, JWT decode/verify/build, AES-256-GCM, RSA, ECDSA, password/UUID/NanoID/API key generators, and document conversion (PDF, Office, HTML, images, audio) into clean Markdown
@@ -45,6 +48,17 @@ converter into one application you run on your own hardware.
    Database migrations run on their own when the backend starts.
 
 5. Open `http://localhost:8585` in your browser (or the port you set as `FORGE_PORT` in `.env`) and follow the setup screen to create your master password.
+
+6. To look around before adding your own data, click **Load demo data** on Home. It is offered only while Forge is empty; the demo items carry a `demo` tag, and **Settings → Demo data** removes them in one click.
+
+### Plain HTTP on your network
+
+Forge serves plain HTTP on port 8585 of every network interface. Anyone who
+can see the traffic between your browser and Forge (others on a shared or
+public Wi-Fi, for example) can read what you send, including secret values
+you reveal or save and your master password when you unlock. On a network you
+don't fully trust, bind the port to `127.0.0.1` or put Forge behind a reverse
+proxy with TLS; see [docs/Deployment.md](docs/Deployment.md#tls).
 
 ## Upgrading
 

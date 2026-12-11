@@ -621,6 +621,30 @@ export function shannonBits(text: string): number {
  * least HIGH_ENTROPY_MIN_BITS bits per character. UUIDs and hex hashes count,
  * by design: they are often credentials.
  */
+/** A vault name for each API key prefix, most specific first (sk_live_ before sk-). */
+export const API_KEY_NAMES: [string, string][] = [
+  ["sk_live_", "stripe-key"],
+  ["sk_test_", "stripe-key"],
+  ["rk_live_", "stripe-key"],
+  ["pk_live_", "stripe-key"],
+  ["github_pat_", "github-token"],
+  ["ghp_", "github-token"],
+  ["gho_", "github-token"],
+  ["ghu_", "github-token"],
+  ["ghs_", "github-token"],
+  ["ghr_", "github-token"],
+  ["glpat-", "gitlab-token"],
+  ["xox", "slack-token"],
+  ["AKIA", "aws-access-key"],
+  ["ASIA", "aws-access-key"],
+  ["AIza", "google-api-key"],
+  ["SG.", "sendgrid-key"],
+  ["npm_", "npm-token"],
+  ["pypi-", "pypi-token"],
+  ["hf_", "huggingface-token"],
+  ["sk-", "api-key"],
+];
+
 /** True for a token that starts with a well-known API key prefix (sk-, ghp_, AKIA, ...). */
 export function hasApiKeyPrefix(input: string): boolean {
   const text = input.trim();

@@ -90,6 +90,27 @@ async def get_secret(session: AsyncSession, secret_id: str, *, reveal: bool = Fa
     return secret, value, metadata
 
 
+async def match_secrets(session: AsyncSession, items: list[tuple[str, str]]) -> list[tuple[str, str | None, bool]]:
+    """For each (name, value): the existing secret with that name, and
+    whether its stored value equals ``value``. Values are compared here so the
+    browser never needs to reveal a stored one."""
+    names = {name for name, _ in items}
+    if not names:
+        return []
+    result = await session.execute(select(Secret).where(Secret.name.in_(names)).order_by(Secret.created_at))
+    by_name: dict[str, list[Secret]] = {}
+    for secret in result.scalars().all():
+        by_name.setdefault(secret.name, []).append(secret)
+    crypto = get_vault_crypto()
+    out: list[tuple[str, str | None, bool]] = []
+    for name, value in items:
+        candidates = by_name.get(name, [])
+        match = next((c for c in candidates if crypto.decrypt_str(c.encrypted_value) == value), None)
+        chosen = match or (candidates[0] if candidates else None)
+        out.append((name, chosen.id if chosen else None, match is not None))
+    return out
+
+
 async def create_secret(session: AsyncSession, data: SecretCreateIn) -> Secret:
     crypto = get_vault_crypto()
     secret = Secret(

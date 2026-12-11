@@ -7,6 +7,7 @@ import { Lock, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { PageHeader } from "@/components/page-header";
+import { LoadDemoDataButton } from "@/features/demo/demo-data";
 import { DetectedPanel, type SaveSecretState } from "@/features/home/detected-panel";
 import { decideCopy } from "@/lib/copy-guard";
 import { PinnedTools } from "@/features/home/pinned-tools";
@@ -315,6 +316,7 @@ export default function HomePage() {
                   {chip.label}
                 </button>
               ))}
+              <LoadDemoDataButton />
             </div>
           ) : null}
         </div>

@@ -17,6 +17,7 @@ import { Toolbar } from "@/components/toolbar";
 import { formatRelativeTime } from "@/lib/format";
 import { useSecrets, secretsApi, type SecretDetail } from "@/features/secrets/api";
 import { SECRET_TYPE_LABELS } from "@/features/secrets/secret-types";
+import { EnvImportButton } from "@/features/secrets/env-import-button";
 import { SecretDetailSheet } from "@/features/secrets/secret-detail-sheet";
 import { SecretFormDialog } from "@/features/secrets/secret-form-dialog";
 import { SecretsFilters } from "@/features/secrets/secrets-filters";
@@ -90,16 +91,19 @@ export default function SecretsPage() {
         title="Secrets"
         description="Encrypted secrets, API keys, and credentials"
         actions={
-          <Button
-            size="sm"
-            onClick={() => {
-              setEditSecret(null);
-              setFormOpen(true);
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            New secret
-          </Button>
+          <>
+            <EnvImportButton projectId={projectId} />
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditSecret(null);
+                setFormOpen(true);
+              }}
+            >
+              <Plus className="h-4 w-4" />
+              New secret
+            </Button>
+          </>
         }
       />
 

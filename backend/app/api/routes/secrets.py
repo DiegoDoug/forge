@@ -11,6 +11,8 @@ from app.schemas.secrets import (
     FolderOut,
     SecretCreateIn,
     SecretDetailOut,
+    SecretMatchIn,
+    SecretMatchOut,
     SecretSummaryOut,
     SecretUpdateIn,
     SecretVersionOut,
@@ -58,6 +60,12 @@ async def list_secrets(
 async def create_secret(body: SecretCreateIn, session: SessionDep) -> SecretDetailOut:
     secret = await service.create_secret(session, body)
     return SecretDetailOut(**_summary(secret).model_dump(), value=None, metadata=body.metadata)
+
+
+@router.post("/secrets/match", response_model=list[SecretMatchOut])
+async def match_secrets(body: SecretMatchIn, session: SessionDep) -> list[SecretMatchOut]:
+    matches = await service.match_secrets(session, [(item.name, item.value) for item in body.items])
+    return [SecretMatchOut(name=name, secret_id=secret_id, value_matches=same) for name, secret_id, same in matches]
 
 
 @router.get("/secrets/{secret_id}", response_model=SecretDetailOut)

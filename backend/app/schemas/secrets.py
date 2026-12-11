@@ -52,6 +52,26 @@ class SecretCreateIn(BaseModel):
     favorite: bool = False
 
 
+class SecretMatchItemIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    value: str
+
+
+class SecretMatchIn(BaseModel):
+    """Names (and values) about to be saved: a paste moved to the vault or a
+    `.env` import checks for an existing secret before creating one."""
+
+    items: list[SecretMatchItemIn] = Field(max_length=500)
+
+
+class SecretMatchOut(BaseModel):
+    name: str
+    # The existing secret with this name (the one holding the same value, if any).
+    secret_id: str | None
+    # True when that secret's stored value equals the given value.
+    value_matches: bool
+
+
 class SecretUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     type: SecretType | None = None

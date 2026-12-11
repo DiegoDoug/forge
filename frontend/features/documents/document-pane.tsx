@@ -165,6 +165,7 @@ export function DocumentPane({ documentId, onClose }: { documentId: string; onCl
           documentId={documentId}
           html={content}
           title={title}
+          projectId={doc.project_id}
           onChange={(html) => {
             setContent(html);
             scheduleSave({ content: html });
