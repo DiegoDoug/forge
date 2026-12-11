@@ -4,6 +4,15 @@
 
 Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-12-08).
 
+### Import table: one status line for "already in the vault"
+
+**What:** After an import, a row whose secret already holds the same value reads "Already there: Already in the vault with this value". Show one phrase instead.
+**Why:** The label and its reason say the same thing twice (QA ISSUE-002, 2026-12-11, low).
+**Context:** `frontend/features/secrets/env-import.tsx`: the status cell joins the outcome label with `outcome.reason`; drop the reason for the `unchanged` status or shorten it.
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### Unit test: a failing detect() never logs the input
 
 **What:** Add a unit test that makes `detect()` throw and asserts that no `console` call receives the pasted input.
