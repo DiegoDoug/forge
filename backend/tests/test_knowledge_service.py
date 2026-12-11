@@ -424,3 +424,19 @@ async def test_purge_links_for_removes_orphans_from_either_side(db_session):
         )
     )
     assert result.scalars().all() == []
+
+
+# --- M2: untitled notes list under their first line --------------------------
+
+
+async def test_untitled_note_lists_under_its_first_line(db_session):
+    await _make_note(db_session, title="", content="\n\n  Groceries for Sunday  \nmilk\neggs")
+    await _make_note(db_session, title="", content="")
+    await _make_note(db_session, title="", content="x" * 200)
+    await _make_document(db_session, title="", content="<p>Body</p>")
+    items, _, _ = await knowledge_service.list_knowledge(db_session)
+    titles = sorted(item.title for item in items)
+    assert "Groceries for Sunday" in titles
+    assert "x" * 80 in titles
+    # An empty note and an untitled document keep the generic title.
+    assert titles.count("Untitled") == 2

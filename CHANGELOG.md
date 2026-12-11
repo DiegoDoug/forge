@@ -1,5 +1,36 @@
 # Changelog
 
+## M2: one Notes space
+
+Notes, documents and the Knowledge Hub are one place
+(design: [docs/designs/forge-front-door.md](docs/designs/forge-front-door.md)).
+
+### Added
+- **Notes** lists notes and documents together, newest first. Show All, Notes
+  or Docs; filter by tags and project (the project menu ends with "Manage
+  projects"); search both at once. An untitled note lists under its first
+  line.
+- **List / Board** toggle. Board is the sticky-note board and shows notes
+  only: Docs is disabled there ("Board view shows notes only") and leaving
+  Board brings back the type you had. Search and tag filters dim the notes
+  that don't match instead of moving anything.
+- Documents open in an editor pane beside the list, with autosave, project,
+  pin, tags and links, export and delete. A note opens highlighted on the
+  board.
+- Home's recent list shows notes and documents, each with its type icon.
+
+### Changed
+- The sidebar reaches its final five: Home, Secrets, Notes, Tools, Agents.
+  Documents and Knowledge are no longer separate entries.
+- A saved **Documents** pin becomes **Notes** (once, if Notes is already
+  pinned).
+
+### Redirects
+- `/documents?open=<id>&project_id=<id>` opens that document in Notes with
+  the project filter set. `/knowledge` keeps its type, tag and project
+  filters; a search query in an old link is dropped, so it never moves into a
+  new URL. Search text in Notes stays out of the URL too.
+
 ## M1: front door
 
 Forge's first screen and navigation, rebuilt around what you came to do

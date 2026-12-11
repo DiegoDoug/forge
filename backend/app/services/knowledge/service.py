@@ -17,6 +17,17 @@ from app.services.documents import service as documents_service
 from app.services.notes import service as notes_service
 
 _EXCERPT_LENGTH = 140
+_FALLBACK_TITLE_LENGTH = 80
+
+
+def note_display_title(note: Note) -> str:
+    """An untitled note lists under its first non-blank line (M2 Notes space)."""
+    if note.title:
+        return note.title
+    for line in note.content.splitlines():
+        if line.strip():
+            return line.strip()[:_FALLBACK_TITLE_LENGTH]
+    return "Untitled"
 _LINK_MODELS: dict[str, tuple[type, str]] = {
     "note": (NoteTagLink, "note_id"),
     "document": (DocumentTagLink, "document_id"),
@@ -153,7 +164,7 @@ async def list_knowledge(
                 KnowledgeItem(
                     type="note",
                     id=note.id,
-                    title=note.title or "Untitled",
+                    title=note_display_title(note),
                     excerpt=note.content[:_EXCERPT_LENGTH],
                     tags=tags,
                     project_id=note.project_id,

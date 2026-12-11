@@ -24,7 +24,7 @@ export function SearchResultList({ results, query }: { results: SearchResults; q
       {results.notes.length > 0 ? (
         <ResultGroup title="Notes" icon={StickyNote}>
           {results.notes.map((n) => (
-            <ResultRow key={n.id} href={`/notes?open=${n.id}`} icon={StickyNote} label={n.title} sublabel={n.excerpt} />
+            <ResultRow key={n.id} href={`/notes?view=board&open=${n.id}`} icon={StickyNote} label={n.title} sublabel={n.excerpt} />
           ))}
         </ResultGroup>
       ) : null}
@@ -32,7 +32,7 @@ export function SearchResultList({ results, query }: { results: SearchResults; q
       {results.documents.length > 0 ? (
         <ResultGroup title="Documents" icon={FileText}>
           {results.documents.map((d) => (
-            <ResultRow key={d.id} href={`/documents?open=${d.id}`} icon={FileText} label={d.title} />
+            <ResultRow key={d.id} href={`/notes?doc=${d.id}`} icon={FileText} label={d.title} />
           ))}
         </ResultGroup>
       ) : null}

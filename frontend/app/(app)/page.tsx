@@ -175,7 +175,7 @@ export default function HomePage() {
       return notesApi.create({ title: shown?.kind === "text" ? firstLine : `${shown?.label ?? "Note"}`, content: input });
     },
     onSuccess: (note) => {
-      toast.success("Saved to Notes", { action: { label: "View", onClick: () => router.push(`/notes?open=${note.id}`) } });
+      toast.success("Saved to Notes", { action: { label: "View", onClick: () => router.push(`/notes?view=board&open=${note.id}`) } });
       setValue("", true);
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Couldn't save the note."),

@@ -2,83 +2,134 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Archive, Plus } from "lucide-react";
+import { Archive, FilePlus, Plus } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/page-header";
-import { SearchField } from "@/components/search-field";
-import { Toolbar } from "@/components/toolbar";
+import { Button } from "@/components/ui/button";
+import { useDocumentMutations } from "@/features/documents/api";
+import { DocumentPane } from "@/features/documents/document-pane";
+import { useKnowledgeList, type KnowledgeItem } from "@/features/knowledge/api";
 import { useNoteMutations, useNotes, useNoteSearch } from "@/features/notes/api";
 import { NOTE_COLORS } from "@/features/notes/note-colors";
 import { NotesBoard } from "@/features/notes/notes-board";
-import { ProjectPicker } from "@/features/projects/project-picker";
+import { NotesList } from "@/features/notes/notes-list";
+import { NotesToolbar } from "@/features/notes/notes-toolbar";
+import {
+  clearFilters,
+  hasActiveFilters,
+  itemState,
+  readSpaceParams,
+  spaceHref,
+  switchView,
+  type SpaceState,
+  type SpaceType,
+} from "@/features/notes/space";
+import { cn } from "@/lib/utils";
 
 export default function NotesPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const openId = searchParams.get("open");
-  const [showArchived, setShowArchived] = useState(false);
+  const state = useMemo(() => readSpaceParams(new URLSearchParams(searchParams.toString())), [searchParams]);
+
+  // The search text lives here, never in the URL (see features/notes/space.ts).
   const [query, setQuery] = useState("");
   // Pasted text never leaves the page as a search (M1 paste gate).
   const [queryGated, setQueryGated] = useState(false);
-  const [projectId, setProjectId] = useState<string | null>(() => searchParams.get("project_id"));
-  const { create } = useNoteMutations();
+  const [showArchived, setShowArchived] = useState(false);
+  // The type to restore when leaving Board view.
+  const [typeBeforeBoard, setTypeBeforeBoard] = useState<SpaceType>(state.view === "list" ? state.type : "all");
 
-  const notesQuery = useNotes(showArchived, projectId ?? undefined);
-  const isSearching = query.trim().length > 0 && !queryGated;
-  // Search only supplies *which* notes match — the board itself always
-  // renders from notesQuery so every note keeps its real canvas position;
-  // non-matches are dimmed in NotesBoard rather than removed (see
-  // notes-board.tsx). This preserves the "spatial position is information"
-  // property that a result-set swap would defeat.
-  const searchQuery = useNoteSearch(isSearching ? query : "");
+  const { create: createNote } = useNoteMutations();
+  const { create: createDocument } = useDocumentMutations();
 
-  const notes = notesQuery.data ?? [];
+  const searching = query.trim().length > 0 && !queryGated;
+  const filtered = hasActiveFilters(state, searching ? query : "");
+
+  function go(next: SpaceState, mode: "push" | "replace" = "replace") {
+    if (next.view === "list") setTypeBeforeBoard(next.type);
+    router[mode](spaceHref(next));
+  }
+
+  // --- List view: one query for notes and documents -------------------------
+  const listQuery = useKnowledgeList(
+    {
+      q: searching ? query : undefined,
+      type: state.type,
+      tagIds: state.tagIds.length ? state.tagIds : undefined,
+      projectId: state.projectId,
+    },
+    state.view === "list",
+  );
+
+  // --- Board view: notes keep their canvas; filters dim, never remove ------
+  const notesQuery = useNotes(showArchived, state.projectId ?? undefined);
+  const noteSearch = useNoteSearch(state.view === "board" && searching ? query : "");
+  const boardTagQuery = useKnowledgeList(
+    { type: "note", tagIds: state.tagIds, projectId: state.projectId },
+    state.view === "board" && state.tagIds.length > 0,
+  );
   const matchIds = useMemo(() => {
-    if (!isSearching || !searchQuery.data) return null;
-    return new Set(searchQuery.data.map((n) => n.id));
-  }, [isSearching, searchQuery.data]);
-  const boardIsLoading = notesQuery.isLoading || (isSearching && searchQuery.isLoading);
-  const boardIsError = notesQuery.isError;
-  const retryBoard = () => notesQuery.refetch();
+    let ids: Set<string> | null = null;
+    if (searching && noteSearch.data) ids = new Set(noteSearch.data.map((n) => n.id));
+    // A capped tag result would dim notes that do match, so it only dims when complete.
+    if (state.tagIds.length && boardTagQuery.data && !boardTagQuery.data.truncated) {
+      const tagged = new Set(boardTagQuery.data.items.map((i) => i.id));
+      ids = ids ? new Set([...ids].filter((id) => tagged.has(id))) : tagged;
+    }
+    return ids;
+  }, [searching, noteSearch.data, state.tagIds.length, boardTagQuery.data]);
 
-  function handleNewNote() {
+  async function handleNewNote() {
     const color = NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)].hex;
-    create.mutate({
+    const note = await createNote.mutateAsync({
       pos_x: 40 + Math.random() * 200,
       pos_y: 40 + Math.random() * 120,
       color,
-      project_id: projectId ?? undefined,
+      project_id: state.projectId ?? undefined,
     });
+    router.push(spaceHref({ ...switchView(state, "board", state.type), open: note.id }));
   }
 
-  // Deep-link from the Workbench Quick Actions panel (?new=1): start the
-  // note-creation flow immediately, then drop the param so it doesn't
-  // re-trigger on refresh/back-navigation.
+  async function handleNewDocument() {
+    const doc = await createDocument.mutateAsync({ title: "", content: "", project_id: state.projectId ?? undefined });
+    const listState = state.view === "board" ? switchView(state, "list", typeBeforeBoard) : state;
+    router.push(spaceHref({ ...listState, doc: doc.id }));
+  }
+
+  // Deep link from Home's quick actions (?new=1): start a note once, then
+  // drop the param so a refresh or Back does not create another.
   const consumedNewParam = useRef(false);
   useEffect(() => {
     if (searchParams.get("new") && !consumedNewParam.current) {
       consumedNewParam.current = true;
-      handleNewNote();
-      router.replace("/notes");
+      void handleNewNote();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  const hrefFor = (item: KnowledgeItem) => spaceHref(itemState(state, item));
 
   return (
     <div className="flex h-full flex-col">
       <PageHeader
         title="Notes"
-        description="An infinite sticky note board — drag, resize, and write in Markdown"
+        description="Notes and documents in one place: search, tag, link, or lay notes out on a board"
         actions={
           <>
-            <Button
-              variant={showArchived ? "secondary" : "outline"}
-              size="sm"
-              onClick={() => setShowArchived((s) => !s)}
-            >
-              <Archive className="h-4 w-4" />
-              {showArchived ? "Viewing archived" : "Archived"}
+            {state.view === "board" ? (
+              <Button
+                variant={showArchived ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={showArchived}
+                onClick={() => setShowArchived((s) => !s)}
+              >
+                <Archive className="h-4 w-4" />
+                {showArchived ? "Viewing archived" : "Archived"}
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={handleNewDocument}>
+              <FilePlus className="h-4 w-4" />
+              New document
             </Button>
             <Button size="sm" onClick={handleNewNote}>
               <Plus className="h-4 w-4" />
@@ -88,26 +139,70 @@ export default function NotesPage() {
         }
       />
 
-      <Toolbar>
-        <SearchField
-          gate
-          value={query}
-          onChange={(value, gated) => {
-            setQuery(value);
-            setQueryGated(gated);
-          }}
-          placeholder="Search notes…" className="max-w-sm flex-1" />
-        <ProjectPicker value={projectId} onChange={setProjectId} className="w-48" />
-      </Toolbar>
-
-      <NotesBoard
-        notes={notes}
-        highlightId={openId}
-        isLoading={boardIsLoading}
-        isError={boardIsError}
-        onRetry={retryBoard}
-        matchIds={matchIds}
+      <NotesToolbar
+        query={query}
+        onQueryChange={(value, gated) => {
+          setQuery(value);
+          setQueryGated(gated);
+        }}
+        type={state.type}
+        onTypeChange={(type) => go({ ...state, type })}
+        tagIds={state.tagIds}
+        onTagIdsChange={(tagIds) => go({ ...state, tagIds })}
+        projectId={state.projectId}
+        onProjectChange={(projectId) => go({ ...state, projectId })}
+        view={state.view}
+        onViewChange={(view) => go(switchView(state, view, typeBeforeBoard), "push")}
+        filtered={filtered}
+        onClearFilters={() => {
+          setQuery("");
+          setQueryGated(false);
+          go(clearFilters(state));
+        }}
       />
+
+      {state.view === "board" ? (
+        <>
+          <p className="data-meta border-b border-border px-3 py-1.5">Docs are hidden in Board view.</p>
+          <NotesBoard
+            notes={notesQuery.data ?? []}
+            highlightId={state.open}
+            isLoading={notesQuery.isLoading || (searching && noteSearch.isLoading)}
+            isError={notesQuery.isError}
+            onRetry={() => notesQuery.refetch()}
+            matchIds={matchIds}
+          />
+        </>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <div
+            className={cn(
+              "min-h-0 overflow-y-auto",
+              state.doc ? "hidden w-96 shrink-0 border-r border-border lg:block" : "flex-1",
+            )}
+          >
+            <NotesList
+              data={listQuery.data}
+              isLoading={listQuery.isLoading}
+              isError={listQuery.isError}
+              onRetry={() => listQuery.refetch()}
+              filtered={filtered}
+              onClearFilters={() => {
+                setQuery("");
+                setQueryGated(false);
+                go(clearFilters(state));
+              }}
+              onNewNote={handleNewNote}
+              onNewDocument={handleNewDocument}
+              hrefFor={hrefFor}
+              selectedDocId={state.doc}
+            />
+          </div>
+          {state.doc ? (
+            <DocumentPane key={state.doc} documentId={state.doc} onClose={() => go({ ...state, doc: null }, "push")} />
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

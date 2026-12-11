@@ -1,10 +1,8 @@
 import {
   Bot,
-  FileText,
   FolderKanban,
   Home,
   KeyRound,
-  Library,
   Settings,
   Sparkles,
   StickyNote,
@@ -44,9 +42,7 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { title: "Home", href: "/", icon: Home, description: "Paste anything; pinned and recent tools", shortcut: "H", placement: "primary" },
   { title: "Secrets", href: "/secrets", icon: KeyRound, description: "Encrypted secrets", shortcut: "V", placement: "primary" },
-  { title: "Notes", href: "/notes", icon: StickyNote, description: "Sticky note board", shortcut: "N", placement: "primary" },
-  { title: "Documents", href: "/documents", icon: FileText, description: "Rich text editor, history & export", placement: "sub" },
-  { title: "Knowledge", href: "/knowledge", icon: Library, description: "Search, tag & link notes and documents", shortcut: "K", placement: "sub" },
+  { title: "Notes", href: "/notes", icon: StickyNote, description: "Notes & documents: search, tags, links, board", shortcut: "N", placement: "primary" },
   { title: "Tools", href: "/tools", icon: Wrench, description: "Format, encode, hash, generate & convert", shortcut: "T", placement: "primary" },
   {
     title: "Agents",
