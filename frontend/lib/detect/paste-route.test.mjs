@@ -58,14 +58,18 @@ test("a high-entropy token needs letters and digits", () => {
 });
 
 test("a .env block opens the review table", () => {
-  const route = routePaste("# app\nDATABASE_URL=" + POSTGRES + "\nDEBUG=false\n");
-  assert.deepEqual(route, {
-    kind: "env",
-    rows: [
+  const text = "# app\nDATABASE_URL=" + POSTGRES + "\nDEBUG=false\n";
+  const route = routePaste(text);
+  assert.equal(route.kind, "env");
+  assert.deepEqual(
+    route.rows.map(({ key, value }) => ({ key, value })),
+    [
       { key: "DATABASE_URL", value: POSTGRES },
       { key: "DEBUG", value: "false" },
     ],
-  });
+  );
+  // Each row knows where its value sits, so its marker can go there.
+  assert.deepEqual(route.rows.map((r) => text.slice(r.start, r.end)), [POSTGRES, "false"]);
   assert.equal(routePaste("API_TOKEN=abc").kind, "env");
   // A lower-case single assignment is just text.
   assert.deepEqual(routePaste("x=1"), { kind: "text" });
@@ -88,11 +92,39 @@ test("imported values are replaced by their vault markers; skipped ones stay", a
   const { replaceImported, vaultMarker } = await import("./paste-route.ts");
   assert.equal(vaultMarker("db"), "[secret: db]");
   const text = `A=${GITHUB}\nB=${STRIPE}\nC=plain`;
+  const route = routePaste(text);
+  assert.equal(route.kind, "env");
   assert.equal(
-    replaceImported(text, [
-      { value: GITHUB, name: "A" },
-      { value: STRIPE, name: "stripe" },
+    replaceImported(text, route.rows, [
+      { row: 0, name: "A" },
+      { row: 1, name: "stripe" },
     ]),
     "A=[secret: A]\nB=[secret: stripe]\nC=plain",
+  );
+});
+
+test("a marker replaces only its own value, not other text equal to it (regression)", async () => {
+  const { replaceImported } = await import("./paste-route.ts");
+  // Short and repeated values: a global find-and-replace would rewrite the
+  // key HOST_4_URL and point SSL's line at DEBUG's secret.
+  const text = `export WORKERS=4\nHOST_4_URL=x\n\n# flags\nDEBUG=true\nSSL="true"`;
+  const route = routePaste(text);
+  assert.equal(route.kind, "env");
+  assert.equal(
+    replaceImported(text, route.rows, [
+      { row: 0, name: "WORKERS" },
+      { row: 2, name: "DEBUG" },
+      { row: 3, name: "SSL" },
+    ]),
+    "export WORKERS=[secret: WORKERS]\nHOST_4_URL=x\n\n# flags\nDEBUG=[secret: DEBUG]\nSSL=[secret: SSL]",
+  );
+
+  // Several secrets in prose: each marker goes where its secret was.
+  const prose = `old ${GITHUB}, new ${STRIPE} (and ${GITHUB} again)`;
+  const spans = routePaste(prose);
+  assert.equal(spans.kind, "env");
+  assert.equal(
+    replaceImported(prose, spans.rows, [{ row: 1, name: "stripe" }]),
+    `old ${GITHUB}, new [secret: stripe] (and ${GITHUB} again)`,
   );
 });

@@ -33,10 +33,19 @@ export interface PastedSecret {
   value: string;
 }
 
+/** A row of the `.env` review table, with where its value sits in the pasted text. */
+export interface PastedRow {
+  key: string;
+  value: string;
+  /** The value's span in the pasted text (quotes included): its marker goes here. */
+  start: number;
+  end: number;
+}
+
 export type PasteRoute =
   | { kind: "text" }
   | { kind: "secret"; before: string; secret: PastedSecret; after: string }
-  | { kind: "env"; rows: { key: string; value: string }[] };
+  | { kind: "env"; rows: PastedRow[] };
 
 const PRIVATE_KEY_RE = /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g;
 // Wrapping punctuation that is not part of a token: (key), "key", key.
@@ -92,6 +101,27 @@ function findSecrets(text: string): Span[] {
   return spans.sort((a, b) => a.start - b.start);
 }
 
+// The raw right-hand side of a `.env` line, as parseEnv reads it.
+const ENV_ASSIGN_RE = /^([ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*)(.*?)[ \t\r]*$/;
+
+/** Where each pair's value sits in `text`, in parseEnv's order. */
+function envValueSpans(text: string): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith("#")) {
+      const match = ENV_ASSIGN_RE.exec(line);
+      if (match) {
+        const start = offset + match[1].length;
+        spans.push({ start, end: start + match[2].length });
+      }
+    }
+    offset += line.length + 1;
+  }
+  return spans;
+}
+
 /** Unique names: a second `secret` becomes `secret-2`. */
 function uniqueNames(names: string[]): string[] {
   const seen = new Map<string, number>();
@@ -110,7 +140,10 @@ export function routePaste(text: string): PasteRoute {
     const pairs = parseEnv(trimmed);
     // A single line counts only with an UPPER_CASE key, as in detect().
     if (pairs && (pairs.length > 1 || /^[A-Z][A-Z0-9_]*$/.test(pairs[0][0]))) {
-      return { kind: "env", rows: pairs.map(([key, value]) => ({ key, value })) };
+      const spans = envValueSpans(text);
+      if (spans.length === pairs.length) {
+        return { kind: "env", rows: pairs.map(([key, value], i) => ({ key, value, ...spans[i] })) };
+      }
     }
   }
 
@@ -121,7 +154,7 @@ export function routePaste(text: string): PasteRoute {
     return { kind: "secret", before: text.slice(0, span.start), secret: span.secret, after: text.slice(span.end) };
   }
   const keys = uniqueNames(spans.map((s) => s.secret.name));
-  return { kind: "env", rows: spans.map((s, i) => ({ key: keys[i], value: s.secret.value })) };
+  return { kind: "env", rows: spans.map((s, i) => ({ key: keys[i], value: s.secret.value, start: s.start, end: s.end })) };
 }
 
 /** What replaces a secret in the text once it is in the vault. */
@@ -130,14 +163,22 @@ export function vaultMarker(name: string): string {
 }
 
 /**
- * The pasted text with each imported value replaced by its vault marker.
- * Values the user chose not to import stay as they were.
+ * The pasted text with each imported row's value replaced by its vault
+ * marker, at that row's own place: other text equal to the value (a short
+ * value, a repeated one, part of a key) is left alone. Rows the user chose
+ * not to import stay as they were.
  */
-export function replaceImported(text: string, imported: { value: string; name: string }[]): string {
-  // Longest first, so a value that contains another is replaced whole.
-  const sorted = [...imported].filter((i) => i.value).sort((a, b) => b.value.length - a.value.length);
+export function replaceImported(
+  text: string,
+  rows: { start: number; end: number }[],
+  imported: { row: number; name: string }[],
+): string {
+  const edits = imported
+    .filter((i) => rows[i.row])
+    .map((i) => ({ ...rows[i.row], name: i.name }))
+    .sort((a, b) => b.start - a.start);
   let out = text;
-  for (const { value, name } of sorted) out = out.split(value).join(vaultMarker(name));
+  for (const { start, end, name } of edits) out = out.slice(0, start) + vaultMarker(name) + out.slice(end);
   return out;
 }
 

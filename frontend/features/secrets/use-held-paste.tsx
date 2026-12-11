@@ -2,13 +2,13 @@
 
 import { useCallback, useState } from "react";
 
-import { replaceImported, routePaste, vaultMarker, type PastedSecret } from "@/lib/detect/paste-route";
-import { EnvImportDialog, type EnvRow } from "./env-import";
+import { replaceImported, routePaste, vaultMarker, type PastedRow, type PastedSecret } from "@/lib/detect/paste-route";
+import { EnvImportDialog } from "./env-import";
 import { HeldPasteChip } from "./held-paste-chip";
 
 type Held =
   | { kind: "secret"; text: string; before: string; after: string; secret: PastedSecret; anchor: { left: number; top: number; bottom: number } }
-  | { kind: "env"; text: string; rows: EnvRow[] };
+  | { kind: "env"; text: string; rows: PastedRow[] };
 
 /**
  * Storage routing for an editor (M3). Call `onPaste` from the editor's paste
@@ -58,7 +58,7 @@ export function useHeldPaste({
         projectId={projectId}
         onClose={cancel}
         onKeepAsText={() => done(held.text)}
-        onImported={(imported) => done(replaceImported(held.text, imported))}
+        onImported={(imported) => done(replaceImported(held.text, held.rows, imported))}
       />
     ) : null;
 

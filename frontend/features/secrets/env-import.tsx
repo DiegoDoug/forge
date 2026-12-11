@@ -33,7 +33,8 @@ interface RowState extends EnvRow {
 
 /** Rows that are in the vault once the import ran (created, overwritten or already there). */
 export interface ImportedRow {
-  value: string;
+  /** The row's index in the rows the table was given. */
+  row: number;
   name: string;
 }
 
@@ -131,7 +132,7 @@ export function EnvImportTable({
     const all = latestRows.current.map((r) => ({ ...r, outcome: outcomes.get(r.id) ?? r.outcome }));
     const imported = all
       .filter((r) => r.outcome && ["created", "overwritten", "unchanged"].includes(r.outcome.status))
-      .map((r) => ({ value: r.value, name: r.key.trim() }));
+      .map((r) => ({ row: r.id, name: r.key.trim() }));
     onFinished?.(imported, all.filter((r) => r.outcome?.status === "failed").length);
   }
 
