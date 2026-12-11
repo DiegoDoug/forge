@@ -19,11 +19,13 @@ export default function NotesPage() {
   const openId = searchParams.get("open");
   const [showArchived, setShowArchived] = useState(false);
   const [query, setQuery] = useState("");
+  // Pasted text never leaves the page as a search (M1 paste gate).
+  const [queryGated, setQueryGated] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(() => searchParams.get("project_id"));
   const { create } = useNoteMutations();
 
   const notesQuery = useNotes(showArchived, projectId ?? undefined);
-  const isSearching = query.trim().length > 0;
+  const isSearching = query.trim().length > 0 && !queryGated;
   // Search only supplies *which* notes match — the board itself always
   // renders from notesQuery so every note keeps its real canvas position;
   // non-matches are dimmed in NotesBoard rather than removed (see
@@ -87,7 +89,14 @@ export default function NotesPage() {
       />
 
       <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder="Search notes…" className="max-w-sm flex-1" />
+        <SearchField
+          gate
+          value={query}
+          onChange={(value, gated) => {
+            setQuery(value);
+            setQueryGated(gated);
+          }}
+          placeholder="Search notes…" className="max-w-sm flex-1" />
         <ProjectPicker value={projectId} onChange={setProjectId} className="w-48" />
       </Toolbar>
 

@@ -45,3 +45,10 @@ def test_parse_cron_rejects_out_of_range_field():
 def test_parse_cron_strips_surrounding_whitespace():
     result = cron.parse_cron("  0 12 * * *  ")
     assert result["description"] == "minute=0, hour=12, day of month=*, month=*, day of week=*"
+
+
+@pytest.mark.parametrize("expression", ["0 0 31 2 *", "0 0 30 2 1", "0 0 31 4,6 *"])
+def test_parse_cron_rejects_a_day_that_never_comes(expression):
+    # croniter raises CroniterBadDateError here, not CroniterBadCronError; it was a 500.
+    with pytest.raises(AppError):
+        cron.parse_cron(expression)

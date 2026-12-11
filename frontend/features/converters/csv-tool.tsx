@@ -8,9 +8,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { CopyButton } from "@/components/copy-button";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function CsvTool() {
-  const [input, setInput] = useState("name,role\nAda,Engineer\nGrace,Engineer");
+  const [input, setInput] = useState(useToolInput("name,role\nAda,Engineer\nGrace,Engineer"));
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [headerRow, setHeaderRow] = useState(true);

@@ -122,11 +122,11 @@ self-hosted vault and toolbox reads as calm, precise and trustworthy.
 
 **Product context:** Forge is a self-hosted developer toolbox for one technical
 owner on their own hardware: secrets vault, notes board, documents, converters,
-crypto and generator tools, Agent Sessions, and a workbench home. A web app
+crypto and generator tools (one Tools page), Agent Sessions, and a paste-first Home. A web app
 (Next.js, shadcn/ui on Base UI, Tailwind v4, lucide icons).
 
 **Mode per surface:**
-- Operate: everything in the app shell (Secrets, Notes, Converter, Toolkit, Agent Sessions, Settings, Workbench).
+- Operate: everything in the app shell (Home, Secrets, Notes, Tools, Agent Sessions, Settings).
 - Read: the Documents editor and Knowledge excerpts (68ch measure, relaxed leading).
 - Persuade / Experience: none. Forge has no marketing surface.
 
@@ -265,8 +265,11 @@ Reuse these before building a new one.
 - **Copy to clipboard:** explicit visual confirmation, with a fallback that works
   on plain-HTTP LAN deployments (`frontend/lib/clipboard.ts`).
 - **Forms:** `react-hook-form` + `zod`, inline errors, 32rem column.
-- **Navigation:** every feature is reachable from the sidebar and the command
-  palette (Ctrl/⌘K).
+- **Navigation:** the sidebar holds the five primary entries (Home, Secrets,
+  Notes, Tools, Agents), Documents and Knowledge as sub-entries, and Trash and
+  Settings as utilities (`frontend/lib/nav-registry.ts`). Every feature,
+  including the palette-only Projects and Project Init, is reachable from the
+  command palette (Ctrl/⌘K).
 
 ## Do's and Don'ts
 

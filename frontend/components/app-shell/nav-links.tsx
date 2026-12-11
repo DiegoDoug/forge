@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
-import { getGroupedNavItems, getUtilityNavItems, type NavItem } from "@/lib/nav-registry";
+import { getSidebarItems, getUtilityNavItems, isNavActive, type NavItem } from "@/lib/nav-registry";
 import { usePendingGrants } from "@/features/agent-sessions/live-provider";
 
 // Shared between Sidebar (desktop rail) and MobileNav (drawer) so both
@@ -21,12 +21,8 @@ export function NavLinks({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
-  const groups = getGroupedNavItems();
+  const items = getSidebarItems();
   const utilityItems = getUtilityNavItems();
-
-  function isActive(href: string) {
-    return href === "/" ? pathname === "/" : pathname.startsWith(href);
-  }
 
   function linkClass(active: boolean) {
     if (variant === "rail") {
@@ -53,11 +49,19 @@ export function NavLinks({
   }
 
   function renderItem(item: NavItem) {
-    const active = isActive(item.href);
+    const active = isNavActive(item, pathname);
     const Icon = item.icon;
+    // Sub-entries (Documents, Knowledge) sit indented and muted under Notes.
+    const sub = item.placement === "sub";
     return (
-      <Link key={item.href} href={item.href} onClick={onNavigate} className={linkClass(active)}>
-        <Icon className={iconClass(active)} />
+      <Link
+        key={item.href}
+        href={item.href}
+        onClick={onNavigate}
+        aria-current={active ? "page" : undefined}
+        className={cn(linkClass(active), sub && "ml-4 py-1 text-xs", sub && !active && "opacity-80")}
+      >
+        <Icon className={cn(iconClass(active), sub && "h-3.5 w-3.5")} />
         <span className="truncate">{item.title}</span>
         {item.href === "/agent-sessions" ? <PendingApprovalsBadge /> : null}
       </Link>
@@ -67,27 +71,18 @@ export function NavLinks({
   return (
     <>
       <nav aria-label="Primary" className="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-2">
-        {groups.map(({ group, label, items }) => {
-          const labelId = `nav-group-${group}`;
-          return (
-            <div key={group} role="group" aria-labelledby={labelId} className="flex flex-col gap-0.5">
-              <div id={labelId} className="label-structural px-2.5 pb-1">
-                {label}
-              </div>
-              {items.map(renderItem)}
-            </div>
-          );
-        })}
+        <div className="flex flex-col gap-0.5">{items.map(renderItem)}</div>
       </nav>
 
-      <div
+      <nav
+        aria-label="Utility"
         className={cn(
           "border-t px-3 py-2",
           variant === "rail" ? "border-sidebar-border" : "border-border",
         )}
       >
         {utilityItems.map(renderItem)}
-      </div>
+      </nav>
     </>
   );
 }

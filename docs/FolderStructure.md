@@ -41,7 +41,9 @@ forge/
 │   │   ├── converters/
 │   │   ├── utilities/
 │   │   ├── ingest/
-│   │   ├── workbench/
+│   │   ├── home/                    Home: detected panel, pinned tools, recent tools and notes
+│   │   ├── tools/                   Tools page and /tools/[id]: per-tool components, icons, input
+│   │   ├── workbench/               /api/workbench client and the pin picker Home uses
 │   │   ├── search/
 │   │   ├── settings/
 │   │   ├── trash/                   Trash page data (restore, delete forever)
@@ -50,9 +52,9 @@ forge/
 │   │   ├── ui/                     shadcn/ui primitives (Base UI-based)
 │   │   ├── app-shell/               sidebar, topbar, mobile nav
 │   │   └── command-palette/         ⌘K provider + dialog
-│   ├── lib/                         api client, nav registry, formatting, utils
+│   ├── lib/                         api client, nav registry, tool registry (tool-ids.json), detect(), formatting, utils
 │   ├── hooks/
-│   ├── e2e/                         browser E2E for Agent Sessions and the Trash (run.sh, Playwright; not run in CI)
+│   ├── e2e/                         browser E2E for Agent Sessions, the Trash and the front door (run.sh, Playwright; not run in CI)
 │   └── Dockerfile
 │
 ├── docker/

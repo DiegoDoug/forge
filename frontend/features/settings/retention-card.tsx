@@ -38,6 +38,7 @@ export function RetentionCard() {
 
   return (
     <ToolCard
+      id="retention"
       title="Agent timeline retention"
       description="How long Agent Sessions keeps timeline events. Sessions and grants are always kept."
     >

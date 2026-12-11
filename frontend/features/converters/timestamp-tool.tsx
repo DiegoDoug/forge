@@ -6,10 +6,27 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { OutputField } from "@/components/output-field";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
+
+/** Starting epoch and ISO strings: a handed-in value when it reads as a time, else now. */
+function initialTimes(input: string): { epoch: string; iso: string } {
+  const text = input.trim();
+  if (/^-?\d+(\.\d+)?$/.test(text)) {
+    const n = Number(text);
+    const d = new Date(text.length > 10 ? n : n * 1000);
+    if (!Number.isNaN(d.getTime())) return { epoch: text, iso: d.toISOString() };
+  } else if (text) {
+    const d = new Date(text);
+    if (!Number.isNaN(d.getTime())) return { epoch: Math.floor(d.getTime() / 1000).toString(), iso: text };
+  }
+  const d = new Date();
+  return { epoch: Math.floor(d.getTime() / 1000).toString(), iso: d.toISOString() };
+}
 
 export function TimestampTool() {
-  const [epoch, setEpoch] = useState(() => Math.floor(Date.now() / 1000).toString());
-  const [iso, setIso] = useState(() => new Date().toISOString());
+  const handed = useToolInput("");
+  const [epoch, setEpoch] = useState(() => initialTimes(handed).epoch);
+  const [iso, setIso] = useState(() => initialTimes(handed).iso);
 
   function fromEpoch(value: string) {
     setEpoch(value);

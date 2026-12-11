@@ -9,6 +9,7 @@ from app.models.activity import ActivityAction
 from app.models.base import utcnow
 from app.models.document import Document
 from app.services import activity
+from app.services.fts import prefix_phrase
 
 
 async def _get_or_404(session: AsyncSession, document_id: str) -> Document:
@@ -41,7 +42,7 @@ async def search_documents(session: AsyncSession, query: str, *, project_id: str
         "JOIN documents_fts ON documents.rowid = documents_fts.rowid "
         "WHERE documents_fts MATCH :query AND documents.deleted_at IS NULL"
     )
-    params: dict[str, str] = {"query": f'"{query}"*'}
+    params: dict[str, str] = {"query": prefix_phrase(query)}
     if project_id is not None:
         sql += " AND documents.project_id = :project_id"
         params["project_id"] = project_id

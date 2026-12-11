@@ -27,8 +27,13 @@ Converters/Utilities):
    single-purpose tool panels (see any file in `features/generators/` or
    `features/crypto/` for the pattern) — most Converters/Utilities tools are
    this shape: a `ToolCard` with an input, an action, and an `OutputField`.
-3. Add a page in `app/(app)/<feature>/page.tsx` (or a tab within an existing
-   page — see `app/(app)/crypto/page.tsx` for the tabbed-panel pattern).
+3. Add a page in `app/(app)/<feature>/page.tsx`. A single-purpose tool gets
+   no page of its own: add its ID to `lib/tool-ids.json` and to the backend
+   copy `backend/app/services/tool_ids.json` (a backend test fails if the two
+   differ), its entry in `lib/tool-registry.ts`, its component in
+   `features/tools/tool-components.tsx` and its icon in
+   `features/tools/tool-icons.ts`. It then shows on `/tools`, opens at
+   `/tools/<id>` and is searchable in the ⌘K palette.
 4. Add it to `lib/nav-registry.ts` if it's a top-level section — this
    single list drives both the sidebar and the ⌘K command palette.
 
@@ -40,7 +45,7 @@ Converters/Utilities):
   (`pytest tests/claude_hooks`), and `npm run lint` + `npm test` + `npm run build` in
   `frontend/`. Run the ones your change touches locally first.
 - `npm test` in `frontend/` runs the frontend's unit tests (`node --test`
-  over `features/**/*.test.mjs`; Node 22.18+ loads the `.ts` modules they
+  over `features/**/*.test.mjs` and `lib/**/*.test.mjs`; Node 22.18+ loads the `.ts` modules they
   import by stripping types, so keep those modules free of `@/` imports).
 - `npm run build` in `frontend/` must pass (it runs `tsc` as part of the
   Next.js build) — **don't** run this at the same time as `npm run dev`,

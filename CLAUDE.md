@@ -60,3 +60,14 @@ how the current system works; read it for context, but it no longer gates change
 Read DESIGN.md before visual or UI work: it defines the fonts, colors, spacing, and
 aesthetic direction. Ask the user before departing from it. When reviewing or QA-ing
 UI, flag code that doesn't match DESIGN.md.
+
+## Testing
+
+Run every suite before shipping (each from the repo root):
+
+- Backend: `cd backend && python -m pytest -q -p no:warnings` (tests in `backend/tests/`)
+- Frontend unit: `cd frontend && npm test` (`node --test` over `features/**` and `lib/**` `*.test.mjs`)
+- Frontend lint: `cd frontend && npm run lint`
+- Browser E2E: `cd frontend && npm run build && e2e/run.sh` (serves the built `.next`, so build first; ~10 min)
+
+When fixing a bug, write a regression test that fails before the fix.

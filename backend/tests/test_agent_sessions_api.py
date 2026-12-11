@@ -729,7 +729,7 @@ def test_a_paused_agent_is_refused_even_right_after_a_call(client, agent):
 # Report: .gstack/qa-reports/qa-report-agent-sessions-2026-12-06.md
 def test_the_session_context_gives_the_counts_the_agent_gets(client, agent):
     """Design review 4A: the session page's project line and forge_start_session
-    report the same grantable secrets / memories / prompts."""
+    report the same grantable secrets / memories."""
     project_id = agent["project"]["id"]
     _ok(
         client.post(

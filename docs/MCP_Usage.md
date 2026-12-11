@@ -16,11 +16,14 @@ control.
 | Knowledge graph | `forge_link_items`, `forge_unlink_items` | `forge:write` |
 | Memory | `forge_capture_decision`, `forge_capture_session` | `forge:write` |
 | Agent session (project-bound tokens only) | `forge_start_session` | `forge:read` |
-| Prompt Studio (project-bound tokens only) | `forge_list_prompts`, `forge_get_prompt` | `forge:read` |
 | Using a project secret (project-bound tokens only) | `forge_list_grantable_secrets`, `forge_request_secret`, `forge_grant_status`, `forge_http_call` | `forge:secrets` |
 
-25 tools in all. An unbound token sees the 18 it always had; a
-project-bound token sees 24 of them, limited to its project (below).
+23 tools in all. An unbound token sees the 18 it always had; a
+project-bound token sees 22 of them, limited to its project (below).
+
+`forge_list_prompts` and `forge_get_prompt` were removed with Prompt Studio
+(see `CHANGELOG.md`). For one release, calling either returns an error whose
+message starts with `tool_removed:`, for any token.
 
 Full contract for every tool (input/output/error shape) is
 [`06_API.md`](../forge-docs/implementation/Phase-11-Claude-MCP/06_API.md).
@@ -129,7 +132,7 @@ added to the list). A project-bound token gets every tool except
 
 | Tool | With a project-bound token |
 |---|---|
-| `forge_start_session`, prompt tools, secret tools | As above. |
+| `forge_start_session`, secret tools | As above. |
 | `forge_search`, `forge_context`, `forge_capture_decision`, `forge_capture_session` | Always the token's project; another `project_id` fails with `[wrong_project]`. |
 | `forge_get_note`, `forge_get_document`, `forge_get_project` | Only items in the token's project. |
 | `forge_create_note`, `forge_create_document` | Always created in the token's project; another `project_id` fails with `[wrong_project]`. |
@@ -180,7 +183,8 @@ recorded on the session's timeline on the Agent Sessions page:
 `note_created`, `note_updated`, `note_deleted`, `document_created`,
 `document_updated`, `document_deleted`, `items_linked` (only when a new
 link is made), `items_unlinked` and `project_updated`, alongside the
-existing `memory_written`, `prompt_fetched` and `search`. Note and
+existing `memory_written` and `search` (sessions from before the
+prompt tools were removed can also show `prompt_fetched`). Note and
 document events record the item's title at the time (`ref_title`), so a row
 reads "Deleted note “Release plan”". A row opens the item it mentions while
 it exists, opens its Trash entry while it is in the trash, and says

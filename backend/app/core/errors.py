@@ -75,7 +75,11 @@ def register_exception_handlers(app: FastAPI) -> None:
         # serialize. jsonable_encoder converts it to a JSON-safe shape first.
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content=_envelope(code="validation_error", message="Invalid request", details=jsonable_encoder(exc.errors())),
+            content=_envelope(
+                code="validation_error",
+                message="Invalid request",
+                details=jsonable_encoder([_without_query_input(error) for error in exc.errors()]),
+            ),
         )
 
     @app.exception_handler(Exception)
@@ -85,3 +89,16 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=_envelope(code="internal_error", message="An unexpected error occurred"),
         )
+
+
+def _without_query_input(error: dict) -> dict:
+    """Drops the echoed value from a query-parameter validation error.
+
+    A search field sends what the user typed or pasted as `?q=`, which can be a
+    token; a 422 body must not hand it back (and it would reach any log that
+    records response bodies). Body and path errors keep their `input`.
+    """
+    loc = error.get("loc") or ()
+    if loc and loc[0] == "query":
+        return {key: value for key, value in error.items() if key != "input"}
+    return error

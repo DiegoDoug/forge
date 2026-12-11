@@ -11,9 +11,10 @@ import { OutputField } from "@/components/output-field";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { cryptoApi } from "./api";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function AesTool() {
-  const [plaintext, setPlaintext] = useState("");
+  const [plaintext, setPlaintext] = useState(useToolInput(""));
   const [passphrase, setPassphrase] = useState("");
   const [ciphertext, setCiphertext] = useState("");
   const [nonce, setNonce] = useState("");

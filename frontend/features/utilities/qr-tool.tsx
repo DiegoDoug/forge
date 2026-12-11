@@ -5,9 +5,10 @@ import { useState } from "react";
 
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function QrTool() {
-  const [text, setText] = useState("https://forge.local");
+  const [text, setText] = useState(useToolInput("https://forge.local"));
 
   return (
     <ToolCard title="QR code" description="Generate a QR code from any text or URL">

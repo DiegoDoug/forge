@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,37 +16,43 @@ from app.models.base import utcnow
 from app.models.note import Note
 from app.models.workbench import WorkbenchLayout
 
-# Forward-looking tools carry "available": False until their own phase ships;
-# they can still be pinned (rendered as "coming soon"), per 03_BACKEND.md §3.
-#
-# "ingest" and "universal_converter" were removed here as part of Universal
-# Converter (Phase 04) Milestone 5: Ingest's page was consolidated into
-# `/converters` (see Phase-04-Universal-Converter/01_SPEC.md §3), so the
-# "ingest" key is dead, and "universal_converter" — a forward-looking
-# placeholder anticipating this exact phase — turned out to just *be*
-# "converters" once unified, not a separate tile. "converters" (already
-# below, already available) now covers both. This mirrors Phase 03's own
-# precedent of flipping a forward-looking placeholder once its phase ships.
-#
-# "generators", "crypto", and "utilities" were likewise merged into a single
-# "developer_toolkit" key by Phase 08 (Developer Toolkit), whose three pages
-# became one at `/developer-toolkit` — see Phase-08-Developer-Toolkit/
-# 01_SPEC.md §3 requirement 4. None of the three retired keys appeared in
-# DEFAULT_PINNED_TOOLS, so no pinned-layout migration was needed - but a user
-# who had pinned one of them individually still has it in their saved layout,
-# which serialize_layout() below now drops on read. That skip is load-bearing,
-# not cosmetic: without it this merge is a 500 on every Workbench load for
-# those users. See BUGS/BUG-0001 in this phase's directory.
-WORKBENCH_TOOL_KEYS: dict[str, dict[str, bool]] = {
-    "secrets": {"available": True},
-    "notes": {"available": True},
-    "documents": {"available": True},
-    "converters": {"available": True},
-    "developer_toolkit": {"available": True},
-    "search": {"available": True},
-    "prompt_studio": {"available": True},
-    "model_playground": {"available": True},
+# M1 (docs/designs/forge-front-door.md): pins are registry IDs. The catalog is
+# the four section pins plus every tool in tool_ids.json, a copy of
+# frontend/lib/tool-ids.json (the backend image is built from ./backend only;
+# tests/test_tool_ids_drift.py fails if the two differ). Every entry is
+# available; "available" stays in the response shape for older clients.
+SECTION_KEYS: tuple[str, ...] = ("secrets", "notes", "documents", "tools")
+TOOL_IDS: tuple[str, ...] = tuple(json.loads((Path(__file__).parent / "tool_ids.json").read_text()))
+WORKBENCH_TOOL_KEYS: dict[str, dict[str, bool]] = {key: {"available": True} for key in (*SECTION_KEYS, *TOOL_IDS)}
+
+# Keys earlier versions stored, and what each means now. Mapped on read and
+# on write so a saved layout and an older open tab both keep working:
+# Converter and Developer Toolkit became the Tools page; Search, Prompt Studio
+# and Model Playground are no longer pinnable (None = drop). Older keys
+# (ingest, generators, crypto, utilities) were already dropped on read before
+# M1 and are mapped the same way here.
+LEGACY_PIN_KEYS: dict[str, str | None] = {
+    "converters": "tools",
+    "developer_toolkit": "tools",
+    "ingest": "tools",
+    "generators": "tools",
+    "crypto": "tools",
+    "utilities": "tools",
+    "search": None,
+    "prompt_studio": None,
+    "model_playground": None,
 }
+
+
+def normalize_pins(keys: list[str]) -> list[str]:
+    """Maps legacy keys, drops retired ones and duplicates, keeps order. Unknown keys pass through."""
+    out: list[str] = []
+    for key in keys:
+        mapped = LEGACY_PIN_KEYS.get(key, key)
+        if mapped is not None and mapped not in out:
+            out.append(mapped)
+    return out
+
 
 DEFAULT_LAYOUT_PANELS: list[dict[str, object]] = [
     {"type": "pinned_tools", "visible": True},
@@ -56,7 +63,7 @@ DEFAULT_LAYOUT_PANELS: list[dict[str, object]] = [
     {"type": "recent_projects", "visible": True},
 ]
 
-DEFAULT_PINNED_TOOLS: list[str] = ["converters", "notes", "prompt_studio", "secrets", "search"]
+DEFAULT_PINNED_TOOLS: list[str] = ["secrets", "notes", "jwt", "json", "base64"]
 
 
 def _validate_panels(panels: list[dict]) -> None:
@@ -112,6 +119,7 @@ async def get_layout(session: AsyncSession) -> WorkbenchLayout:
 
 async def update_layout(session: AsyncSession, panels: list[dict], pinned_tools: list[str]) -> WorkbenchLayout:
     _validate_panels(panels)
+    pinned_tools = normalize_pins(pinned_tools)
     _validate_pinned_tools(pinned_tools)
     layout = await get_layout(session)
     layout.panels = json.dumps(panels)
@@ -135,15 +143,11 @@ async def reset_layout(session: AsyncSession) -> WorkbenchLayout:
 
 
 def serialize_layout(layout: WorkbenchLayout) -> dict:
-    # Persisted pins are user data written against whatever catalog existed at
-    # the time, so a key here may no longer be in WORKBENCH_TOOL_KEYS - a
-    # consolidation phase that merges tool keys (Phase 04's ingest/converters,
-    # Phase 08's developer_toolkit) retires the old ones out from under any
-    # layout that pinned them. Skip those stale pins rather than indexing
-    # WORKBENCH_TOOL_KEYS directly, which raised KeyError -> 500 and took the
-    # whole Workbench down for exactly the users who had pinned the retired
-    # tool. Found during Phase 08 verification; see that phase's BUGS/BUG-0001.
-    pinned_tool_keys: list[str] = json.loads(layout.pinned_tools)
+    # Persisted pins are user data written against whatever catalog existed
+    # at the time: map legacy keys, and skip any key still unknown rather than
+    # indexing WORKBENCH_TOOL_KEYS directly (a KeyError here once took the
+    # whole Workbench down; Phase 08 BUG-0001).
+    pinned_tool_keys = normalize_pins(json.loads(layout.pinned_tools))
     return {
         "panels": json.loads(layout.panels),
         "pinned_tools": [

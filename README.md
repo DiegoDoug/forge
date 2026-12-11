@@ -9,13 +9,11 @@ converter into one application you run on your own hardware.
 - **Secrets** — encrypted secret storage with folders, tags, favorites, and version history
 - **Notes** — drag-and-resize sticky note board with Markdown support and full-text search; deleted notes and documents wait in the **Trash** for 30 days
 - **Documents** — rich text editor with pin/history sidebar and export to TXT, Markdown, Word (.doc/.docx), PDF, and XML
-- **Converter** — JSON/YAML/XML/CSV formatting, regex tester, URL/Unicode tools, cron parser, diff viewer, timestamp converter, and document conversion (PDF, Office, HTML, images, audio) into clean Markdown
-- **Developer Toolkit** — one page gathering three sets of tools:
-  - *Generators* — passwords, UUIDs, NanoIDs, random bytes, API keys, JWT secrets
-  - *Crypto* — Base64, hashing, AES-256-GCM, JWT decode/verify/build, RSA, ECDSA
-  - *Utilities* — QR code generator, checksum/file hashing, color picker, timezone converter
+- **Home** — paste a token, JSON, cron expression, timestamp, key or connection string and Forge recognises it, decodes it in your browser, and offers the next step (open the right tool, copy a field, save it as a secret or note). Pinned tools, recent tools and recent notes sit underneath
+- **Tools** — 30 tools on one filterable page, each at its own URL: JSON/YAML/XML/CSV, diff, regex, cron, timestamps, time zones, colors, Base64, URL/Unicode, QR codes, hashing and checksums, JWT decode/verify/build, AES-256-GCM, RSA, ECDSA, password/UUID/NanoID/API key generators, and document conversion (PDF, Office, HTML, images, audio) into clean Markdown
 - **Agent Sessions** — connect Claude Code (or another MCP client) to one project with a project-bound token, watch what it does on a live timeline, and approve, per request, when it wants to call an API with one of that project's secrets. Forge makes the call and redacts the key from the response; while a grant lasts, the agent can do anything that key can do on the hosts you allowed, so give agents narrowly scoped keys (see [docs/Security.md](docs/Security.md)). Notes and documents an agent deletes go to the Trash too
-- **Workbench & search** — a customizable home screen of pinned tools, recent activity, and quick actions, plus a command palette (Ctrl+K) across the whole app
+- **Command palette** — Ctrl+K reaches every page, tool, secret, note and document. Text you paste into a search box never leaves the page as a search
+- **No queries in logs** — the server's access logs (nginx and the backend) record paths, never query strings, and a malformed search is rejected without echoing what you typed. To check it, search for a made-up word such as `zzmarker42`, then run `docker compose logs nginx backend frontend | grep zzmarker42`: it prints nothing
 
 ## Requirements
 
@@ -48,6 +46,21 @@ converter into one application you run on your own hardware.
    Database migrations run on their own when the backend starts.
 
 5. Open `http://localhost:8585` in your browser (or the port you set as `FORGE_PORT` in `.env`) and follow the setup screen to create your master password.
+
+## Upgrading
+
+Pull, rebuild and restart:
+
+```bash
+git pull
+docker compose up --build -d
+```
+
+Migrations run on their own. Read [CHANGELOG.md](CHANGELOG.md) before
+upgrading across a milestone: M1 replaced the Workbench with Home, merged
+Converter and Developer Toolkit into Tools, and removed Prompt Studio and Model
+Playground (their provider keys moved to Settings → AI providers). Old URLs
+redirect, and saved pins are mapped for you.
 
 ## Documentation
 

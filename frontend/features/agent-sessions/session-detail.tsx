@@ -25,9 +25,10 @@ function plural(n: number, one: string, many: string): string {
 }
 
 /**
- * "<project> · N grantable secrets · N memories · N prompts" (design review
- * 4A): the counts forge_start_session gives the agent, each linking to that
- * list filtered to the project.
+ * "<project> · N grantable secrets · N memories" (design review 4A; the
+ * prompts count left with Prompt Studio in the front-door M1): the counts
+ * forge_start_session gives the agent, each linking to that list filtered to
+ * the project.
  */
 function ProjectContextLine({ session }: { session: AgentSession }) {
   const context = useQuery({
@@ -52,10 +53,6 @@ function ProjectContextLine({ session }: { session: AgentSession }) {
           <span aria-hidden>·</span>
           <Link href={`/notes?project_id=${project}`} className={link}>
             {plural(context.memories, "memory", "memories")}
-          </Link>
-          <span aria-hidden>·</span>
-          <Link href={`/prompt-studio?project_id=${project}`} className={link}>
-            {plural(context.prompts, "prompt", "prompts")}
           </Link>
         </>
       ) : null}

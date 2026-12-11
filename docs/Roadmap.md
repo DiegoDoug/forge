@@ -46,14 +46,16 @@
 
 ## Near-term
 
-- Command palette: deep-link results (secrets/notes) currently navigate to
-  the feature page with a `?open=` query param; extending this pattern to
-  generators/converters/utilities (e.g. "jump straight to the JWT tool with
-  a token pre-filled") is straightforward but not done.
+- Command palette: deep-link results (secrets/notes/documents) navigate to
+  the feature page with a `?open=` query param. Text pasted into Home (or
+  into the palette, which hands it to Home with "Inspect on Home") already
+  gets an action that opens the matching tool with the input pre-filled (an
+  in-memory hand-off), but shareable URL deep links into tools (e.g. a JWT
+  tool link carrying the token) are not done.
 - Export/import for individual Notes (Markdown file, not just full-instance
   backup).
-- Hash Compare as a standalone Utilities tool (currently covered by the
-  "verify" mode of the Crypto Hash tool).
+- Hash Compare as a standalone tool on the Tools page (currently covered by
+  the Hash tool's verify mode).
 
 ## Explicitly not planned
 

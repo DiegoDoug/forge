@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { useRef, useState } from "react";
@@ -19,6 +20,8 @@ import { McpTokensCard } from "@/features/mcp-tokens/mcp-tokens-card";
 import { NotificationSettingsCard } from "@/features/agent-sessions/notification-settings";
 import { settingsApi, themeKey, type BackupBundle } from "@/features/settings/api";
 import { RetentionCard } from "@/features/settings/retention-card";
+import { AiProvidersCard } from "@/features/settings/ai-providers-card";
+import { useScrollToHash } from "@/features/settings/use-scroll-to-hash";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -29,6 +32,7 @@ export default function SettingsPage() {
     queryFn: () => fetch("/system/status").then((r) => r.json()),
   });
 
+  useScrollToHash();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [pendingImport, setPendingImport] = useState<BackupBundle | null>(null);
@@ -105,12 +109,12 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <PageHeader title="Settings" description="Theme, master password, backups, and system info" />
+      <PageHeader title="Settings" description="Theme, master password, backups, AI providers, and system info" />
 
       <div className="flex flex-col gap-6 p-4 md:p-6">
         {/* Reference: informational, non-consequential. */}
         <div className="grid gap-4 md:grid-cols-2">
-          <ToolCard title="Appearance" description="Dark mode by default">
+          <ToolCard id="appearance" title="Appearance" description="Dark mode by default">
             <div className="flex gap-2">
               <Button variant={theme === "dark" ? "default" : "outline"} size="sm" onClick={() => setThemeAndSync("dark")}>
                 <Moon className="h-3.5 w-3.5" />
@@ -126,7 +130,7 @@ export default function SettingsPage() {
             </div>
           </ToolCard>
 
-          <ToolCard title="About" description="System information">
+          <ToolCard id="about" title="About" description="System information">
             <div className="flex flex-col gap-1 text-xs text-muted-foreground">
               <span>Forge v{aboutQuery.data?.version ?? "…"}</span>
               <span>Environment: {aboutQuery.data?.environment ?? "…"}</span>
@@ -144,7 +148,7 @@ export default function SettingsPage() {
 
         {/* Consequential: changes auth or destroys existing data. */}
         <div className="grid gap-4 md:grid-cols-2">
-          <ToolCard title="Master password" description="Changes take effect immediately for new sessions">
+          <ToolCard id="master-password" title="Master password" description="Changes take effect immediately for new sessions">
             <div className="flex flex-col gap-2">
               <div>
                 <Label htmlFor="current-pw" className="text-xs text-muted-foreground">
@@ -169,7 +173,7 @@ export default function SettingsPage() {
             </div>
           </ToolCard>
 
-          <ToolCard title="Backup" description="Secret values stay encrypted inside the export — it's only useful with your master key">
+          <ToolCard id="backup" title="Backup" description="Secret values stay encrypted inside the export — it's only useful with your master key">
             <div className="flex flex-col gap-3">
               <Button variant="outline" size="sm" className="w-fit" onClick={handleExport}>
                 <Download className="h-3.5 w-3.5" />
@@ -198,6 +202,18 @@ export default function SettingsPage() {
                 onChange={(e) => e.target.files?.[0] && handleImportFile(e.target.files[0])}
               />
             </div>
+          </ToolCard>
+        </div>
+
+        <Separator />
+
+        {/* Credentials Forge uses on your behalf. */}
+        <div className="grid gap-4 md:grid-cols-2">
+          <AiProvidersCard />
+          <ToolCard id="projects" title="Projects" description="Group secrets, notes and documents by workspace">
+            <Link href="/projects" className="w-fit text-sm underline underline-offset-4">
+              Manage projects
+            </Link>
           </ToolCard>
         </div>
 

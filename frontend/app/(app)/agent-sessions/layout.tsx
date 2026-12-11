@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
 
 import { PageHeader } from "@/components/page-header";
@@ -23,6 +24,17 @@ export default function AgentSessionsLayout({ children }: { children: React.Reac
         title="Agent Sessions"
         description="What connected agents are doing, and the keys they've been allowed to use."
         size="compact"
+        actions={
+          // Agents is one nav entry; its other pages hang off this header.
+          <nav aria-label="Agents" className="flex items-center gap-3 text-sm">
+            <Link href="/projects" className="text-muted-foreground hover:text-foreground">
+              Projects
+            </Link>
+            <Link href="/project-init" className="text-muted-foreground hover:text-foreground">
+              Project Init
+            </Link>
+          </nav>
+        }
       />
       {status === "reconnecting" ? (
         <p role="status" className="border-b border-border bg-muted/40 px-4 py-1.5 text-xs text-muted-foreground md:px-6">

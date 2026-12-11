@@ -131,8 +131,8 @@ export function ProjectAiConfig({ project }: { project: Project }) {
               <Badge variant="outline" className="w-fit text-muted-foreground">
                 Not configured
               </Badge>
-              <Link href="/model-playground" className="text-xs text-muted-foreground underline underline-offset-2">
-                Add an API key in Model Playground
+              <Link href="/settings#ai-providers" className="text-xs text-muted-foreground underline underline-offset-2">
+                Add an API key in Settings
               </Link>
             </div>
           )

@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "disable_existing_loggers": false,
+  "filters": {
+    "strip_query": {
+      "()": "app.core.log_filters.StripQueryFilter"
+    }
+  },
+  "formatters": {
+    "default": {
+      "format": "%(asctime)s %(name)s %(levelname)s %(message)s"
+    },
+    "access": {
+      "format": "%(asctime)s %(name)s %(levelname)s %(message)s"
+    }
+  },
+  "handlers": {
+    "default": {
+      "class": "logging.StreamHandler",
+      "formatter": "default",
+      "stream": "ext://sys.stderr"
+    },
+    "access": {
+      "class": "logging.StreamHandler",
+      "formatter": "access",
+      "filters": [
+        "strip_query"
+      ],
+      "stream": "ext://sys.stdout"
+    }
+  },
+  "loggers": {
+    "uvicorn": {
+      "handlers": [
+        "default"
+      ],
+      "level": "INFO",
+      "propagate": false
+    },
+    "uvicorn.error": {
+      "level": "INFO"
+    },
+    "uvicorn.access": {
+      "handlers": [
+        "access"
+      ],
+      "level": "INFO",
+      "propagate": false,
+      "filters": [
+        "strip_query"
+      ]
+    },
+    "aiosqlite": {
+      "level": "WARNING"
+    },
+    "sqlalchemy.engine": {
+      "level": "WARNING"
+    }
+  },
+  "root": {
+    "handlers": [
+      "default"
+    ],
+    "level": "INFO"
+  }
+}

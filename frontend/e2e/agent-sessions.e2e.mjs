@@ -294,18 +294,17 @@ test("the session's project line counts what the agent can use, each count linki
   const line = page.locator("p", { hasText: w.project.name }).filter({ has: page.locator("a") }).first();
   await line.getByText(/grantable secret/).waitFor();
   const text = (await line.innerText()).replace(/\s+/g, " ");
-  const { grantable_secrets: g, memories: m, prompts: p } = reported.counts;
+  const { grantable_secrets: g, memories: m } = reported.counts;
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   assert.equal(
     text,
-    `${w.project.name} · ${plural(g, "grantable secret")} · ${m === 1 ? "1 memory" : `${m} memories`} · ${plural(p, "prompt")}`,
+    `${w.project.name} · ${plural(g, "grantable secret")} · ${m === 1 ? "1 memory" : `${m} memories`}`,
     "same counts the agent gets from forge_start_session (design review 4A)",
   );
   const hrefs = await line.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")));
   assert.deepEqual(hrefs.slice(1), [
     `/secrets?project_id=${w.project.id}&agent=on`,
     `/notes?project_id=${w.project.id}`,
-    `/prompt-studio?project_id=${w.project.id}`,
   ]);
 
   await line.getByRole("link", { name: /grantable secret/ }).click();
@@ -412,8 +411,8 @@ test("a note deleted in the browser waits in the Trash: restore it, then delete 
   await deleteFromBoard();
   assert.ok(!(await api("GET", "/api/notes")).some((n) => n.id === note.id), "a trashed note isn't listed");
 
-  // Library -> Trash, from the sidebar.
-  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Trash" }).click();
+  // Trash, from the sidebar's utility links.
+  await page.getByRole("navigation", { name: "Utility" }).getByRole("link", { name: "Trash" }).click();
   await page.waitForURL(/\/trash/);
   const row = page.locator(`#trash-note-${note.id}`);
   await row.getByText(title).waitFor();
@@ -615,7 +614,7 @@ test("a leader tab whose timers are throttled keeps the stream on a LAN origin (
 test("copy buttons work on a plain-HTTP LAN origin (no Clipboard API)", async () => {
   if (!LAN_BASE) return "skipped: FORGE_E2E_LAN_BASE not set";
   const context = await newContext({}, LAN_BASE);
-  const page = await openPage(context, "/converters", LAN_BASE);
+  const page = await openPage(context, "/tools/json", LAN_BASE);
   const env = await page.evaluate(() => ({ secure: window.isSecureContext, clipboard: !!navigator.clipboard }));
   assert.deepEqual(env, { secure: false, clipboard: false }, "this origin must lack the Clipboard API");
   // What a copy actually puts on the clipboard: the copy event's payload.

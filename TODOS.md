@@ -1,5 +1,93 @@
 # TODOS
 
+## Front door (revamp follow-ups)
+
+Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-12-08).
+
+### Unit test: a failing detect() never logs the input
+
+**What:** Add a unit test that makes `detect()` throw and asserts that no `console` call receives the pasted input.
+**Why:** The plan (DX6) requires that a detector crash never echoes a pasted secret into the browser console. The code handles this, but no test pins it.
+**Context:** Deferred from plan: docs/designs/forge-front-door.md. Start in `frontend/lib/detect/detect.test.mjs`: stub `console.error` and `console.warn`, force a parser to throw, then check every argument.
+**Effort:** S
+**Priority:** P1
+**Depends on:** None
+
+### Browser E2E for the rest of the front-door plan
+
+**What:** Add E2E coverage for these front-door behaviours:
+- Edit pins.
+- The position shown for invalid-JSON errors.
+- Truncation of a 300 KB paste.
+- 375px layout with 44px touch targets.
+- axe checks on Home and Tools.
+- The drag-drop gate.
+- The one-time notice and toast.
+- A redirect for an unknown tab.
+- Pin order surviving a reload.
+
+**Why:** The plan's test section lists all of these. Today unit tests cover the logic, but none of these flows runs in a real browser.
+**Context:** Deferred from plan: docs/designs/forge-front-door.md. Extend `frontend/e2e/front-door.e2e.mjs`, and add a reveal-then-copy check for Home: press Copy on a masked field, check it reveals rather than copies, then paste a new secret and check the field is masked again. That gap came from the ship review.
+**Effort:** M
+**Priority:** P1
+**Depends on:** None
+
+### Pre-landing review follow-ups (M1)
+
+Deferred from the /review of the M1 diff (2026-12-09). Each was checked on disk; none blocks M1.
+
+- **Gate the /search page and the Secrets field.** Pre-existing: a paste into the `/search` page's field or the Secrets page search still goes to the server as a query. Opt both into `SearchField gate`. (S, P2)
+- **Pin picker saves can race the reorder queue.** The picker's save goes around `serial-save.ts`, so a picker save during a queued drag can be overwritten, and keys the client does not know are dropped from the saved layout. Route picker saves through the same queue and keep unknown keys. (S, P2)
+- **Mask `private_key` inside JSON.** A pasted service-account JSON shows its `private_key` field unmasked in the JSON reading (PEM detection masks it only when the PEM is the whole paste). (S, P2)
+- **Copy fallback selects the whole box.** On plain HTTP the copy fallback selects the full input, not the field being copied. (S, P3)
+- **Shared Input and Textarea are 14px on phones.** `components/ui/input.tsx` and `textarea.tsx` use `text-base` (14px in this type ramp), which beats the 16px iOS zoom guard in `globals.css`. The Home box is fixed; the shared components are not. (S, P2)
+- **State-matrix cells without tests.** From `.gstack/tmp/state-machines.72d43242de71.md`: `serial-save.ts` save-fail rollback and confirm-while-busy (unit), hand-off cleared by navigating away (e2e) and by session end (unit), Home hand-off expiry (unit), and the gate released when a handed-over paste is cleared (e2e). (M, P2)
+
+### Drop Prompt Studio rows after M3
+
+**What:** Add a migration that drops the prompt tables once M3 has shipped.
+**Why:** After M1 the prompt rows are unreachable from the UI and MCP; they only take space in backups.
+**Context:** The eng review decided to keep them through M3. The migration should refuse to run unless a backup has been taken since the upgrade. Playground run rows stay: Project AI reads them.
+**Effort:** S
+**Priority:** P3
+**Depends on:** M3 shipped
+
+### Prebuilt images on a registry
+
+**What:** Publish backend and frontend images so `docker compose up` pulls instead of building.
+**Why:** The first build dominates the clone-to-first-result time (about 10 minutes, estimated); IT-Tools starts in about one.
+**Context:** Needs CI to build and push multi-arch images and a compose file that names them. It is a distribution decision, taken with the public-release question after M3.
+**Effort:** M
+**Priority:** P3
+**Depends on:** public release decision
+
+### Hosted demo and TLS profile
+
+**What:** A hosted, read-only demo for recruiters, and a compose profile that serves Forge over TLS.
+**Why:** The demo is the fastest path for a portfolio reader. TLS removes the plain-HTTP limits (clipboard, secure-context APIs) and the shared-LAN risk the README will state.
+**Context:** The CEO review deferred both (X3, X4, TLS profile). The demo needs seeded data and a lock on writes.
+**Effort:** L
+**Priority:** P3
+**Depends on:** M3 demo data
+
+### RFC 9457 error bodies and doc anchors
+
+**What:** Move the API error envelope to `application/problem+json` with a `type` URL per `AppError.code`.
+**Why:** Agents and API clients could then link each error to its doc anchor.
+**Context:** Today's envelope is `{"error":{code,message,details}}` (`backend/app/core/errors.py`). This is pre-existing and affects the whole API, so the DX review kept it out of the front-door scope.
+**Effort:** M
+**Priority:** P4
+**Depends on:** None
+
+### Promote a note to a document
+
+**What:** Convert a markdown note into an HTML document, keeping its knowledge links.
+**Why:** Notes and documents now share one list, so users will expect to move between the two.
+**Context:** It was deferred in office hours because links are keyed by `item_type` + `item_id` and must be rewritten.
+**Effort:** M
+**Priority:** P4
+**Depends on:** M2
+
 ## Completed
 
 ### Theme from the server

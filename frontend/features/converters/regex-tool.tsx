@@ -5,11 +5,12 @@ import { useMemo, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
+import { useToolInput } from "@/features/tools/tool-input";
 
 export function RegexTool() {
   const [pattern, setPattern] = useState("\\b\\w+@\\w+\\.\\w+\\b");
   const [flags, setFlags] = useState("g");
-  const [text, setText] = useState("Contact: forge@example.com or admin@forge.dev");
+  const [text, setText] = useState(useToolInput("Contact: forge@example.com or admin@forge.dev"));
 
   const { matches, error, highlighted } = useMemo(() => {
     try {

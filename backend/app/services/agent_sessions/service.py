@@ -749,10 +749,9 @@ def _is_grantable(secret: Secret) -> bool:
 async def project_context_counts(db: AsyncSession, project_id: str) -> dict[str, int]:
     """What an agent bound to the project can use, by count (design review
     4A): grantable secrets, memories (the project's notes, what
-    forge_capture_* writes and forge_search/forge_context read) and prompts.
-    One definition for forge_start_session and the session page."""
+    forge_capture_* writes and forge_search/forge_context read). One
+    definition for forge_start_session and the session page."""
     from app.models.note import Note
-    from app.models.prompt_studio import Prompt
 
     secrets = (
         await db.execute(
@@ -764,13 +763,9 @@ async def project_context_counts(db: AsyncSession, project_id: str) -> dict[str,
             select(func.count()).select_from(Note).where(Note.project_id == project_id, Note.deleted_at.is_(None))
         )
     ).scalar_one()
-    prompts = (
-        await db.execute(select(func.count()).select_from(Prompt).where(Prompt.project_id == project_id))
-    ).scalar_one()
     return {
         "grantable_secrets": sum(1 for s in secrets if _is_grantable(s)),
         "memories": memories,
-        "prompts": prompts,
     }
 
 

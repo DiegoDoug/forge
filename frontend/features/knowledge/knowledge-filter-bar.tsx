@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import { Tag as TagIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +26,23 @@ export function KnowledgeFilterBar({
   const tagsQuery = useKnowledgeTags();
   const tags = tagsQuery.data ?? [];
   const selectedTagIds = filters.tagIds ?? [];
+  // The field's own text: it differs from filters.q while the paste gate holds.
+  const [text, setText] = useState(filters.q ?? "");
+  // The URL lags typing (one router.replace per keystroke), so filters.q
+  // arrives as echoes of what this field sent. `pending` holds those not yet
+  // seen; a q that is not one of them (Clear filters, a link) resets the text.
+  const [seenQ, setSeenQ] = useState(filters.q);
+  const [pending, setPending] = useState<(string | undefined)[]>([]);
+  if (filters.q !== seenQ) {
+    setSeenQ(filters.q);
+    const echo = pending.indexOf(filters.q);
+    if (echo >= 0) {
+      setPending(pending.slice(echo + 1));
+    } else {
+      setPending([]);
+      setText(filters.q ?? "");
+    }
+  }
 
   function toggleTag(tagId: string) {
     const next = selectedTagIds.includes(tagId)
@@ -35,8 +54,16 @@ export function KnowledgeFilterBar({
   return (
     <Toolbar>
       <SearchField
-        value={filters.q ?? ""}
-        onChange={(q) => onChange({ ...filters, q: q || undefined })}
+        gate
+        value={text}
+        onChange={(q, gated) => {
+          setText(q);
+          // Pasted text stays in the field and never reaches the server.
+          const nextQ = gated ? undefined : q || undefined;
+          const expected = pending.length ? pending[pending.length - 1] : seenQ;
+          if (nextQ !== expected) setPending([...pending, nextQ]);
+          onChange({ ...filters, q: nextQ });
+        }}
         placeholder="Filter by keyword…"
         className="max-w-xs flex-1"
       />

@@ -7,6 +7,7 @@ import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { ToolCard } from "@/components/tool-card";
 import { generatorsApi } from "./api";
+import { useToolInput } from "@/features/tools/tool-input";
 
 const STRENGTH_COLOR: Record<string, string> = {
   empty: "[&>div]:bg-muted-foreground",
@@ -18,7 +19,7 @@ const STRENGTH_COLOR: Record<string, string> = {
 };
 
 export function EntropyEstimator() {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(useToolInput(""));
   const estimate = useMutation({ mutationFn: generatorsApi.entropy });
 
   useEffect(() => {

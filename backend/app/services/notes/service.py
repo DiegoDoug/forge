@@ -9,6 +9,7 @@ from app.models.activity import ActivityAction
 from app.models.base import utcnow
 from app.models.note import Note
 from app.services import activity
+from app.services.fts import prefix_phrase
 
 
 async def _get_or_404(session: AsyncSession, note_id: str) -> Note:
@@ -45,7 +46,7 @@ async def search_notes(session: AsyncSession, query: str, *, project_id: str | N
         "JOIN notes_fts ON notes.rowid = notes_fts.rowid "
         "WHERE notes_fts MATCH :query AND notes.deleted_at IS NULL"
     )
-    params: dict[str, str] = {"query": f'"{query}"*'}
+    params: dict[str, str] = {"query": prefix_phrase(query)}
     if project_id is not None:
         sql += " AND notes.project_id = :project_id"
         params["project_id"] = project_id
