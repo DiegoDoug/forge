@@ -46,7 +46,7 @@ export interface ToolEntry {
 
 export interface SectionEntry {
   kind: "section";
-  id: "secrets" | "notes" | "documents" | "tools";
+  id: "secrets" | "notes" | "tools";
   title: string;
   description: string;
   href: string;
@@ -99,8 +99,7 @@ export const TOOL_ENTRIES: ToolEntry[] = TOOLS.map((tool) => ({ kind: "tool", ..
 
 export const SECTION_ENTRIES: SectionEntry[] = [
   { kind: "section", id: "secrets", title: "Secrets", description: "Encrypted secrets", href: "/secrets" },
-  { kind: "section", id: "notes", title: "Notes", description: "Sticky note board", href: "/notes" },
-  { kind: "section", id: "documents", title: "Documents", description: "Rich text editor, history & export", href: "/documents" },
+  { kind: "section", id: "notes", title: "Notes", description: "Notes, documents, tags & links", href: "/notes" },
   { kind: "section", id: "tools", title: "Tools", description: "Every tool in one list", href: "/tools" },
 ];
 

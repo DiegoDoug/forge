@@ -6,7 +6,6 @@ import {
   Diff,
   Dices,
   FileCode,
-  FileText,
   Fingerprint,
   Gauge,
   Globe,
@@ -63,7 +62,6 @@ export const TOOL_ICONS: Record<string, LucideIcon> = {
   file_convert: ScanText,
   secrets: KeyRound,
   notes: StickyNote,
-  documents: FileText,
   tools: Wrench,
 };
 

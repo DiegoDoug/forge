@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -48,9 +49,11 @@ class ActivityEntry(BaseModel):
 
 
 class DashboardNote(BaseModel):
+    # M2: notes and documents share Home's "Recent notes"; documents have no colour.
+    type: Literal["note", "document"] = "note"
     id: str
     title: str
-    color: str
+    color: str | None = None
     updated_at: datetime
 
 

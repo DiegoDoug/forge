@@ -13,22 +13,24 @@ from app.core.errors import AppError
 from app.core.version import VERSION
 from app.models.activity import ActivityLog
 from app.models.base import utcnow
+from app.models.document import Document
 from app.models.note import Note
 from app.models.workbench import WorkbenchLayout
 
 # M1 (docs/designs/forge-front-door.md): pins are registry IDs. The catalog is
-# the four section pins plus every tool in tool_ids.json, a copy of
+# the three section pins plus every tool in tool_ids.json, a copy of
 # frontend/lib/tool-ids.json (the backend image is built from ./backend only;
 # tests/test_tool_ids_drift.py fails if the two differ). Every entry is
 # available; "available" stays in the response shape for older clients.
-SECTION_KEYS: tuple[str, ...] = ("secrets", "notes", "documents", "tools")
+SECTION_KEYS: tuple[str, ...] = ("secrets", "notes", "tools")
 TOOL_IDS: tuple[str, ...] = tuple(json.loads((Path(__file__).parent / "tool_ids.json").read_text()))
 WORKBENCH_TOOL_KEYS: dict[str, dict[str, bool]] = {key: {"available": True} for key in (*SECTION_KEYS, *TOOL_IDS)}
 
 # Keys earlier versions stored, and what each means now. Mapped on read and
 # on write so a saved layout and an older open tab both keep working:
-# Converter and Developer Toolkit became the Tools page; Search, Prompt Studio
-# and Model Playground are no longer pinnable (None = drop). Older keys
+# Converter and Developer Toolkit became the Tools page; Documents joined
+# Notes in one Notes space (M2); Search, Prompt Studio and Model Playground
+# are no longer pinnable (None = drop). Older keys
 # (ingest, generators, crypto, utilities) were already dropped on read before
 # M1 and are mapped the same way here.
 LEGACY_PIN_KEYS: dict[str, str | None] = {
@@ -38,6 +40,7 @@ LEGACY_PIN_KEYS: dict[str, str | None] = {
     "generators": "tools",
     "crypto": "tools",
     "utilities": "tools",
+    "documents": "notes",
     "search": None,
     "prompt_studio": None,
     "model_playground": None,
@@ -62,6 +65,8 @@ DEFAULT_LAYOUT_PANELS: list[dict[str, object]] = [
     {"type": "recent_notes", "visible": True},
     {"type": "recent_projects", "visible": True},
 ]
+
+RECENT_ITEMS = 6
 
 DEFAULT_PINNED_TOOLS: list[str] = ["secrets", "notes", "jwt", "json", "base64"]
 
@@ -166,7 +171,20 @@ async def get_workbench(session: AsyncSession) -> dict:
     db_size = settings.database_path.stat().st_size if settings.database_path.exists() else 0
 
     activity_result = await session.execute(select(ActivityLog).order_by(ActivityLog.created_at.desc()).limit(15))
-    notes_result = await session.execute(select(Note).where(Note.archived == False, Note.deleted_at.is_(None)).order_by(Note.updated_at.desc()).limit(6))  # noqa: E712
+    notes_result = await session.execute(select(Note).where(Note.archived == False, Note.deleted_at.is_(None)).order_by(Note.updated_at.desc()).limit(RECENT_ITEMS))  # noqa: E712
+    documents_result = await session.execute(
+        select(Document).where(Document.deleted_at.is_(None)).order_by(Document.updated_at.desc()).limit(RECENT_ITEMS)
+    )
+    # M2: Home's "Recent notes" covers the whole Notes space, notes and
+    # documents together, newest first.
+    recent_items = [
+        {"type": "note", "id": n.id, "title": n.title or "Untitled", "color": n.color, "updated_at": n.updated_at}
+        for n in notes_result.scalars().all()
+    ] + [
+        {"type": "document", "id": d.id, "title": d.title or "Untitled", "color": None, "updated_at": d.updated_at}
+        for d in documents_result.scalars().all()
+    ]
+    recent_items.sort(key=lambda item: item["updated_at"], reverse=True)
 
     layout = await get_layout(session)
 
@@ -191,9 +209,6 @@ async def get_workbench(session: AsyncSession) -> dict:
                 }
                 for a in activity_result.scalars().all()
             ],
-            "recent_notes": [
-                {"id": n.id, "title": n.title or "Untitled", "color": n.color, "updated_at": n.updated_at}
-                for n in notes_result.scalars().all()
-            ],
+            "recent_notes": recent_items[:RECENT_ITEMS],
         },
     }

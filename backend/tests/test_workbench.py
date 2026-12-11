@@ -21,6 +21,7 @@ from app.core.errors import AppError  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import *  # noqa: E402,F401,F403 (register every table on SQLModel.metadata)
 from app.models.activity import ActivityLog  # noqa: E402
+from app.models.document import Document  # noqa: E402
 from app.models.note import Note  # noqa: E402
 from app.services import workbench as workbench_service  # noqa: E402
 
@@ -250,6 +251,58 @@ def test_catalog_is_the_section_pins_plus_every_tool():
     keys = [entry["key"] for entry in workbench_service.serialize_layout(
         WorkbenchLayout(id=1, panels="[]", pinned_tools="[]")
     )["tool_catalog"]]
-    assert keys[:4] == ["secrets", "notes", "documents", "tools"]
-    assert len(keys) == 4 + 30
+    # M2: Documents is part of the Notes space, so it is no longer a section pin.
+    assert keys[:3] == ["secrets", "notes", "tools"]
+    assert "documents" not in keys
+    assert len(keys) == 3 + 30
     assert set(workbench_service.DEFAULT_PINNED_TOOLS) <= set(keys)
+
+
+def test_serialize_layout_maps_a_saved_documents_pin_to_notes_once():
+    # M2: a layout saved before the Notes space pinned Documents beside Notes.
+    layout = WorkbenchLayout(
+        id=1,
+        panels="[]",
+        pinned_tools=json.dumps(["documents", "secrets", "notes", "jwt"]),
+    )
+    serialized = workbench_service.serialize_layout(layout)
+    assert [p["key"] for p in serialized["pinned_tools"]] == ["notes", "secrets", "jwt"]
+
+
+async def test_update_layout_maps_a_documents_pin_from_an_older_tab(db_session):
+    layout = await workbench_service.update_layout(db_session, panels=[], pinned_tools=["documents", "notes"])
+    assert json.loads(layout.pinned_tools) == ["notes"]
+
+
+async def test_recent_notes_include_documents_newest_first(db_session):
+    from datetime import timedelta
+
+    from app.models.base import utcnow
+
+    now = utcnow()
+    db_session.add(Note(title="Old note", content="", color="#fde68a", updated_at=now - timedelta(hours=2)))
+    db_session.add(Document(title="New doc", content="<p>x</p>", updated_at=now - timedelta(minutes=5)))
+    db_session.add(Document(title="Trashed doc", content="", updated_at=now, deleted_at=now))
+    db_session.add(Note(title="Archived", content="", color="#fde68a", archived=True, updated_at=now))
+    await db_session.commit()
+
+    recent = (await workbench_service.get_workbench(db_session))["data"]["recent_notes"]
+
+    assert [(item["type"], item["title"]) for item in recent] == [("document", "New doc"), ("note", "Old note")]
+    assert recent[0]["color"] is None
+
+
+async def test_recent_notes_keep_the_six_newest_across_both_types(db_session):
+    from datetime import timedelta
+
+    from app.models.base import utcnow
+
+    now = utcnow()
+    for i in range(6):
+        db_session.add(Note(title=f"n{i}", content="", color="#fde68a", updated_at=now - timedelta(minutes=2 * i + 1)))
+        db_session.add(Document(title=f"d{i}", content="", updated_at=now - timedelta(minutes=2 * i)))
+    await db_session.commit()
+
+    recent = (await workbench_service.get_workbench(db_session))["data"]["recent_notes"]
+
+    assert [item["title"] for item in recent] == ["d0", "n0", "d1", "n1", "d2", "n2"]
