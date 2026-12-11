@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { secretsApi, useSecretsMutations, type SecretMatch } from "./api";
+import { secretNameProblem } from "./names";
 
 export interface EnvRow {
   key: string;
@@ -101,8 +102,8 @@ export function EnvImportTable({
 
   async function importRow(row: RowState): Promise<Outcome> {
     const name = row.key.trim();
-    if (!name) return { status: "failed", reason: "The name is empty" };
-    if (name.length > 200) return { status: "failed", reason: "The name is longer than 200 characters" };
+    const problem = secretNameProblem(name);
+    if (problem) return { status: "failed", reason: problem };
     // Check again right before writing: a retry must not create a second copy.
     const [match] = await secretsApi.matchSecrets([{ name, value: row.value }]);
     if (match?.secret_id) {

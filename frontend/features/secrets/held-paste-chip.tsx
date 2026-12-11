@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { secretTypeFor, type PastedSecret } from "@/lib/detect/paste-route";
 import { secretsApi, useSecretsMutations, type SecretMatch } from "./api";
+import { secretNameProblem } from "./names";
 
 const CHIP_WIDTH = 320;
 
@@ -84,8 +85,9 @@ export function HeldPasteChip({
 
   async function moveToVault() {
     const trimmed = name.trim();
-    if (!trimmed) {
-      setError("Give the secret a name.");
+    const problem = secretNameProblem(trimmed);
+    if (problem) {
+      setError(problem);
       return;
     }
     setBusy(true);
