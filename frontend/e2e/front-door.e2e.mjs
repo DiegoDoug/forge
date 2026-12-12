@@ -319,6 +319,31 @@ async function pasteInto(locator, text) {
   }, text);
 }
 
+test("edits made just before leaving a document are saved (regression)", async () => {
+  // Final review: leaving inside the autosave window dropped the pending save,
+  // and a content edit replaced a title edit still waiting to go out.
+  const page = await newPage("/notes");
+  const stamp = Date.now();
+  const doc = await api(page, "POST", "/api/documents", { title: `Leave doc ${stamp}`, content: "<p>start</p>" });
+  await page.goto(`${BASE}/notes?doc=${doc.id}`);
+  await page.getByPlaceholder("Untitled document").fill(`Left doc ${stamp}`);
+  const editor = page.locator(".forge-document-editor");
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" last words");
+  await page.getByRole("button", { name: "Back to list" }).click();
+  await page.waitForURL((url) => !url.search.includes("doc="));
+  let saved = null;
+  for (let i = 0; i < 20; i++) {
+    saved = await api(page, "GET", `/api/documents/${doc.id}`);
+    if (saved.content.includes("last words")) break;
+    await page.waitForTimeout(150);
+  }
+  assert.ok(saved.content.includes("last words"), "the content edit is saved");
+  assert.equal(saved.title, `Left doc ${stamp}`, "and so is the title edit made just before it");
+  assert.deepEqual(page.errors, []);
+});
+
 test("a secret pasted into a document is held, then moved to the vault", async () => {
   const page = await newPage("/notes");
   const stamp = Date.now();

@@ -47,9 +47,34 @@ export function DocumentPane({ documentId, onClose }: { documentId: string; onCl
     setLoaded(true);
   }
 
+  // Edits not yet saved, merged: a title edit and a content edit inside one
+  // autosave window both go out.
+  const pending = useRef<{ title?: string; content?: string } | null>(null);
+
+  function flush() {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    const patch = pending.current;
+    pending.current = null;
+    if (!patch) return;
+    update.mutate(
+      { id: documentId, input: patch },
+      {
+        onSuccess: () => {
+          setSaveState("saved");
+          savedTimer.current = setTimeout(() => setSaveState("idle"), 2000);
+        },
+      },
+    );
+  }
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+
+  // Leaving the pane (Back to list, another document) saves what is pending
+  // instead of dropping it.
   useEffect(
     () => () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
+      flushRef.current();
       if (savedTimer.current) clearTimeout(savedTimer.current);
     },
     [],
@@ -58,18 +83,9 @@ export function DocumentPane({ documentId, onClose }: { documentId: string; onCl
   function scheduleSave(patch: { title?: string; content?: string }) {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     if (savedTimer.current) clearTimeout(savedTimer.current);
+    pending.current = { ...pending.current, ...patch };
     setSaveState("saving");
-    saveTimer.current = setTimeout(() => {
-      update.mutate(
-        { id: documentId, input: patch },
-        {
-          onSuccess: () => {
-            setSaveState("saved");
-            savedTimer.current = setTimeout(() => setSaveState("idle"), 2000);
-          },
-        },
-      );
-    }, AUTOSAVE_MS);
+    saveTimer.current = setTimeout(flush, AUTOSAVE_MS);
   }
 
   if (documentQuery.isError) {
