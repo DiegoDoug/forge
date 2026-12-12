@@ -73,6 +73,9 @@ function classifyToken(token: string): PastedSecret | null {
   return null;
 }
 
+/** A name followed by = or : (not "://"), and an optional opening quote. */
+const KEY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_.-]*(?:=|:(?!\/\/))["']?/;
+
 interface Span {
   start: number;
   end: number;
@@ -93,10 +96,22 @@ function findSecrets(text: string): Span[] {
     if (inKey(match.index)) continue;
     const raw = match[0];
     const lead = LEADING.exec(raw)?.[0].length ?? 0;
-    const token = raw.slice(lead).replace(TRAILING, "");
+    let token = raw.slice(lead).replace(TRAILING, "");
     if (token.length < 16) continue;
-    const secret = classifyToken(token);
-    if (secret) spans.push({ start: match.index + lead, end: match.index + lead + token.length, secret });
+    let start = match.index + lead;
+    let secret = classifyToken(token);
+    // "token=<key>" or db_url:"<url>": the secret is the value, not the word.
+    const assign = KEY_ASSIGN.exec(token);
+    if (assign && (!secret || secret.label === "Secret-looking token")) {
+      const rest = token.slice(assign[0].length).replace(/["']$/, "");
+      const inner = rest.length >= 16 ? classifyToken(rest) : null;
+      if (inner) {
+        secret = inner;
+        start += assign[0].length;
+        token = rest;
+      }
+    }
+    if (secret) spans.push({ start, end: start + token.length, secret });
   }
   return spans.sort((a, b) => a.start - b.start);
 }

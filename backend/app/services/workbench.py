@@ -16,6 +16,7 @@ from app.models.base import utcnow
 from app.models.document import Document
 from app.models.note import Note
 from app.models.workbench import WorkbenchLayout
+from app.services.knowledge.service import note_display_title
 
 # M1 (docs/designs/forge-front-door.md): pins are registry IDs. The catalog is
 # the three section pins plus every tool in tool_ids.json, a copy of
@@ -178,7 +179,7 @@ async def get_workbench(session: AsyncSession) -> dict:
     # M2: Home's "Recent notes" covers the whole Notes space, notes and
     # documents together, newest first.
     recent_items = [
-        {"type": "note", "id": n.id, "title": n.title or "Untitled", "color": n.color, "updated_at": n.updated_at}
+        {"type": "note", "id": n.id, "title": note_display_title(n), "color": n.color, "updated_at": n.updated_at}
         for n in notes_result.scalars().all()
     ] + [
         {"type": "document", "id": d.id, "title": d.title or "Untitled", "color": None, "updated_at": d.updated_at}

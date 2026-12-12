@@ -52,6 +52,32 @@ test("mixed text moves only the secret span and keeps the rest", () => {
   assert.equal(route.after, "), rotate monthly.");
 });
 
+test("a key=value word holds only the value, under its own kind (regression)", () => {
+  // Ship review: "token=<github token>" was held whole as a generic token, and
+  // "db_url=<connection string>" was not held at all.
+  const token = routePaste(`token=${GITHUB}`);
+  assert.equal(token.kind, "secret");
+  assert.deepEqual(token.secret, { label: "API key", name: "github-token", value: GITHUB });
+  assert.equal(token.before, "token=");
+  assert.equal(token.after, "");
+
+  const db = routePaste(`set db_url=${POSTGRES} in prod`);
+  assert.equal(db.kind, "secret");
+  assert.equal(db.secret.value, POSTGRES);
+  assert.equal(db.secret.name, "postgres-url");
+  assert.equal(db.before, "set db_url=");
+  assert.equal(db.after, " in prod");
+
+  const quoted = routePaste(`api_key:"${STRIPE}"`);
+  assert.equal(quoted.secret.value, STRIPE);
+  assert.equal(quoted.before, 'api_key:"');
+  assert.equal(quoted.after, '"');
+
+  // URLs and ordinary key=value words stay text.
+  assert.deepEqual(routePaste("https://example.com/some/long/path?query=value&other=1"), { kind: "text" });
+  assert.deepEqual(routePaste("mode=production-readonly-replica"), { kind: "text" });
+});
+
 test("a high-entropy token needs letters and digits", () => {
   assert.equal(routePaste("token: Zx8Qp2Lm9Rt4Vb7Nc1Kd6Wf3").kind, "secret");
   assert.equal(routePaste("token: Zx8Qp2Lm9Rt4Vb7Nc1Kd6Wf3").secret.name, "secret");

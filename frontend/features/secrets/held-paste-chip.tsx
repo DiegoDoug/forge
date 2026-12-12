@@ -40,6 +40,8 @@ export function HeldPasteChip({
 }) {
   const [name, setName] = useState(secret.name);
   const [busy, setBusy] = useState(false);
+  // Read by the document listeners: a save in flight finishes before anything else.
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<SecretMatch | null>(null);
   const { createSecret } = useSecretsMutations();
@@ -62,9 +64,11 @@ export function HeldPasteChip({
     nameRef.current?.select();
   }, []);
 
-  // Esc, or a click or keystroke outside the chip, cancels the paste.
+  // Esc, or a click or keystroke outside the chip, cancels the paste,
+  // except while a save is in flight: it would land after the cancel.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (busyRef.current) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
@@ -73,6 +77,7 @@ export function HeldPasteChip({
       }
     }
     function onPointer(event: PointerEvent) {
+      if (busyRef.current) return;
       if (!ref.current?.contains(event.target as Node)) onCancel();
     }
     document.addEventListener("keydown", onKey, true);
@@ -90,6 +95,7 @@ export function HeldPasteChip({
       setError(problem);
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -109,6 +115,7 @@ export function HeldPasteChip({
       // The paste stays held; the user can retry or keep it as text.
       setError(err instanceof Error ? `Couldn't save to the vault: ${err.message}` : "Couldn't save to the vault.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

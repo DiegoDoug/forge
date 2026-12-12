@@ -56,16 +56,20 @@ export function EnvImportTable({
   rows: initialRows,
   projectId,
   onFinished,
+  onRunningChange,
   footerExtra,
 }: {
   rows: EnvRow[];
   projectId?: string | null;
   /** Called after an import run with every row now in the vault. */
   onFinished?: (imported: ImportedRow[], failed: number) => void;
+  /** The surrounding dialog stays open while an import runs. */
+  onRunningChange?: (running: boolean) => void;
   footerExtra?: React.ReactNode;
 }) {
+  // An empty value (API_KEY=) starts unchecked: importing it would store, or overwrite with, nothing.
   const [rows, setRows] = useState<RowState[]>(() =>
-    initialRows.map((row, id) => ({ ...row, id, include: true, revealed: false, onExisting: "skip", match: null, outcome: null })),
+    initialRows.map((row, id) => ({ ...row, id, include: row.value !== "", revealed: false, onExisting: "skip", match: null, outcome: null })),
   );
   const [running, setRunning] = useState(false);
   const { createSecret, updateSecret } = useSecretsMutations();
@@ -76,7 +80,8 @@ export function EnvImportTable({
   latestRows.current = rows;
   useEffect(() => {
     const timer = setTimeout(async () => {
-      const current = latestRows.current.filter((r) => r.key.trim());
+      // A name the server would refuse fails the whole batch: check the rest.
+      const current = latestRows.current.filter((r) => r.key.trim() && !secretNameProblem(r.key));
       if (!current.length) return;
       try {
         const matches = await secretsApi.matchSecrets(current.map((r) => ({ name: r.key.trim(), value: r.value })));
@@ -118,6 +123,7 @@ export function EnvImportTable({
 
   async function runImport() {
     setRunning(true);
+    onRunningChange?.(true);
     const outcomes = new Map<number, Outcome>();
     for (const row of pending) {
       let outcome: Outcome;
@@ -130,6 +136,7 @@ export function EnvImportTable({
       patchRow(row.id, { outcome });
     }
     setRunning(false);
+    onRunningChange?.(false);
     const all = latestRows.current.map((r) => ({ ...r, outcome: outcomes.get(r.id) ?? r.outcome }));
     const imported = all
       .filter((r) => r.outcome && ["created", "overwritten", "unchanged"].includes(r.outcome.status))
@@ -185,11 +192,12 @@ export function EnvImportTable({
                   <td className="px-2 py-1.5">
                     <div className="flex items-center gap-1">
                       <span className="max-w-56 truncate font-mono text-xs">
-                        {row.revealed ? row.value : "••••••••"}
+                        {row.value === "" ? <span className="text-muted-foreground">(empty)</span> : row.revealed ? row.value : "••••••••"}
                       </span>
                       <Button
                         variant="ghost"
                         size="icon-sm"
+                        hidden={row.value === ""}
                         onClick={() => patchRow(row.id, { revealed: !row.revealed })}
                         aria-label={row.revealed ? `Hide ${row.key}` : `Reveal ${row.key}`}
                         title={row.revealed ? "Hide" : "Reveal"}
@@ -287,8 +295,12 @@ export function EnvImportDialog({
   onKeepAsText?: () => void;
 }) {
   const [imported, setImported] = useState<ImportedRow[] | null>(null);
+  // Closing mid-import would drop the paste while rows are still being written.
+  const [running, setRunning] = useState(false);
+  const nothingImported = !imported?.length;
 
   function finish() {
+    if (running) return;
     if (imported && imported.length && onImported) onImported(imported);
     else onClose();
   }
@@ -306,14 +318,15 @@ export function EnvImportDialog({
           rows={rows}
           projectId={projectId}
           onFinished={(rowsInVault) => setImported(rowsInVault)}
+          onRunningChange={setRunning}
           footerExtra={
             <>
-              {onKeepAsText && !imported ? (
-                <Button variant="outline" onClick={onKeepAsText}>
+              {onKeepAsText && nothingImported ? (
+                <Button variant="outline" onClick={onKeepAsText} disabled={running}>
                   Keep as text
                 </Button>
               ) : null}
-              <Button variant="ghost" onClick={finish}>
+              <Button variant="ghost" onClick={finish} disabled={running}>
                 {imported ? "Done" : "Cancel"}
               </Button>
             </>

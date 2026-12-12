@@ -18,6 +18,8 @@ export function EnvImportButton({ projectId }: { projectId?: string | null }) {
   const [text, setText] = useState("");
   const [rows, setRows] = useState<EnvRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Closing mid-import would clear the table while rows are still being written.
+  const [running, setRunning] = useState(false);
 
   function reset() {
     setText("");
@@ -44,6 +46,7 @@ export function EnvImportButton({ projectId }: { projectId?: string | null }) {
       <Dialog
         open={open}
         onOpenChange={(next) => {
+          if (!next && running) return;
           setOpen(next);
           if (!next) reset();
         }}
@@ -61,9 +64,11 @@ export function EnvImportButton({ projectId }: { projectId?: string | null }) {
             <EnvImportTable
               rows={rows}
               projectId={projectId}
+              onRunningChange={setRunning}
               footerExtra={
                 <Button
                   variant="ghost"
+                  disabled={running}
                   onClick={() => {
                     setOpen(false);
                     reset();

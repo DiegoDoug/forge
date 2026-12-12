@@ -396,6 +396,68 @@ test("in a note, Esc cancels a held paste and Keep as text inserts it", async ()
   await page.context().close();
 });
 
+test("a held paste survives a slow save, a failed import and empty values (regression)", async () => {
+  // Ship review: cancelling mid-save inserted the marker anyway; closing the
+  // review mid-import, or an import that brought nothing in, lost the paste;
+  // one over-long name blanked every row's status; empty values looked masked.
+  const page = await newPage("/notes");
+  const stamp = Date.now();
+  const title = `Race note ${stamp}`;
+  await api(page, "POST", "/api/notes", { title, content: "", pos_x: 1400, pos_y: 900 });
+  await api(page, "POST", "/api/secrets/secrets", { name: `EXIST_${stamp}`, type: "env_var", value: "old-value" });
+  await page.goto(`${BASE}/notes?view=board`);
+  const card = page.locator(`xpath=//input[@value="${title}"]/ancestor::div[contains(@class, "absolute")][1]`);
+  await card.getByText("Click to write…").click();
+  const textarea = card.locator("textarea");
+  await textarea.waitFor();
+
+  // Slow every vault write so Esc lands while one is in flight.
+  await page.route("**/api/secrets/secrets", async (route) => {
+    if (route.request().method() === "POST") await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue();
+  });
+
+  await pasteInto(textarea, ghToken(stamp));
+  const chip = page.getByRole("dialog", { name: /Looks like a secret: API key/ });
+  await chip.getByLabel("Name in the vault").fill(`race-${stamp}`);
+  await chip.getByRole("button", { name: "Move to vault" }).click();
+  await chip.getByRole("button", { name: "Saving…" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await chip.isVisible(), true, "Esc waits for the save in flight");
+  await chip.waitFor({ state: "detached" });
+  assert.equal(await textarea.inputValue(), `[secret: race-${stamp}]`);
+
+  // Now every vault write fails, slowly: the import brings nothing in.
+  await page.unroute("**/api/secrets/secrets");
+  await page.route("**/api/secrets/secrets", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"e2e","message":"refused"}}' });
+  });
+  const longName = `L${"x".repeat(205)}${stamp}`;
+  const envText = `\nEXIST_${stamp}=new-value\nNEW_${stamp}=plain-value\n${longName}=x\nEMPTY_${stamp}=`;
+  await pasteInto(textarea, envText);
+  const review = page.getByRole("dialog", { name: "Import secrets" });
+  await review.waitFor();
+  await review.locator("select").waitFor(); // the existing name still gets its status
+  assert.equal(await review.getByText("(empty)").count(), 1, "an empty value says so");
+  assert.equal(await review.getByRole("checkbox", { name: `Import EMPTY_${stamp}` }).isChecked(), false, "and starts unchecked");
+  await review.getByRole("button", { name: "Import 2 secrets" }).click();
+  await review.getByRole("button", { name: "Importing…" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await review.isVisible(), true, "Esc waits for the import");
+  await review.getByText("2 failed").waitFor();
+
+  // Nothing reached the vault: the paste can still go in as text.
+  await review.getByRole("button", { name: "Keep as text" }).click();
+  await review.waitFor({ state: "detached" });
+  assert.equal(await textarea.inputValue(), `[secret: race-${stamp}]${envText}`);
+  assert.equal((await api(page, "GET", `/api/secrets/secrets?q=NEW_${stamp}`)).length, 0);
+  await page.unroute("**/api/secrets/secrets");
+  assert.deepEqual(page.errors, []);
+  await page.context().close();
+});
+
 test("Secrets imports a .env file through the review table, idempotently", async () => {
   const page = await newPage("/secrets");
   const stamp = Date.now();

@@ -292,6 +292,18 @@ async def test_recent_notes_include_documents_newest_first(db_session):
     assert recent[0]["color"] is None
 
 
+async def test_recent_notes_title_an_untitled_note_by_its_first_line(db_session):
+    # Regression (ship review): Home said "Untitled" while the Notes list
+    # showed the same note under its first line.
+    db_session.add(Note(title="", content="\n  Rotate the staging keys\nmore", color="#fde68a"))
+    db_session.add(Note(title="", content="   \n", color="#fde68a"))
+    await db_session.commit()
+
+    recent = (await workbench_service.get_workbench(db_session))["data"]["recent_notes"]
+
+    assert sorted(item["title"] for item in recent) == ["Rotate the staging keys", "Untitled"]
+
+
 async def test_recent_notes_keep_the_six_newest_across_both_types(db_session):
     from datetime import timedelta
 

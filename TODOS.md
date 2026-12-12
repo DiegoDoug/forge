@@ -4,6 +4,15 @@
 
 Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-12-08).
 
+### Secret name matches ignore the project
+
+**What:** `POST /api/secrets/secrets/match` finds secrets by name across the whole vault. When the `.env` import or the paste chip runs inside a project, a same-named secret in another project (or in none) reads as "Exists", and choosing Overwrite changes that other secret.
+**Why:** Overwrite is opt-in (Skip is the default), but the table doesn't say which project the match is in, so a user can overwrite the wrong one (ship review, 2026-12-12; deferred by the owner as a product call on how names work across projects).
+**Context:** `backend/app/services/secrets/service.py` `match_secrets`, `SecretMatchIn`; callers in `frontend/features/secrets/env-import.tsx` and `held-paste-chip.tsx`. Either scope matches to the import's project or show the match's project in the status cell.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
 ### Import table: one status line for "already in the vault"
 
 **What:** After an import, a row whose secret already holds the same value reads "Already there: Already in the vault with this value". Show one phrase instead.
