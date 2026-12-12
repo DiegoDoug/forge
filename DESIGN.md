@@ -266,8 +266,8 @@ Reuse these before building a new one.
   on plain-HTTP LAN deployments (`frontend/lib/clipboard.ts`).
 - **Forms:** `react-hook-form` + `zod`, inline errors, 32rem column.
 - **Navigation:** the sidebar holds the five primary entries (Home, Secrets,
-  Notes, Tools, Agents), Documents and Knowledge as sub-entries, and Trash and
-  Settings as utilities (`frontend/lib/nav-registry.ts`). Every feature,
+  Notes, Tools, Agents) and Trash and Settings as utilities
+  (`frontend/lib/nav-registry.ts`). Every feature,
   including the palette-only Projects and Project Init, is reachable from the
   command palette (Ctrl/⌘K).
 

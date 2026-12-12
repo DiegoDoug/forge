@@ -49,7 +49,7 @@ converter into one application you run on your own hardware.
 
 5. Open `http://localhost:8585` in your browser (or the port you set as `FORGE_PORT` in `.env`) and follow the setup screen to create your master password.
 
-6. To look around before adding your own data, click **Load demo data** on Home. It is offered only while Forge is empty; the demo items carry a `demo` tag, and **Settings → Demo data** removes them in one click.
+6. To look around before adding your own data, click **Load demo data** on Home. It is offered only while Forge is empty; the demo items carry a `demo` tag, and **Settings → Demo data** removes them after you confirm. Removal deletes everything tagged `demo` for good (it skips the Trash), including items you tagged `demo` yourself.
 
 ### Plain HTTP on your network
 
@@ -72,8 +72,9 @@ docker compose up --build -d
 Migrations run on their own. Read [CHANGELOG.md](CHANGELOG.md) before
 upgrading across a milestone: M1 replaced the Workbench with Home, merged
 Converter and Developer Toolkit into Tools, and removed Prompt Studio and Model
-Playground (their provider keys moved to Settings → AI providers). Old URLs
-redirect, and saved pins are mapped for you.
+Playground (their provider keys moved to Settings → AI providers); M2 folded
+Documents and Knowledge into Notes. Old URLs redirect, and saved pins are
+mapped for you.
 
 ## Documentation
 

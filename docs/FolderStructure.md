@@ -41,7 +41,8 @@ forge/
 │   │   ├── converters/
 │   │   ├── utilities/
 │   │   ├── ingest/
-│   │   ├── home/                    Home: detected panel, pinned tools, recent tools and notes
+│   │   ├── home/                    Home: detected panel, pinned tools, recent tools, notes and documents
+│   │   ├── demo/                    Load demo data (Home) and Settings → Demo data
 │   │   ├── tools/                   Tools page and /tools/[id]: per-tool components, icons, input
 │   │   ├── workbench/               /api/workbench client and the pin picker Home uses
 │   │   ├── search/
@@ -51,6 +52,7 @@ forge/
 │   ├── components/
 │   │   ├── ui/                     shadcn/ui primitives (Base UI-based)
 │   │   ├── app-shell/               sidebar, topbar, mobile nav
+│   │   ├── held-paste/              paste routing hook shared by notes and documents (held secrets, .env import)
 │   │   └── command-palette/         ⌘K provider + dialog
 │   ├── lib/                         api client, nav registry, tool registry (tool-ids.json), detect(), formatting, utils
 │   ├── hooks/
