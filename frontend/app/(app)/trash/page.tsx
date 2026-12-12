@@ -154,8 +154,8 @@ export default function TrashPage() {
             title="Trash is empty"
             description={`When you or an agent deletes a note or document, it waits here for ${days} days so you can restore it.`}
             action={
-              <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/knowledge" />}>
-                Open Knowledge Hub
+              <Button size="sm" variant="outline" nativeButton={false} render={<Link href="/notes" />}>
+                Open Notes
               </Button>
             }
           />

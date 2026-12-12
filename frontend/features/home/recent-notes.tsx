@@ -1,10 +1,11 @@
 "use client";
 
+import { FileText, StickyNote } from "lucide-react";
 import Link from "next/link";
 
 import { ErrorState } from "@/components/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { useWorkbenchQuery } from "@/features/workbench/api";
+import type { DashboardNote, useWorkbenchQuery } from "@/features/workbench/api";
 
 const SHOWN = 5;
 
@@ -15,6 +16,11 @@ function ago(iso: string): string {
   if (Math.abs(seconds) < 3600) return rtf.format(-Math.round(seconds / 60), "minute");
   if (Math.abs(seconds) < 86400) return rtf.format(-Math.round(seconds / 3600), "hour");
   return rtf.format(-Math.round(seconds / 86400), "day");
+}
+
+/** Where a recent item opens: notes on the board, documents in the editor pane. */
+export function recentItemHref(item: Pick<DashboardNote, "type" | "id">): string {
+  return item.type === "document" ? `/notes?doc=${item.id}` : `/notes?view=board&open=${item.id}`;
 }
 
 export function RecentNotes({ query }: { query: ReturnType<typeof useWorkbenchQuery> }) {
@@ -40,14 +46,18 @@ export function RecentNotes({ query }: { query: ReturnType<typeof useWorkbenchQu
         <ErrorState description="Couldn't load recent notes." onRetry={() => query.refetch()} />
       ) : (
         <ul className="divide-y divide-border rounded-lg border border-border">
-          {notes.slice(0, SHOWN).map((note) => (
-            <li key={note.id}>
-              <Link href={`/notes?open=${note.id}`} className="flex min-h-10 items-center gap-3 px-3 py-2 hover:bg-muted">
+          {notes.slice(0, SHOWN).map((note) => {
+            const Icon = note.type === "document" ? FileText : StickyNote;
+            return (
+            <li key={`${note.type}-${note.id}`}>
+              <Link href={recentItemHref(note)} className="flex min-h-10 items-center gap-3 px-3 py-2 hover:bg-muted">
+                <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-label={note.type === "document" ? "Document" : "Note"} />
                 <span className="data-primary truncate">{note.title}</span>
                 <span className="data-meta ml-auto shrink-0">{ago(note.updated_at)}</span>
               </Link>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </section>

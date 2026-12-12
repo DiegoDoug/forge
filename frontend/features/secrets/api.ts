@@ -50,6 +50,12 @@ export interface SecretDetail extends SecretSummary {
   metadata: SecretMetadata;
 }
 
+export interface SecretMatch {
+  name: string;
+  secret_id: string | null;
+  value_matches: boolean;
+}
+
 export interface SecretVersion {
   id: string;
   created_at: string;
@@ -118,6 +124,9 @@ export const secretsApi = {
   getSecret: (id: string, reveal = false) =>
     api.get<SecretDetail>(`/api/secrets/secrets/${id}${reveal ? "?reveal=true" : ""}`),
   createSecret: (input: SecretCreateInput) => api.post<SecretDetail>("/api/secrets/secrets", input),
+  /** Existing secrets by name, and whether each stored value equals the given one (compared on the server). */
+  matchSecrets: (items: { name: string; value: string }[]) =>
+    api.post<SecretMatch[]>("/api/secrets/secrets/match", { items }),
   updateSecret: (id: string, input: SecretUpdateInput) => api.patch<SecretDetail>(`/api/secrets/secrets/${id}`, input),
   deleteSecret: (id: string) => api.delete<void>(`/api/secrets/secrets/${id}`),
   listVersions: (id: string) => api.get<SecretVersion[]>(`/api/secrets/secrets/${id}/versions`),

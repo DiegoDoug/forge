@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { invalidateKnowledgeLists } from "@/features/knowledge/api";
 import { api } from "@/lib/api-client";
 
 export const EXPORT_FORMATS = ["txt", "md", "doc", "docx", "pdf", "xml"] as const;
@@ -65,7 +66,10 @@ export function useDocument(id: string | null) {
 
 export function useDocumentMutations() {
   const qc = useQueryClient();
-  const invalidateList = () => qc.invalidateQueries({ queryKey: ["documents", "list"] });
+  const invalidateList = () => {
+    qc.invalidateQueries({ queryKey: ["documents", "list"] });
+    invalidateKnowledgeLists(qc);
+  };
 
   return {
     create: useMutation({ mutationFn: documentsApi.create, onSuccess: invalidateList }),

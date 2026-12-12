@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { invalidateKnowledgeLists } from "@/features/knowledge/api";
 import { api } from "@/lib/api-client";
 
 export interface Note {
@@ -67,7 +68,10 @@ export function useNoteSearch(query: string) {
 
 export function useNoteMutations() {
   const qc = useQueryClient();
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["notes"] });
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["notes"] });
+    invalidateKnowledgeLists(qc);
+  };
 
   return {
     create: useMutation({ mutationFn: notesApi.create, onSuccess: invalidate }),

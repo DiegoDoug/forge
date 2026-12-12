@@ -133,17 +133,17 @@ export default function ProjectDetailPage() {
             isLoading={notesQuery.isLoading}
             isError={notesQuery.isError}
             onRetry={() => notesQuery.refetch()}
-            items={(notesQuery.data ?? []).map((n) => ({ id: n.id, label: n.title || "Untitled", href: `/notes?project_id=${project.id}&open=${n.id}` }))}
+            items={(notesQuery.data ?? []).map((n) => ({ id: n.id, label: n.title || "Untitled", href: `/notes?view=board&project_id=${project.id}&open=${n.id}` }))}
             emptyLabel="No notes in this project yet."
           />
           <ScopedList
             title="Documents"
             icon={FileText}
-            href={`/documents?project_id=${project.id}`}
+            href={`/notes?type=document&project_id=${project.id}`}
             isLoading={documentsQuery.isLoading}
             isError={documentsQuery.isError}
             onRetry={() => documentsQuery.refetch()}
-            items={(documentsQuery.data ?? []).map((d) => ({ id: d.id, label: d.title || "Untitled", href: `/documents?project_id=${project.id}&open=${d.id}` }))}
+            items={(documentsQuery.data ?? []).map((d) => ({ id: d.id, label: d.title || "Untitled", href: `/notes?project_id=${project.id}&doc=${d.id}` }))}
             emptyLabel="No documents in this project yet."
           />
         </div>

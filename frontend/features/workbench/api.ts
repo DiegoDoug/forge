@@ -33,9 +33,11 @@ export interface ActivityEntry {
 }
 
 export interface DashboardNote {
+  /** Notes and documents share Home's recent list; documents have no colour. */
+  type: "note" | "document";
   id: string;
   title: string;
-  color: string;
+  color: string | null;
   updated_at: string;
 }
 

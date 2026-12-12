@@ -397,7 +397,7 @@ test("a note deleted in the browser waits in the Trash: restore it, then delete 
   // Off to the side: other flows leave notes at the board's origin, on top of it.
   const note = await api("POST", "/api/notes", { title, content: "restore me", pos_x: 640, pos_y: 360 });
   const context = await newContext();
-  const page = await openPage(context, "/notes");
+  const page = await openPage(context, "/notes?view=board");
   const card = () => page.locator(`xpath=//input[@value="${title}"]/ancestor::div[contains(@class, "absolute")][1]`);
   const deleteFromBoard = async () => {
     await card().getByRole("button", { name: "Delete", exact: true }).click();
@@ -422,7 +422,7 @@ test("a note deleted in the browser waits in the Trash: restore it, then delete 
   await page.getByText(`Restored "${title}"`).waitFor();
   await eventually(async () => (await row.count()) === 0, { message: "the row leaves the Trash" });
   assert.ok((await api("GET", "/api/notes")).some((n) => n.id === note.id), "the note is back");
-  await page.goto(`${BASE}/notes`);
+  await page.goto(`${BASE}/notes?view=board`);
   await card().waitFor();
 
   await deleteFromBoard();

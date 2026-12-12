@@ -235,7 +235,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
               {results.data.notes.length > 0 ? (
                 <CommandGroup heading="Notes">
                   {results.data.notes.map((n) => (
-                    <CommandItem key={n.id} value={`note-${n.id} ${n.title}`} onSelect={() => go(`/notes?open=${n.id}`)}>
+                    <CommandItem key={n.id} value={`note-${n.id} ${n.title}`} onSelect={() => go(`/notes?view=board&open=${n.id}`)}>
                       <StickyNote className="h-4 w-4" />
                       <span>{n.title}</span>
                     </CommandItem>
@@ -245,7 +245,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
               {results.data.documents.length > 0 ? (
                 <CommandGroup heading="Documents">
                   {results.data.documents.map((d) => (
-                    <CommandItem key={d.id} value={`document-${d.id} ${d.title}`} onSelect={() => go(`/documents?open=${d.id}`)}>
+                    <CommandItem key={d.id} value={`document-${d.id} ${d.title}`} onSelect={() => go(`/notes?doc=${d.id}`)}>
                       <FileText className="h-4 w-4" />
                       <span>{d.title}</span>
                     </CommandItem>

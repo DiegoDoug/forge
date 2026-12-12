@@ -13,7 +13,7 @@ test("every tool ID has one lazy component", () => {
 
 test("every registry entry has an icon", () => {
   const source = readFileSync(new URL("./tool-icons.ts", import.meta.url), "utf8");
-  for (const id of [...TOOL_IDS, "secrets", "notes", "documents", "tools"]) {
+  for (const id of [...TOOL_IDS, "secrets", "notes", "tools"]) {
     assert.match(source, new RegExp(`^  ${id}: \\w+,$`, "m"), id);
   }
 });

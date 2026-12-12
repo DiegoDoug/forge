@@ -10,9 +10,8 @@ test("the sidebar has five primary entries, in order", () => {
   assert.deepEqual(getUtilityNavItems().map((i) => i.title), ["Trash", "Settings"]);
 });
 
-test("Documents and Knowledge sit right after Notes", () => {
-  const titles = getSidebarItems().map((i) => i.title);
-  assert.deepEqual(titles.slice(titles.indexOf("Notes"), titles.indexOf("Notes") + 3), ["Notes", "Documents", "Knowledge"]);
+test("the sidebar is exactly the final five (M2: Documents and Knowledge fold into Notes)", () => {
+  assert.deepEqual(getSidebarItems().map((i) => i.title), ["Home", "Secrets", "Notes", "Tools", "Agents"]);
 });
 
 test("shortcuts are unique", () => {
@@ -32,7 +31,7 @@ test("Agents lights up for its sub-pages, Home only for /", () => {
 });
 
 test("no retired route is linked", () => {
-  for (const href of ["/converters", "/developer-toolkit", "/prompt-studio", "/model-playground"]) {
+  for (const href of ["/converters", "/developer-toolkit", "/prompt-studio", "/model-playground", "/documents", "/knowledge"]) {
     assert.ok(!NAV_ITEMS.some((i) => i.href === href), href);
   }
 });

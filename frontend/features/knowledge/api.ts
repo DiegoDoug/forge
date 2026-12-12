@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api-client";
 
@@ -76,10 +76,21 @@ export const knowledgeApi = {
   removeLink: (linkId: string) => api.delete<void>(`/api/knowledge/links/${linkId}`),
 };
 
-export function useKnowledgeList(filters: KnowledgeFilters) {
+/**
+ * Refresh the knowledge lists (the Notes space's unified list) after a note
+ * or document changes. Tag and link queries are left alone.
+ */
+export function invalidateKnowledgeLists(qc: QueryClient) {
+  return qc.invalidateQueries({
+    predicate: (q) => q.queryKey[0] === "knowledge" && typeof q.queryKey[1] === "object" && q.queryKey[1] !== null,
+  });
+}
+
+export function useKnowledgeList(filters: KnowledgeFilters, enabled = true) {
   return useQuery({
     queryKey: ["knowledge", filters],
     queryFn: () => knowledgeApi.list(filters),
+    enabled,
   });
 }
 

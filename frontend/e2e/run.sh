@@ -76,5 +76,11 @@ if [ -n "$LAN_IP" ] && [ -z "${FORGE_E2E_LAN_BASE:-}" ]; then
 fi
 
 cd "$FRONTEND_DIR"
+# One script against this fresh instance instead of the suites, e.g. the
+# README GIF recorder: E2E_SCRIPT=e2e/record-paste-gif.mjs e2e/run.sh
+if [ -n "${E2E_SCRIPT:-}" ]; then
+  node "$E2E_SCRIPT" || { echo "logs: $LOGS" >&2; exit 1; }
+  exit 0
+fi
 node e2e/agent-sessions.e2e.mjs || { echo "logs: $LOGS" >&2; exit 1; }
 node e2e/front-door.e2e.mjs || { echo "logs: $LOGS" >&2; exit 1; }

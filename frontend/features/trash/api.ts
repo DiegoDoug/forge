@@ -45,7 +45,7 @@ export const trashApi = {
 
 /** Where a live note or document opens (same deep links as the Knowledge Hub). */
 export function itemHref(type: TrashItemType, id: string): string {
-  return type === "document" ? `/documents?open=${id}` : `/notes?open=${id}`;
+  return type === "document" ? `/notes?doc=${id}` : `/notes?view=board&open=${id}`;
 }
 
 /** The trash a page at a time: fetchNextPage loads the next 50. */
