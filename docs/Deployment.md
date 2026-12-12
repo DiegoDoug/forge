@@ -149,7 +149,8 @@ INFO line with the count and the cutoff. The saved setting is part of the
 Settings backup (version 2), so a restore brings it back; a backup taken
 while the default was in use restores "use the default".
 
-The Trash (every deleted note and document) keeps items
+The Trash (every deleted note and document, except demo data removed
+under **Settings → Demo data**, which is deleted for good) keeps items
 for a fixed 30 days; that is not configurable.
 
 ## Updating
