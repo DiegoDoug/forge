@@ -13,6 +13,42 @@ Deferred from the /autoplan review of `docs/designs/forge-front-door.md` (2026-1
 **Priority:** P2
 **Depends on:** None
 
+### Demo removal deletes items the user tagged `demo`
+
+**What:** Remove demo data hard-deletes every secret, note and document linked to the `demo` tag, trashed ones included, with no undo. Load reuses an existing `demo` tag, so a user's own `demo` items go too.
+**Why:** The confirm dialog says so, but "demo" is a natural tag for a user's own demo-environment credentials, and the count it shows includes trashed items (ship final review, 2026-12-12).
+**Context:** `backend/app/services/demo.py` `load()` and `remove()`. Record the seeded ids (or use a reserved tag users can't apply) and delete only those; or refuse to load while a `demo` tag exists.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### Paste routing: hashes and plain config are not secrets
+
+**What:** A git commit SHA or hex checksum pasted into a note opens the vault chip (two of them open the import table), and a plain `KEY=VALUE` paste such as `PORT=3000` / `DEBUG=true` or `NODE_ENV=production` opens the `.env` import with every row checked.
+**Why:** Ordinary developer notes should paste without a prompt; false positives teach users to click through the chip (ship final review, 2026-12-12).
+**Context:** `frontend/lib/detect/paste-route.ts`: in `classifyToken` return null for pure hex of hash lengths (`/^[0-9a-f]{7,64}$/i`), as for UUIDs; route a multi-line `KEY=VALUE` paste to the import table only when at least one value classifies (or its name is sensitive). Add both to the "ordinary text pastes as text" test.
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
+
+### `/secrets/match` hardening
+
+**What:** Cap `SecretMatchItemIn.value` length, treat an undecryptable stored secret as "no match" instead of failing the whole batch, and write an activity entry when stored values are compared.
+**Why:** Up to 500 unbounded values per request each decrypt every same-named secret; one bad row turns every import status into a failure; a value check leaves no trace while a reveal does (ship final review, 2026-12-12).
+**Context:** `backend/app/schemas/secrets.py` (`SecretMatchItemIn`), `backend/app/services/secrets/service.py` `match_secrets`.
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Held paste edge cases
+
+**What:** (1) A second paste while a chip or import table is held (not saving) replaces the held paste. (2) If the document pane closes while Move to vault saves, the secret is stored but the marker and the text around it are not inserted. (3) The document editor's DOM resync can move the held paste's insert position. (4) A late name-check response can label renamed rows. (5) `recentItemHref` on Home hand-builds the Notes URL with no test. (6) Move to Trash on a document with an unsaved edit unmounts the pane, whose cleanup then saves to the trashed document and gets a 404; clear the pending edit before deleting. (7) `isHighEntropyToken`'s doc comment now sits above `API_KEY_NAMES` in `frontend/lib/detect/parsers.ts`.
+**Why:** Each loses or mislabels a paste in a narrow window; none leaks a value (ship final review, 2026-12-12).
+**Context:** `frontend/components/held-paste/use-held-paste.tsx`, `frontend/features/documents/rich-text-editor.tsx`, `frontend/features/documents/document-pane.tsx`, `frontend/features/secrets/env-import.tsx` (match debounce), `frontend/features/home/recent-notes.tsx` (build from `spaceHref(itemState(...))`).
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ### Import table: one status line for "already in the vault"
 
 **What:** After an import, a row whose secret already holds the same value reads "Already there: Already in the vault with this value". Show one phrase instead.
