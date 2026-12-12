@@ -78,6 +78,20 @@ test("a key=value word holds only the value, under its own kind (regression)", (
   assert.deepEqual(routePaste("mode=production-readonly-replica"), { kind: "text" });
 });
 
+test("an id:secret credential is held whole, not split at the colon (regression)", () => {
+  // Ship review: the id half was read as a key name and left in the note.
+  const id = "aK3d9fLq" + "2Zx7Vb1N";
+  const secret = "Mw8Rt5Yp0Hs4" + "Jc6GqE2uW9zX3vB7nL1";
+  const pair = routePaste(`${id}:${secret}`);
+  assert.equal(pair.kind, "secret");
+  assert.equal(pair.secret.value, `${id}:${secret}`);
+  assert.equal(pair.before, "");
+  // A camelCase name is still a name.
+  const named = routePaste(`apiKey=${secret}`);
+  assert.equal(named.secret.value, secret);
+  assert.equal(named.before, "apiKey=");
+});
+
 test("a high-entropy token needs letters and digits", () => {
   assert.equal(routePaste("token: Zx8Qp2Lm9Rt4Vb7Nc1Kd6Wf3").kind, "secret");
   assert.equal(routePaste("token: Zx8Qp2Lm9Rt4Vb7Nc1Kd6Wf3").secret.name, "secret");

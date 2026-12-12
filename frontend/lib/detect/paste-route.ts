@@ -76,6 +76,14 @@ function classifyToken(token: string): PastedSecret | null {
 /** A name followed by = or : (not "://"), and an optional opening quote. */
 const KEY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_.-]*(?:=|:(?!\/\/))["']?/;
 
+/** db_url or apiKey, not an id like aK3d9fLq2Zx7Vb1N that is half of an "id:secret" credential. */
+function looksLikeName(name: string): boolean {
+  const digits = name.replace(/[^0-9]/g, "").length;
+  if (digits > 3) return false;
+  const mixedCase = /[a-z]/.test(name) && /[A-Z]/.test(name);
+  return !(mixedCase && digits > 0 && !/[_.-]/.test(name));
+}
+
 interface Span {
   start: number;
   end: number;
@@ -102,7 +110,7 @@ function findSecrets(text: string): Span[] {
     let secret = classifyToken(token);
     // "token=<key>" or db_url:"<url>": the secret is the value, not the word.
     const assign = KEY_ASSIGN.exec(token);
-    if (assign && (!secret || secret.label === "Secret-looking token")) {
+    if (assign && looksLikeName(assign[0].replace(/[=:"']+$/, "")) && (!secret || secret.label === "Secret-looking token")) {
       const rest = token.slice(assign[0].length).replace(/["']$/, "");
       const inner = rest.length >= 16 ? classifyToken(rest) : null;
       if (inner) {
