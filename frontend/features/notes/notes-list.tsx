@@ -11,6 +11,11 @@ import { useProjects } from "@/features/projects/api";
 import { formatRelativeTime } from "@/lib/format";
 
 /** The unified list of notes and documents (M2). */
+/** A row identity unique across notes and documents (their ids come from separate tables). */
+function rowIdentity(item: { type: string; id: string }): string {
+  return item.type + "-" + item.id;
+}
+
 export function NotesList({
   data,
   isLoading,
@@ -100,11 +105,12 @@ export function NotesList({
       <DataList>
         {items.map((item) => {
           const Icon = item.type === "document" ? FileText : StickyNote;
+          const uid = rowIdentity(item);
           const project = item.project_id ? projectNames.get(item.project_id) : undefined;
           const meta = [...item.tags.map((tag) => `#${tag.name}`), ...(project ? [project] : [])].join(" · ");
           return (
             <DataListRow
-              key={`${item.type}-${item.id}`}
+              key={uid}
               href={hrefFor(item)}
               selected={item.type === "document" && item.id === selectedDocId}
             >
