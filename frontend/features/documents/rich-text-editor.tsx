@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-import { useHeldPaste } from "@/features/secrets/use-held-paste";
+import { useHeldPaste } from "@/components/held-paste/use-held-paste";
 import { RichTextToolbar } from "./rich-text-toolbar";
 
 export function RichTextEditor({

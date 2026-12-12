@@ -14,7 +14,7 @@ import { useKnowledgeList } from "@/features/knowledge/api";
 import { KnowledgeLinkPanel } from "@/features/knowledge/knowledge-link-panel";
 import { KnowledgeTagPicker } from "@/features/knowledge/knowledge-tag-picker";
 import { ProjectPicker } from "@/features/projects/project-picker";
-import { useHeldPaste } from "@/features/secrets/use-held-paste";
+import { useHeldPaste } from "@/components/held-paste/use-held-paste";
 import { cn } from "@/lib/utils";
 import type { Note } from "./api";
 import { useNoteMutations } from "./api";

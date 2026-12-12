@@ -3,8 +3,8 @@
 import { useCallback, useRef, useState } from "react";
 
 import { replaceImported, routePaste, vaultMarker, type PastedRow, type PastedSecret } from "@/lib/detect/paste-route";
-import { EnvImportDialog } from "./env-import";
-import { HeldPasteChip } from "./held-paste-chip";
+import { EnvImportDialog } from "@/features/secrets/env-import";
+import { HeldPasteChip } from "@/features/secrets/held-paste-chip";
 
 type Held =
   | { kind: "secret"; text: string; before: string; after: string; secret: PastedSecret; anchor: { left: number; top: number; bottom: number } }
