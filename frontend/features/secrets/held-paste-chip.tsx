@@ -28,6 +28,7 @@ export function HeldPasteChip({
   onKeep,
   onMoved,
   onCancel,
+  onSaving,
 }: {
   secret: PastedSecret;
   /** Where the paste would go, in viewport coordinates. */
@@ -37,6 +38,8 @@ export function HeldPasteChip({
   /** The secret is in the vault under `name`. */
   onMoved: (name: string) => void;
   onCancel: () => void;
+  /** A vault write is in flight: the editor must not take another paste. */
+  onSaving?: (saving: boolean) => void;
 }) {
   const [name, setName] = useState(secret.name);
   const [busy, setBusy] = useState(false);
@@ -68,7 +71,14 @@ export function HeldPasteChip({
   // except while a save is in flight: it would land after the cancel.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (busyRef.current) return;
+      if (busyRef.current) {
+        // Typing in the editor now would shift the text the paste goes into.
+        if (!ref.current?.contains(event.target as Node)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
@@ -96,6 +106,7 @@ export function HeldPasteChip({
       return;
     }
     busyRef.current = true;
+    onSaving?.(true);
     setBusy(true);
     setError(null);
     try {
@@ -116,6 +127,7 @@ export function HeldPasteChip({
       setError(err instanceof Error ? `Couldn't save to the vault: ${err.message}` : "Couldn't save to the vault.");
     } finally {
       busyRef.current = false;
+      onSaving?.(false);
       setBusy(false);
     }
   }

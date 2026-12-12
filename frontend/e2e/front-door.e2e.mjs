@@ -424,6 +424,10 @@ test("a held paste survives a slow save, a failed import and empty values (regre
   await chip.getByRole("button", { name: "Saving…" }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await chip.isVisible(), true, "Esc waits for the save in flight");
+  // Typing or a second paste meanwhile would shift the text or take the first marker.
+  await textarea.focus();
+  await page.keyboard.press("x");
+  await pasteInto(textarea, ghToken(stamp + 1));
   await chip.waitFor({ state: "detached" });
   assert.equal(await textarea.inputValue(), `[secret: race-${stamp}]`);
 

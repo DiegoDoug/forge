@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { replaceImported, routePaste, vaultMarker, type PastedRow, type PastedSecret } from "@/lib/detect/paste-route";
 import { EnvImportDialog } from "./env-import";
@@ -25,8 +25,12 @@ export function useHeldPaste({
   projectId?: string | null;
 }) {
   const [held, setHeld] = useState<Held | null>(null);
+  // While the chip saves, a new paste would replace the held one and get the
+  // old secret's marker: swallow it (it is still on the clipboard).
+  const saving = useRef(false);
 
   const onPaste = useCallback((text: string, anchor: { left: number; top: number; bottom: number }): boolean => {
+    if (saving.current) return true;
     const route = routePaste(text);
     if (route.kind === "text") return false;
     if (route.kind === "secret") setHeld({ kind: "secret", text, before: route.before, after: route.after, secret: route.secret, anchor });
@@ -35,8 +39,12 @@ export function useHeldPaste({
   }, []);
 
   const cancel = useCallback(() => setHeld(null), []);
+  const onSaving = useCallback((value: boolean) => {
+    saving.current = value;
+  }, []);
 
   function done(text: string) {
+    saving.current = false;
     setHeld(null);
     insert(text);
   }
@@ -50,6 +58,7 @@ export function useHeldPaste({
         onKeep={() => done(held.text)}
         onMoved={(name) => done(held.before + vaultMarker(name) + held.after)}
         onCancel={cancel}
+        onSaving={onSaving}
       />
     ) : held?.kind === "env" ? (
       <EnvImportDialog
